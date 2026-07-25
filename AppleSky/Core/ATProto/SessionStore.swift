@@ -32,7 +32,7 @@ enum KeychainStore {
     private static let service = "art.purplesky.applesky.accounts"
 
     static func load() -> [Account] {
-        var query: [String: Any] = [
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: "accounts",
@@ -42,7 +42,6 @@ enum KeychainStore {
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
               let data = item as? Data,
               let accounts = try? JSONDecoder().decode([Account].self, from: data) else { return [] }
-        _ = query // silence unused warnings in older toolchains
         return accounts
     }
 

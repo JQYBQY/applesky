@@ -1,0 +1,69 @@
+# Sideloading AppleSky
+
+`build/AppleSky.ipa` is an **unsigned** IPA. That's intentional: sideload tools re-sign it with
+*your* Apple ID on your own machine, which is what makes it installable on your phone. You never
+hand your credentials to anything else, and no paid developer account is required.
+
+Build it yourself any time with:
+
+```bash
+./scripts/build-ipa.sh
+```
+
+## Requirements
+
+- **iPhone running iOS 26 or later.** AppleSky uses iOS 26 SwiftUI APIs (Liquid Glass, the new tab
+  bar, scroll visibility) and will not install on earlier versions. iPhone 11 and later can run iOS 26.
+- An Apple ID (free is fine).
+
+## Option 1 — Sideloadly (simplest, needs a Mac/PC each time)
+
+1. Install [Sideloadly](https://sideloadly.io).
+2. Plug in your iPhone, open Sideloadly, drag `AppleSky.ipa` in.
+3. Enter your Apple ID, click **Start**. Enter your device passcode if prompted.
+4. On the iPhone: **Settings → General → VPN & Device Management** → tap your Apple ID →
+   **Trust**.
+
+## Option 2 — AltStore / SideStore (re-signs over the air)
+
+1. Set up [AltStore](https://altstore.io) (or [SideStore](https://sidestore.io)) with AltServer.
+2. Copy `AppleSky.ipa` to your iPhone (AirDrop or Files).
+3. In AltStore: **My Apps → +** → pick `AppleSky.ipa`.
+4. AltStore refreshes the app automatically while your computer is on the same network.
+
+## Option 3 — Xcode direct install (no IPA needed)
+
+If your Apple ID is signed into Xcode, this is the least fussy route for your own device:
+
+1. `xcodegen generate && open AppleSky.xcodeproj`
+2. Select the **AppleSky** target → **Signing & Capabilities** → check *Automatically manage
+   signing* and pick your Personal Team. Xcode will suggest a unique bundle ID if needed.
+3. Plug in the iPhone, select it as the run destination, press **⌘R**.
+
+## The 7-day thing
+
+Apps signed with a **free** Apple ID expire after **7 days** and you can have 3 sideloaded apps at
+once. AltStore/SideStore re-sign automatically before expiry; with Sideloadly you re-install
+manually. A paid developer account ($99/yr) extends this to a year.
+
+Re-signing does **not** lose your data — but if a tool changes the bundle identifier, iOS treats it
+as a fresh app (you'd sign in again).
+
+## Does OAuth still work after re-signing?
+
+Yes. Sign-in uses `ASWebAuthenticationSession` with the custom scheme `io.github.x1nn1x`, which is
+declared in the app's `Info.plist` and is independent of the signing identity or bundle ID. Tools
+that rewrite the bundle ID leave URL schemes intact.
+
+Your tokens and DPoP keys live in the app's Keychain entry. Changing the signing team changes the
+keychain access group, so you may need to sign in once after a re-sign of that kind.
+
+## Verifying what you're installing
+
+```bash
+unzip -l build/AppleSky.ipa | head
+lipo -info build/Payload/AppleSky.app/AppleSky   # arm64
+```
+
+The IPA contains only `Payload/AppleSky.app` — a single arm64 binary, the compiled asset catalog,
+and `Info.plist`. No frameworks, no third-party code, ~1.5 MB.

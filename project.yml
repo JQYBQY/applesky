@@ -28,6 +28,7 @@ targets:
       path: AppleSky/Resources/Info.plist
       properties:
         CFBundleDisplayName: AppleSky
+        CFBundleIconName: AppIcon
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen:
@@ -40,6 +41,11 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: art.purplesky.applesky.oauth
+            CFBundleURLSchemes:
+              - io.github.x1nn1x
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: art.purplesky.applesky

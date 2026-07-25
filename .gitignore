@@ -19,3 +19,7 @@ Package.resolved
 # Secrets / local config
 *.xcconfig.local
 Secrets.xcconfig
+
+# Build output
+build/
+*.ipa

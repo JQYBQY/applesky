@@ -16,6 +16,7 @@ struct ProfileScreen: View {
     @State private var loading = false
     @State private var interactions = InteractionStore.shared
     @State private var showingEdit = false
+    @State private var containerWidth: CGFloat = 390
 
     enum ProfileTab: String, CaseIterable {
         case posts = "Posts", media = "Media", videos = "Videos", likes = "Likes"
@@ -223,13 +224,14 @@ struct ProfileScreen: View {
     private var feedGrid: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
             ForEach(items.filter { !interactions.isHidden($0.post.uri) }) { item in
-                PostCardView(item: item, width: (UIScreen.main.bounds.width - 24) / 2)
+                PostCardView(item: item, width: (containerWidth - 24) / 2)
             }
             if cursor != nil && !items.isEmpty {
                 ProgressView().onAppear { Task { await loadFeed(reset: false) } }
             }
         }
         .padding(8)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
     }
 
     // MARK: Data
@@ -347,6 +349,9 @@ struct EditProfileSheet: View {
         _bio = State(initialValue: profile.description ?? "")
     }
 
+    private var avatarLabel: String { avatarItem == nil ? "Change avatar" : "Avatar selected ✓" }
+    private var bannerLabel: String { bannerItem == nil ? "Change banner" : "Banner selected ✓" }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -357,12 +362,10 @@ struct EditProfileSheet: View {
                     TextEditor(text: $bio).frame(minHeight: 90)
                 }
                 Section("Images") {
-                    PhotosPicker(selection: $avatarItem, matching: .images) {
-                        Label(avatarItem == nil ? "Change avatar" : "Avatar selected ✓", systemImage: "person.crop.circle")
-                    }
-                    PhotosPicker(selection: $bannerItem, matching: .images) {
-                        Label(bannerItem == nil ? "Change banner" : "Banner selected ✓", systemImage: "photo.on.rectangle")
-                    }
+                    ImagePickerRow(title: avatarLabel, systemImage: "person.crop.circle",
+                                   selection: $avatarItem)
+                    ImagePickerRow(title: bannerLabel, systemImage: "photo.on.rectangle",
+                                   selection: $bannerItem)
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
@@ -490,6 +493,22 @@ struct FollowListScreen: View {
             cursor = page.isEmpty ? nil : next
         } catch {
             cursor = nil
+        }
+    }
+}
+
+
+/// PhotosPicker row. The label text is copied into a local before the picker's
+/// `@Sendable` label closure captures it, keeping it off the main actor.
+private struct ImagePickerRow: View {
+    let title: String
+    let systemImage: String
+    @Binding var selection: PhotosPickerItem?
+
+    var body: some View {
+        let (title, systemImage) = (self.title, self.systemImage)
+        return PhotosPicker(selection: $selection, matching: .images) {
+            Label(title, systemImage: systemImage)
         }
     }
 }

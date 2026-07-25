@@ -15,6 +15,7 @@ struct SearchScreen: View {
     @State private var suggestedFeeds: [GeneratorView] = []
     @State private var searchTask: Task<Void, Never>?
     @State private var interactions = InteractionStore.shared
+    @State private var containerWidth: CGFloat = 390
 
     var body: some View {
         Group {
@@ -80,13 +81,14 @@ struct SearchScreen: View {
     private var postGrid: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
             ForEach(posts.filter { !interactions.isHidden($0.post.uri) }) { item in
-                PostCardView(item: item, width: (UIScreen.main.bounds.width - 24) / 2)
+                PostCardView(item: item, width: (containerWidth - 24) / 2)
             }
             if cursor != nil && !posts.isEmpty {
                 ProgressView().onAppear { Task { await searchPosts(reset: false) } }
             }
         }
         .padding(.horizontal, 8)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
     }
 
     // MARK: Discover (empty query)

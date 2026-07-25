@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+#
+# Build a sideload-ready IPA.
+#
+# By default this produces an *unsigned* IPA — the format AltStore, SideStore and
+# Sideloadly expect, because they re-sign it with your own Apple ID on your machine.
+# Nothing here needs a developer account or your credentials.
+#
+#   ./scripts/build-ipa.sh              # unsigned (recommended for sideloading)
+#   ./scripts/build-ipa.sh --signed     # sign with a local Apple Development identity
+#                                       # (needs a provisioning profile for your device)
+#
+# Output: build/AppleSky.ipa
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+SIGNED=0
+[[ "${1:-}" == "--signed" ]] && SIGNED=1
+
+BUILD_DIR="build"
+ARCHIVE="$BUILD_DIR/AppleSky.xcarchive"
+IPA="$BUILD_DIR/AppleSky.ipa"
+
+command -v xcodegen >/dev/null || { echo "error: xcodegen not found (brew install xcodegen)" >&2; exit 1; }
+
+echo "==> Generating Xcode project"
+xcodegen generate --quiet
+
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR"
+
+echo "==> Archiving (Release, device arm64)"
+SIGN_FLAGS=()
+if [[ $SIGNED -eq 0 ]]; then
+  SIGN_FLAGS=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="")
+fi
+
+xcodebuild archive \
+  -project AppleSky.xcodeproj \
+  -scheme AppleSky \
+  -configuration Release \
+  -destination 'generic/platform=iOS' \
+  -archivePath "$ARCHIVE" \
+  -quiet \
+  "${SIGN_FLAGS[@]}"
+
+APP="$ARCHIVE/Products/Applications/AppleSky.app"
+[[ -d "$APP" ]] || { echo "error: archive did not produce AppleSky.app" >&2; exit 1; }
+
+echo "==> Packaging IPA"
+rm -rf "$BUILD_DIR/Payload"
+mkdir -p "$BUILD_DIR/Payload"
+cp -R "$APP" "$BUILD_DIR/Payload/"
+(cd "$BUILD_DIR" && zip -qry "AppleSky.ipa" "Payload")
+rm -rf "$BUILD_DIR/Payload"
+
+VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist")
+
+echo
+echo "Built $IPA"
+echo "  version:      $VERSION"
+echo "  requires:     iOS $MIN_OS or later"
+echo "  signed:       $([[ $SIGNED -eq 1 ]] && echo yes || echo 'no — re-signed by your sideload tool')"
+echo "  size:         $(du -h "$IPA" | cut -f1)"
