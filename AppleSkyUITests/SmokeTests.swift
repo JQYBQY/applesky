@@ -11,6 +11,7 @@ final class SmokeTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
+        app.launchArguments = ["--uitest-reset"]
         app.launch()
     }
 
@@ -36,14 +37,18 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(firstCell.waitForExistence(timeout: 30), "Guest feed did not load any cards")
     }
 
-    func testLoginSheetOpens() {
+    func testLoginSheetOpensWithOAuthFirst() {
         app.buttons["Profile"].firstMatch.tap()
         let signIn = app.buttons["Sign in"].firstMatch
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         signIn.tap()
-        XCTAssertTrue(app.textFields["Handle or email"].waitForExistence(timeout: 5),
-                      "Login sheet should show the identifier field")
-        XCTAssertTrue(app.secureTextFields["App password"].exists)
+        XCTAssertTrue(app.buttons["Sign in with Bluesky"].waitForExistence(timeout: 5),
+                      "OAuth should be the primary sign-in")
+        XCTAssertTrue(app.textFields["Handle (e.g. you.bsky.social)"].exists)
+        // App password is tucked behind the advanced disclosure, not shown by default.
+        XCTAssertFalse(app.secureTextFields["App password"].isHittable)
+        app.staticTexts["App password (advanced)"].firstMatch.tap()
+        XCTAssertTrue(app.secureTextFields["App password"].waitForExistence(timeout: 5))
     }
 
     func testSearchShowsDiscover() {

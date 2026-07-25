@@ -68,12 +68,17 @@ final class FeedStore {
         if session.isLoggedIn {
             raw = try await loadMixedPage()
         } else if settings.selectedFeed.kind == .custom, let uri = settings.selectedFeed.uri {
-            // Guests can browse public custom feeds via the AppView.
+            // Guests can browse public custom feeds via the AppView; feeds that require
+            // auth (or error out) fall back to the curated artists feed.
             let key = uri
             guard !exhausted.contains(key) else { return [] }
-            let page = try await BskyAPI.feed(session.transport, uri: uri, limit: 30, cursor: cursors[key])
-            if let c = page.cursor { cursors[key] = c } else { exhausted.insert(key) }
-            raw = page.feed
+            do {
+                let page = try await BskyAPI.feed(session.transport, uri: uri, limit: 30, cursor: cursors[key])
+                if let c = page.cursor { cursors[key] = c } else { exhausted.insert(key) }
+                raw = page.feed
+            } catch let e as XRPCError where e.status >= 500 || e.status == 401 || e.status == 403 {
+                raw = try await loadGuestPage()
+            }
         } else {
             raw = try await loadGuestPage()
         }
