@@ -51,7 +51,21 @@ targets:
     scheme:
       testTargets:
         - AppleSkyTests
+        - AppleSkyUITests
       gatherCoverageData: true
+
+  AppleSkyUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: AppleSkyUITests
+    dependencies:
+      - target: AppleSky
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: art.purplesky.applesky.uitests
+        GENERATE_INFOPLIST_FILE: YES
 
   AppleSkyTests:
     type: bundle.unit-test
