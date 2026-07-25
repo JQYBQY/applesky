@@ -1,0 +1,144 @@
+import Foundation
+
+/// Error returned by an XRPC endpoint (or transport failure).
+struct XRPCError: Error, LocalizedError, Sendable {
+    var status: Int
+    var code: String?      // e.g. "ExpiredToken", "RateLimitExceeded"
+    var message: String?
+
+    var errorDescription: String? { message ?? code ?? "Request failed (\(status))" }
+    var isExpiredToken: Bool { code == "ExpiredToken" }
+}
+
+/// Minimal AT Protocol XRPC transport: query (GET) and procedure (POST) against a service base URL.
+/// Deliberately dependency-free and tiny — AppleSky only speaks the endpoints it uses.
+struct XRPCTransport: Sendable {
+    var service: URL
+    var accessToken: String?
+    /// Extra headers, e.g. `atproto-proxy` for the chat service.
+    var headers: [String: String] = [:]
+
+    private static let session: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 30
+        cfg.httpAdditionalHeaders = ["User-Agent": "AppleSky/0.1 (art.purplesky.applesky)"]
+        cfg.urlCache = nil // API responses are not disk-cached: tiny storage footprint by design
+        return URLSession(configuration: cfg)
+    }()
+
+    static let decoder = JSONDecoder()
+    static let encoder = JSONEncoder()
+
+    func get<Out: Decodable>(_ nsid: String, params: [String: String?] = [:], as type: Out.Type = Out.self) async throws -> Out {
+        var comps = URLComponents(url: service.appending(path: "/xrpc/\(nsid)"), resolvingAgainstBaseURL: false)!
+        let items = params.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }
+        if !items.isEmpty { comps.queryItems = items }
+        var req = URLRequest(url: comps.url!)
+        apply(&req)
+        return try await run(req)
+    }
+
+    func getWithRepeatedParam<Out: Decodable>(_ nsid: String, name: String, values: [String], params: [String: String?] = [:]) async throws -> Out {
+        var comps = URLComponents(url: service.appending(path: "/xrpc/\(nsid)"), resolvingAgainstBaseURL: false)!
+        var items = values.map { URLQueryItem(name: name, value: $0) }
+        items += params.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }
+        comps.queryItems = items
+        var req = URLRequest(url: comps.url!)
+        apply(&req)
+        return try await run(req)
+    }
+
+    func post<In: Encodable, Out: Decodable>(_ nsid: String, input: In, as type: Out.Type = Out.self) async throws -> Out {
+        var req = URLRequest(url: service.appending(path: "/xrpc/\(nsid)"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try Self.encoder.encode(input)
+        apply(&req)
+        return try await run(req)
+    }
+
+    /// Procedure with no input body.
+    func post<Out: Decodable>(_ nsid: String, as type: Out.Type = Out.self) async throws -> Out {
+        var req = URLRequest(url: service.appending(path: "/xrpc/\(nsid)"))
+        req.httpMethod = "POST"
+        apply(&req)
+        return try await run(req)
+    }
+
+    /// Upload raw data (com.atproto.repo.uploadBlob).
+    func upload<Out: Decodable>(_ nsid: String, data: Data, mimeType: String) async throws -> Out {
+        var req = URLRequest(url: service.appending(path: "/xrpc/\(nsid)"))
+        req.httpMethod = "POST"
+        req.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        apply(&req)
+        return try await run(req)
+    }
+
+    private func apply(_ req: inout URLRequest) {
+        if let accessToken { req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization") }
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+    }
+
+    private struct WireError: Decodable { var error: String?; var message: String? }
+
+    private func run<Out: Decodable>(_ req: URLRequest) async throws -> Out {
+        let (data, resp) = try await Self.session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let e = try? Self.decoder.decode(WireError.self, from: data)
+            throw XRPCError(status: status, code: e?.error, message: e?.message)
+        }
+        if Out.self == EmptyResponse.self, data.isEmpty { return EmptyResponse() as! Out }
+        do {
+            return try Self.decoder.decode(Out.self, from: data)
+        } catch {
+            if Out.self == EmptyResponse.self { return EmptyResponse() as! Out }
+            throw error
+        }
+    }
+}
+
+struct EmptyResponse: Codable, Sendable {}
+
+/// Anything JSON-encodable by structure — used for putRecord/createRecord bodies where
+/// record shapes are dynamic (custom lexicons).
+enum JSONValue: Codable, Sendable, Hashable {
+    case string(String)
+    case number(Double)
+    case int(Int)
+    case bool(Bool)
+    case null
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let i = try? c.decode(Int.self) { self = .int(i) }
+        else if let d = try? c.decode(Double.self) { self = .number(d) }
+        else if let s = try? c.decode(String.self) { self = .string(s) }
+        else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
+        else { self = .object(try c.decode([String: JSONValue].self)) }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .string(let s): try c.encode(s)
+        case .number(let d): try c.encode(d)
+        case .int(let i): try c.encode(i)
+        case .bool(let b): try c.encode(b)
+        case .null: try c.encodeNil()
+        case .array(let a): try c.encode(a)
+        case .object(let o): try c.encode(o)
+        }
+    }
+
+    var stringValue: String? { if case .string(let s) = self { return s }; return nil }
+    var boolValue: Bool? { if case .bool(let b) = self { return b }; return nil }
+    var arrayValue: [JSONValue]? { if case .array(let a) = self { return a }; return nil }
+    var objectValue: [String: JSONValue]? { if case .object(let o) = self { return o }; return nil }
+    subscript(key: String) -> JSONValue? { objectValue?[key] }
+}
