@@ -185,7 +185,8 @@ func friendlyError(_ error: Error) -> String {
 
 // MARK: - Media extraction (parity with getPostMediaInfo/getPostAllMedia)
 
-struct PostMedia: Hashable, Sendable {
+struct PostMedia: Hashable, Sendable, Identifiable {
+    var id: String { items.first?.thumbURL?.absoluteString ?? items.first?.playlistURL?.absoluteString ?? "media" }
     struct Item: Hashable, Sendable {
         var thumbURL: URL?
         var fullURL: URL?

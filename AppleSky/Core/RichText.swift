@@ -59,7 +59,7 @@ enum RichText {
     // MARK: Facet detection for composing (links, mentions, tags)
 
     /// Detect facets in composed text. Mentions are resolved to DIDs by the caller-supplied resolver.
-    static func detectFacets(in text: String, resolveMention: (String) async -> String?) async -> [Facet] {
+    static func detectFacets(in text: String, resolveMention: @Sendable (String) async -> String?) async -> [Facet] {
         var facets: [Facet] = []
         let ns = text as NSString
 

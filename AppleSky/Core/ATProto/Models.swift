@@ -235,8 +235,8 @@ struct PostView: Codable, Hashable, Identifiable, Sendable {
 
 struct FeedViewPost: Codable, Hashable, Identifiable, Sendable {
     var post: PostView
-    var reply: FeedReplyRef?
-    var reason: FeedReason?
+    var reply: FeedReplyRef? = nil
+    var reason: FeedReason? = nil
     /// Unique per feed slot: repost of X and original X can coexist.
     var id: String { "\(post.uri)|\(reason?.by?.did ?? "")" }
 }
