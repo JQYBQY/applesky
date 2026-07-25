@@ -1,6 +1,76 @@
 import SwiftUI
 
-/// Notifications list: like / repost / follow / mention / reply / quote (artsky panel parity).
+/// One notification row — shared by the full screen and the account panel preview.
+struct NotificationRow: View {
+    let notification: NotificationView
+    /// Subject post for like/repost notifications, when already fetched.
+    let subject: PostView?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: Self.icon(for: notification.reason))
+                .foregroundStyle(Self.color(for: notification.reason))
+                .frame(width: 22)
+            AvatarView(url: notification.author.avatar, size: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(Text(notification.author.name).bold()) \(Self.verb(for: notification.reason))")
+                    .font(.subheadline)
+                    .lineLimit(2)
+                if let subject {
+                    HStack(spacing: 6) {
+                        if let thumb = PostMedia.from(subject)?.items.first?.thumbURL {
+                            CachedImage(url: thumb, targetWidth: 36)
+                                .frame(width: 36, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        if !subject.text.isEmpty {
+                            Text(subject.text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                } else if let text = notification.record?.text, !text.isEmpty {
+                    Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Text(relativeTime(notification.indexedAt)).font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    static func icon(for reason: String) -> String {
+        switch reason {
+        case "like": "heart.fill"
+        case "repost": "arrow.2.squarepath"
+        case "follow": "person.badge.plus"
+        case "mention": "at"
+        case "reply": "bubble.left.fill"
+        case "quote": "quote.opening"
+        default: "bell"
+        }
+    }
+
+    static func color(for reason: String) -> Color {
+        switch reason {
+        case "like": .pink
+        case "repost": .green
+        case "follow": .blue
+        default: .accentColor
+        }
+    }
+
+    static func verb(for reason: String) -> String {
+        switch reason {
+        case "like": "liked your post"
+        case "repost": "reposted your post"
+        case "follow": "followed you"
+        case "mention": "mentioned you"
+        case "reply": "replied to your post"
+        case "quote": "quoted your post"
+        default: reason
+        }
+    }
+}
+
+/// Full notifications list: like / repost / follow / mention / reply / quote (artsky panel parity).
+/// Reached from "See all" in the account panel.
 struct NotificationsScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -26,6 +96,7 @@ struct NotificationsScreen: View {
             }
         }
         .navigationTitle("Notifications")
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: session.generation) {
             guard session.isLoggedIn else { return }
             await load(reset: true)
@@ -36,8 +107,13 @@ struct NotificationsScreen: View {
     private var list: some View {
         List {
             ForEach(notifications) { n in
-                row(n)
-                    .listRowBackground(n.isRead == false ? Color.accentColor.opacity(0.06) : nil)
+                Button {
+                    open(n)
+                } label: {
+                    NotificationRow(notification: n, subject: subjectUri(n).flatMap { subjects[$0] })
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(n.isRead == false ? Color.accentColor.opacity(0.06) : nil)
             }
             if cursor != nil {
                 ProgressView()
@@ -49,74 +125,7 @@ struct NotificationsScreen: View {
         .refreshable { await load(reset: true) }
     }
 
-    private func row(_ n: NotificationView) -> some View {
-        Button {
-            open(n)
-        } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: icon(for: n.reason))
-                    .foregroundStyle(color(for: n.reason))
-                    .frame(width: 22)
-                AvatarView(url: n.author.avatar, size: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(Text(n.author.name).bold()) \(verb(for: n.reason))")
-                        .font(.subheadline)
-                        .lineLimit(2)
-                    if let subject = subjectUri(n), let post = subjects[subject] {
-                        HStack(spacing: 6) {
-                            if let thumb = PostMedia.from(post)?.items.first?.thumbURL {
-                                CachedImage(url: thumb, targetWidth: 36)
-                                    .frame(width: 36, height: 36)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                            }
-                            if !post.text.isEmpty {
-                                Text(post.text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            }
-                        }
-                    } else if let text = n.record?.text, !text.isEmpty {
-                        Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    }
-                    Text(relativeTime(n.indexedAt)).font(.caption2).foregroundStyle(.tertiary)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func icon(for reason: String) -> String {
-        switch reason {
-        case "like": "heart.fill"
-        case "repost": "arrow.2.squarepath"
-        case "follow": "person.badge.plus"
-        case "mention": "at"
-        case "reply": "bubble.left.fill"
-        case "quote": "quote.opening"
-        default: "bell"
-        }
-    }
-
-    private func color(for reason: String) -> Color {
-        switch reason {
-        case "like": .pink
-        case "repost": .green
-        case "follow": .blue
-        default: .accentColor
-        }
-    }
-
-    private func verb(for reason: String) -> String {
-        switch reason {
-        case "like": "liked your post"
-        case "repost": "reposted your post"
-        case "follow": "followed you"
-        case "mention": "mentioned you"
-        case "reply": "replied to your post"
-        case "quote": "quoted your post"
-        default: reason
-        }
-    }
-
-    /// The post to open: the subject for likes/reposts, the notification record itself for replies/mentions/quotes.
+    /// The post to preview: the subject for likes/reposts (replies/mentions carry their own text).
     private func subjectUri(_ n: NotificationView) -> String? {
         switch n.reason {
         case "like", "repost": n.reasonSubject

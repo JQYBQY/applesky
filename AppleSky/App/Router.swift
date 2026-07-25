@@ -11,13 +11,17 @@ enum Destination: Hashable {
     case followers(actor: String)
     case following(actor: String)
     case convo(id: String, title: String)
+    case notifications
+    case settings
     case blockedAndMuted
     case mutedWords
     case feedManager
 }
 
+/// Home / Boards / Search. Notifications and the profile live in the account panel
+/// behind the top-right avatar button instead of taking their own tabs.
 enum AppTab: Hashable {
-    case home, search, boards, notifications, profile
+    case home, boards, search
 }
 
 @MainActor
@@ -25,27 +29,32 @@ enum AppTab: Hashable {
 final class Router {
     var tab: AppTab = .home
     var homePath: [Destination] = []
-    var searchPath: [Destination] = []
     var boardsPath: [Destination] = []
-    var notificationsPath: [Destination] = []
-    var profilePath: [Destination] = []
+    var searchPath: [Destination] = []
 
     /// Sheets presented app-wide.
     var showingLogin = false
     var showingCompose = false
     var composeQuoting: PostView? = nil
     var showingChat = false
+    /// Top-right avatar button: notifications + profile + accounts.
+    var showingAccountPanel = false
     /// Home tab re-tap: feed hides seen posts + scrolls to top (artsky Home-click parity).
     var homeRetapSignal = 0
 
     func push(_ d: Destination) {
         switch tab {
         case .home: homePath.append(d)
-        case .search: searchPath.append(d)
         case .boards: boardsPath.append(d)
-        case .notifications: notificationsPath.append(d)
-        case .profile: profilePath.append(d)
+        case .search: searchPath.append(d)
         }
+    }
+
+    /// Push from inside a sheet: close it first, then navigate on the visible stack.
+    func pushDismissingSheets(_ d: Destination) {
+        showingAccountPanel = false
+        showingChat = false
+        push(d)
     }
 
     /// Handles applesky-mention:// and applesky-tag:// links from rich text; web links open externally.
@@ -78,6 +87,8 @@ struct DestinationView: View {
         case .followers(let actor): FollowListScreen(actor: actor, mode: .followers)
         case .following(let actor): FollowListScreen(actor: actor, mode: .following)
         case .convo(let id, let title): ConvoScreen(convoId: id, title: title)
+        case .notifications: NotificationsScreen()
+        case .settings: SettingsScreen()
         case .blockedAndMuted: BlockedAndMutedScreen()
         case .mutedWords: MutedWordsScreen()
         case .feedManager: FeedManagerScreen()

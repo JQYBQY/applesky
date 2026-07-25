@@ -37,9 +37,12 @@ struct BoardsScreen: View {
         .navigationTitle(isMine ? "Boards" : "Boards")
         .toolbar {
             if isMine && session.isLoggedIn {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("New board", systemImage: "plus") { showingNew = true }
                 }
+            }
+            if isMine {
+                ToolbarItem(placement: .topBarTrailing) { AccountToolbarButton() }
             }
         }
         .alert("New board", isPresented: $showingNew) {

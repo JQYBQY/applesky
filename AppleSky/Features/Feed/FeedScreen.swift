@@ -10,6 +10,10 @@ struct FeedScreen: View {
     @State private var scrollToTop = 0
     @State private var interactions = InteractionStore.shared
 
+    private var feedTitle: String {
+        settings.feedMixEnabled && !settings.feedMix.isEmpty ? "Mix" : settings.selectedFeed.label
+    }
+
     var body: some View {
         Group {
             if let store {
@@ -18,7 +22,6 @@ struct FeedScreen: View {
                 ProgressView()
             }
         }
-        .navigationTitle(settings.feedMixEnabled && !settings.feedMix.isEmpty ? "Mix" : settings.selectedFeed.label)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent }
         .task(id: session.generation) {
@@ -73,23 +76,24 @@ struct FeedScreen: View {
         }
     }
 
+    // MARK: Toolbar — feed name in the centre, compose + account on the right
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
+        ToolbarItem(placement: .principal) {
             feedMenu
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            displayMenu
-            if session.isLoggedIn {
-                Button("Chat", systemImage: "bubble.left.and.bubble.right") { router.showingChat = true }
-            }
             Button("New post", systemImage: "square.and.pencil") {
                 guard session.isLoggedIn else { router.showingLogin = true; return }
                 router.showingCompose = true
             }
+            AccountToolbarButton()
         }
     }
 
+    /// The one feed control: the current feed's name opens feed switching *and* all
+    /// display settings (columns, card style, post types, content) in a single menu.
     private var feedMenu: some View {
         Menu {
             Section("Feeds") {
@@ -106,8 +110,27 @@ struct FeedScreen: View {
                     }
                 }
             }
-            if session.isLoggedIn {
-                Section {
+
+            // Submenus rather than inline pickers: SwiftUI flattens inline pickers into every
+            // option, which would push the feed list off the bottom of the menu.
+            Section("View") {
+                optionsMenu("Columns", value: "\(settings.columns)", icon: "square.grid.2x2",
+                            options: [1, 2, 3], current: settings.columns,
+                            label: { "\($0) Column\($0 > 1 ? "s" : "")" },
+                            select: { settings.columns = $0 })
+                optionsMenu("Cards", value: settings.cardView.label, icon: "rectangle.on.rectangle",
+                            options: CardViewMode.allCases, current: settings.cardView,
+                            label: \.label, select: { settings.cardView = $0 })
+                optionsMenu("Posts", value: settings.mediaMode.label, icon: "photo.on.rectangle.angled",
+                            options: MediaMode.allCases, current: settings.mediaMode,
+                            label: \.label, select: { settings.mediaMode = $0 })
+                optionsMenu("Content", value: settings.nsfw.label, icon: "eye.slash",
+                            options: NsfwPreference.allCases, current: settings.nsfw,
+                            label: \.label, select: { settings.nsfw = $0 })
+            }
+
+            Section {
+                if session.isLoggedIn {
                     if !settings.feedMix.isEmpty {
                         Toggle("Feed mix", isOn: Binding(
                             get: { settings.feedMixEnabled },
@@ -118,34 +141,45 @@ struct FeedScreen: View {
                         router.push(.feedManager)
                     }
                 }
-            }
-            Section {
                 Button("Show read posts again", systemImage: "eye") {
                     settings.clearSeen()
                     Task { await store?.refresh() }
                 }
             }
         } label: {
-            Label("Feeds", systemImage: "chevron.down.circle")
+            HStack(spacing: 4) {
+                Text(feedTitle)
+                    .font(.headline)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+            }
+            .foregroundStyle(.primary)
+            .contentShape(Rectangle())
         }
+        .accessibilityLabel("Feed: \(feedTitle). Change feed and view settings")
     }
 
-    private var displayMenu: some View {
+    /// A submenu of mutually exclusive options, showing the current value in its own label.
+    @ViewBuilder
+    private func optionsMenu<T: Hashable>(_ title: String, value: String, icon: String,
+                                          options: [T], current: T,
+                                          label: @escaping (T) -> String,
+                                          select: @escaping (T) -> Void) -> some View {
         Menu {
-            Picker("Columns", selection: Binding(get: { settings.columns }, set: { settings.columns = $0 })) {
-                ForEach([1, 2, 3], id: \.self) { Text("\($0) Column\($0 > 1 ? "s" : "")").tag($0) }
-            }
-            Picker("Cards", selection: Binding(get: { settings.cardView }, set: { settings.cardView = $0 })) {
-                ForEach(CardViewMode.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
-            Picker("Posts", selection: Binding(get: { settings.mediaMode }, set: { settings.mediaMode = $0 })) {
-                ForEach(MediaMode.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
-            Picker("Content", selection: Binding(get: { settings.nsfw }, set: { settings.nsfw = $0 })) {
-                ForEach(NsfwPreference.allCases, id: \.self) { Text($0.label).tag($0) }
+            ForEach(options, id: \.self) { option in
+                Button {
+                    select(option)
+                } label: {
+                    if option == current {
+                        Label(label(option), systemImage: "checkmark")
+                    } else {
+                        Text(label(option))
+                    }
+                }
             }
         } label: {
-            Label("Display", systemImage: "square.grid.2x2")
+            Label("\(title): \(value)", systemImage: icon)
         }
     }
 

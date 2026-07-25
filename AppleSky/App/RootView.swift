@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Root tab bar. System tab bar gets Liquid Glass automatically on iOS 26+;
-/// `.tabBarMinimizeBehavior` keeps content edge-to-edge while scrolling.
+/// Root tab bar: Home / Boards / Search. Notifications and the profile are reached from the
+/// avatar button in the top-right of each screen. The system tab bar gets Liquid Glass
+/// automatically on iOS 26; `.tabBarMinimizeBehavior` keeps content edge-to-edge while scrolling.
 struct RootView: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -22,18 +23,6 @@ struct RootView: View {
                         .navigationDestination(for: Destination.self) { DestinationView(destination: $0) }
                 }
             }
-            Tab("Notifications", systemImage: "bell", value: AppTab.notifications) {
-                NavigationStack(path: $router.notificationsPath) {
-                    NotificationsScreen()
-                        .navigationDestination(for: Destination.self) { DestinationView(destination: $0) }
-                }
-            }
-            Tab("Profile", systemImage: "person.crop.circle", value: AppTab.profile) {
-                NavigationStack(path: $router.profilePath) {
-                    MyProfileScreen()
-                        .navigationDestination(for: Destination.self) { DestinationView(destination: $0) }
-                }
-            }
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 NavigationStack(path: $router.searchPath) {
                     SearchScreen()
@@ -49,6 +38,11 @@ struct RootView: View {
                 .onDisappear { router.composeQuoting = nil }
         }
         .sheet(isPresented: $router.showingChat) { ChatListScreen() }
+        .sheet(isPresented: $router.showingAccountPanel) { AccountPanel() }
+        .onChange(of: router.tab) { old, new in
+            // Re-tapping Home hides read posts + scrolls to top (artsky parity).
+            if old == .home && new == .home { router.homeRetapSignal += 1 }
+        }
         .overlay(alignment: .top) { OfflineBanner() }
     }
 }

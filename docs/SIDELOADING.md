@@ -1,13 +1,23 @@
 # Sideloading AppleSky
 
-`build/AppleSky.ipa` is an **unsigned** IPA. That's intentional: sideload tools re-sign it with
-*your* Apple ID on your own machine, which is what makes it installable on your phone. You never
-hand your credentials to anything else, and no paid developer account is required.
+`build/AppleSky-<version>-<build>.ipa` (e.g. `AppleSky-0.2.0-1.ipa`) is an **unsigned** IPA.
+The filename is read back out of the built binary, so it always matches what the app reports in
+**Settings → About** — and the running version also appears at the bottom of the account panel.
+
+Being unsigned is intentional: sideload tools re-sign it with *your* Apple ID on your own machine,
+which is what makes it installable on your phone. You never hand your credentials to anything
+else, and no paid developer account is required.
 
 Build it yourself any time with:
 
 ```bash
 ./scripts/build-ipa.sh
+```
+
+To stamp a different version on a release build:
+
+```bash
+MARKETING_VERSION=0.3.0 BUILD_NUMBER=2 ./scripts/build-ipa.sh
 ```
 
 ## Requirements
@@ -61,7 +71,7 @@ keychain access group, so you may need to sign in once after a re-sign of that k
 ## Verifying what you're installing
 
 ```bash
-unzip -l build/AppleSky.ipa | head
+unzip -l build/AppleSky-0.2.0-1.ipa | head
 lipo -info build/Payload/AppleSky.app/AppleSky   # arm64
 ```
 

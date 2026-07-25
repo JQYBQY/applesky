@@ -267,67 +267,6 @@ struct ProfileScreen: View {
     }
 }
 
-/// Profile tab root: my profile or a sign-in prompt; includes settings + account switcher.
-struct MyProfileScreen: View {
-    @Environment(SessionStore.self) private var session
-    @Environment(Router.self) private var router
-
-    var body: some View {
-        Group {
-            if let account = session.active {
-                ProfileScreen(actor: account.did)
-            } else {
-                SignInPrompt(feature: "Your profile")
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                NavigationLink {
-                    SettingsScreen()
-                } label: {
-                    Label("Settings", systemImage: "gearshape")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                accountMenu
-            }
-        }
-    }
-
-    private var accountMenu: some View {
-        Menu {
-            ForEach(session.accounts) { account in
-                Button {
-                    session.setActive(account.did)
-                    InteractionStore.shared.reset()
-                    BoardsStore.shared.reset()
-                } label: {
-                    if account.did == session.activeDid {
-                        Label("@\(account.handle)", systemImage: "checkmark")
-                    } else {
-                        Text("@\(account.handle)")
-                    }
-                }
-            }
-            Divider()
-            Button("Add account", systemImage: "plus") { router.showingLogin = true }
-            if let did = session.activeDid {
-                Button(role: .destructive) {
-                    Task {
-                        await session.logout(did: did)
-                        InteractionStore.shared.reset()
-                        BoardsStore.shared.reset()
-                    }
-                } label: {
-                    Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
-                }
-            }
-        } label: {
-            Label("Accounts", systemImage: "person.crop.circle.badge.checkmark")
-        }
-    }
-}
-
 /// Edit display name / bio / avatar / banner (artsky EditProfileModal).
 struct EditProfileSheet: View {
     let profile: ProfileViewDetailed

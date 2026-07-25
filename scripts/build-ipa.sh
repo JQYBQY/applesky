@@ -10,7 +10,11 @@
 #   ./scripts/build-ipa.sh --signed     # sign with a local Apple Development identity
 #                                       # (needs a provisioning profile for your device)
 #
-# Output: build/AppleSky.ipa
+# Override the version for a release build:
+#   MARKETING_VERSION=0.2.0 BUILD_NUMBER=7 ./scripts/build-ipa.sh
+#
+# Output: build/AppleSky-<version>-<build>.ipa — the filename is read back out of the
+# built binary, so it always matches what Settings → About reports inside the app.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -20,7 +24,6 @@ SIGNED=0
 
 BUILD_DIR="build"
 ARCHIVE="$BUILD_DIR/AppleSky.xcarchive"
-IPA="$BUILD_DIR/AppleSky.ipa"
 
 command -v xcodegen >/dev/null || { echo "error: xcodegen not found (brew install xcodegen)" >&2; exit 1; }
 
@@ -36,6 +39,10 @@ if [[ $SIGNED -eq 0 ]]; then
   SIGN_FLAGS=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="")
 fi
 
+VERSION_FLAGS=()
+[[ -n "${MARKETING_VERSION:-}" ]] && VERSION_FLAGS+=(MARKETING_VERSION="$MARKETING_VERSION")
+[[ -n "${BUILD_NUMBER:-}" ]] && VERSION_FLAGS+=(CURRENT_PROJECT_VERSION="$BUILD_NUMBER")
+
 xcodebuild archive \
   -project AppleSky.xcodeproj \
   -scheme AppleSky \
@@ -43,24 +50,27 @@ xcodebuild archive \
   -destination 'generic/platform=iOS' \
   -archivePath "$ARCHIVE" \
   -quiet \
-  "${SIGN_FLAGS[@]}"
+  ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} ${VERSION_FLAGS[@]+"${VERSION_FLAGS[@]}"}
 
 APP="$ARCHIVE/Products/Applications/AppleSky.app"
 [[ -d "$APP" ]] || { echo "error: archive did not produce AppleSky.app" >&2; exit 1; }
+
+# Read the version back out of the built app so the filename can never disagree with it.
+VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
+MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist")
+IPA="$BUILD_DIR/AppleSky-$VERSION-$BUILD.ipa"
 
 echo "==> Packaging IPA"
 rm -rf "$BUILD_DIR/Payload"
 mkdir -p "$BUILD_DIR/Payload"
 cp -R "$APP" "$BUILD_DIR/Payload/"
-(cd "$BUILD_DIR" && zip -qry "AppleSky.ipa" "Payload")
+(cd "$BUILD_DIR" && zip -qry "$(basename "$IPA")" "Payload")
 rm -rf "$BUILD_DIR/Payload"
-
-VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
-MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist")
 
 echo
 echo "Built $IPA"
-echo "  version:      $VERSION"
+echo "  version:      $VERSION (build $BUILD)   <- matches Settings > About in the app"
 echo "  requires:     iOS $MIN_OS or later"
 echo "  signed:       $([[ $SIGNED -eq 1 ]] && echo yes || echo 'no — re-signed by your sideload tool')"
 echo "  size:         $(du -h "$IPA" | cut -f1)"

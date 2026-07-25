@@ -7,6 +7,7 @@ struct SettingsScreen: View {
     @Environment(Router.self) private var router
 
     @State private var diskBytes = 0
+    @State private var copiedVersion = false
     @State private var clearing = false
     @State private var confirmClearAll = false
 
@@ -56,11 +57,26 @@ struct SettingsScreen: View {
                 Text("AppleSky keeps almost nothing on your iPhone: images live in a \(formatBytes(ImageLoader.diskCapBytes))-capped cache iOS can purge anytime, and app data is just your preferences. Sessions stay in the Keychain.")
             }
 
-            Section("About") {
-                LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
+            Section {
+                LabeledContent("Version", value: AppVersion.short)
+                LabeledContent("Build", value: AppVersion.build)
+                Button {
+                    UIPasteboard.general.string = AppVersion.full
+                    copiedVersion = true
+                } label: {
+                    Label(copiedVersion ? "Copied “\(AppVersion.full)”" : "Copy version info",
+                          systemImage: copiedVersion ? "checkmark" : "doc.on.doc")
+                }
+                Link(destination: URL(string: "https://github.com/x1nn1x/applesky")!) {
+                    Label("AppleSky on GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
+                }
                 Link(destination: URL(string: "https://github.com/purpleskyart/artsky")!) {
                     Label("artsky (web version)", systemImage: "globe")
                 }
+            } header: {
+                Text("About")
+            } footer: {
+                Text("The sideloaded file is named AppleSky-\(AppVersion.short)-\(AppVersion.build).ipa, so the file and this screen always match.")
             }
         }
         .navigationTitle("Settings")
@@ -91,6 +107,14 @@ struct SettingsScreen: View {
         BoardsStore.shared.reset()
         diskBytes = ImageLoader.diskUsageBytes()
     }
+}
+
+/// The running build's version, read from the bundle so it can never drift from the binary.
+enum AppVersion {
+    static let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+    static let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "—"
+    /// e.g. "AppleSky 0.1.0 (1)" — what the Copy button puts on the clipboard.
+    static var full: String { "AppleSky \(short) (\(build))" }
 }
 
 func formatBytes(_ n: Int) -> String {

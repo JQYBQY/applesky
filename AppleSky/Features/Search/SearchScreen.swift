@@ -26,6 +26,9 @@ struct SearchScreen: View {
             }
         }
         .navigationTitle("Search")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { AccountToolbarButton() }
+        }
         .searchable(text: $query, prompt: "Search posts, people, #tags")
         .onChange(of: query) { debounceSearch() }
         .task { await loadDiscover() }
