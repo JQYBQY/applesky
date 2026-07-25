@@ -57,15 +57,18 @@ The `.xcodeproj` is generated from `project.yml` and is not committed — run `x
 after cloning. Run the `AppleSky` scheme; tests (`⌘U`) include an XCUITest smoke suite that walks
 every tab as a guest.
 
-Sign in with a Bluesky **app password** (Settings → Privacy and Security → App Passwords in the
-Bluesky app). OAuth is planned — see [docs/OAUTH.md](docs/OAUTH.md).
+Sign in with **Bluesky OAuth** (opens the official login page in a secure browser sheet; DPoP-bound
+tokens, PKCE, PAR — details in [docs/OAUTH.md](docs/OAUTH.md)). App passwords remain as an advanced
+fallback for PDS hosts without OAuth.
 
 ## Architecture
 
 - SwiftUI + Observation (`@Observable`); no third-party dependencies.
 - Hand-rolled ~small XRPC layer (`Core/ATProto/`): transport, tolerant Codable models, typed
   endpoint wrappers, chat service proxy.
-- Auth: app passwords → tokens in the Keychain; multi-account; auto refresh on `ExpiredToken`.
+- Auth: AT Protocol OAuth (DPoP + PAR + PKCE, dependency-free — `Core/ATProto/OAuth.swift`,
+  `DPoP.swift`); app-password fallback. Multi-account, tokens + DPoP keys in the Keychain,
+  automatic refresh.
 - Custom lexicons shared with artsky: `app.purplesky.collection` (artboards),
   `app.purplesky.feed.downvote` (+ counts from constellation.microcosm.blue).
 - Push notifications need a backend (same as artsky) — design in [docs/PUSH.md](docs/PUSH.md).

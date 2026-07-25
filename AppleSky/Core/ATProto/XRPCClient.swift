@@ -13,10 +13,29 @@ struct XRPCError: Error, LocalizedError, Sendable {
 /// Minimal AT Protocol XRPC transport: query (GET) and procedure (POST) against a service base URL.
 /// Deliberately dependency-free and tiny — AppleSky only speaks the endpoints it uses.
 struct XRPCTransport: Sendable {
+    /// How requests are authenticated.
+    enum Auth: Sendable {
+        case none
+        case bearer(String)
+        /// OAuth: DPoP-bound access token + the P-256 key (raw representation) it's bound to.
+        case dpop(token: String, keyData: Data)
+    }
+
     var service: URL
-    var accessToken: String?
+    var auth: Auth = .none
     /// Extra headers, e.g. `atproto-proxy` for the chat service.
     var headers: [String: String] = [:]
+
+    init(service: URL, auth: Auth = .none, headers: [String: String] = [:]) {
+        self.service = service
+        self.auth = auth
+        self.headers = headers
+    }
+
+    /// Convenience kept for app-password (bearer) callers.
+    init(service: URL, accessToken: String?, headers: [String: String] = [:]) {
+        self.init(service: service, auth: accessToken.map { .bearer($0) } ?? .none, headers: headers)
+    }
 
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -76,15 +95,41 @@ struct XRPCTransport: Sendable {
     }
 
     private func apply(_ req: inout URLRequest) {
-        if let accessToken { req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization") }
+        switch auth {
+        case .none:
+            break
+        case .bearer(let token):
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        case .dpop(let token, let keyData):
+            req.setValue("DPoP \(token)", forHTTPHeaderField: "Authorization")
+            if let key = try? DPoP.privateKey(keyData), let url = req.url {
+                req.setValue(DPoP.proof(key: key, htm: req.httpMethod ?? "GET", htu: url,
+                                        accessToken: token, nonce: DPoPNonceStore.shared.nonce(for: url)),
+                             forHTTPHeaderField: "DPoP")
+            }
+        }
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
     }
 
     private struct WireError: Decodable { var error: String?; var message: String? }
 
-    private func run<Out: Decodable>(_ req: URLRequest) async throws -> Out {
-        let (data, resp) = try await Self.session.data(for: req)
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+    private func run<Out: Decodable>(_ base: URLRequest) async throws -> Out {
+        var req = base
+        apply(&req)
+        var (data, resp) = try await Self.session.data(for: req)
+        if case .dpop = auth, let url = req.url { DPoPNonceStore.shared.update(from: resp, url: url) }
+        var status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+
+        // DPoP nonce rotation: server rejects with use_dpop_nonce + a DPoP-Nonce header — retry once.
+        if case .dpop = auth, status == 401 || status == 400,
+           (try? Self.decoder.decode(WireError.self, from: data))?.error == "use_dpop_nonce" {
+            var retry = base
+            apply(&retry)
+            (data, resp) = try await Self.session.data(for: retry)
+            if let url = retry.url { DPoPNonceStore.shared.update(from: resp, url: url) }
+            status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        }
+
         guard (200..<300).contains(status) else {
             let e = try? Self.decoder.decode(WireError.self, from: data)
             throw XRPCError(status: status, code: e?.error, message: e?.message)

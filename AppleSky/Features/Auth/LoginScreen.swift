@@ -1,44 +1,50 @@
 import SwiftUI
+import AuthenticationServices
 
-/// App-password sign-in. Passwords go straight into `createSession` over TLS and are
-/// never stored — only the resulting tokens are kept (in the Keychain).
+/// Sign in with Bluesky.
+///
+/// Primary path is **OAuth**: the password is only ever typed into bsky.social's own page
+/// inside a system browser sheet; the app receives DPoP-bound tokens tied to a P-256 key
+/// generated on-device and kept in the Keychain. App-password login remains as a fallback
+/// (self-hosted PDS setups, older servers).
 struct LoginScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
 
     @State private var identifier = ""
-    @State private var password = ""
-    @State private var service = "https://bsky.social"
-    @State private var showAdvanced = false
     @State private var busy = false
     @State private var error: String?
+
+    // App-password fallback
+    @State private var showFallback = false
+    @State private var password = ""
+    @State private var service = "https://bsky.social"
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Handle or email", text: $identifier)
+                    TextField("Handle (e.g. you.bsky.social)", text: $identifier)
                         .textContentType(.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("App password", text: $password)
-                        .textContentType(.password)
+                        .onSubmit { Task { await signInOAuth() } }
+                    Button {
+                        Task { await signInOAuth() }
+                    } label: {
+                        if busy && !showFallback {
+                            ProgressView().frame(maxWidth: .infinity)
+                        } else {
+                            Text("Sign in with Bluesky").frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy)
                 } header: {
-                    Text("Sign in with Bluesky")
+                    Text("Sign in")
                 } footer: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Use an **app password** — create one in the Bluesky app under Settings → Privacy and Security → App Passwords. Your main password is never needed.")
-                        Link("Create an app password", destination: URL(string: "https://bsky.app/settings/app-passwords")!)
-                    }
-                }
-
-                Section {
-                    DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
-                        TextField("PDS host", text: $service)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                    }
+                    Text("Opens Bluesky in a secure browser sheet — your password is never entered in this app. Leave the handle empty to pick your account on bsky.social.")
                 }
 
                 if let error {
@@ -49,19 +55,23 @@ struct LoginScreen: View {
                 }
 
                 Section {
-                    Button {
-                        Task { await signIn() }
-                    } label: {
-                        if busy {
-                            ProgressView().frame(maxWidth: .infinity)
-                        } else {
-                            Text("Sign in").frame(maxWidth: .infinity)
+                    DisclosureGroup("App password (advanced)", isExpanded: $showFallback) {
+                        SecureField("App password", text: $password)
+                            .textContentType(.password)
+                        TextField("PDS host", text: $service)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        Button(busy && showFallback ? "Signing in…" : "Sign in with app password") {
+                            Task { await signInAppPassword() }
                         }
+                        .disabled(busy || identifier.isEmpty || password.isEmpty)
+                        Link("Create an app password", destination: URL(string: "https://bsky.app/settings/app-passwords")!)
+                            .font(.footnote)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(busy || identifier.isEmpty || password.isEmpty)
+                } footer: {
+                    Text("Only needed for servers that don't support OAuth yet. Prefer \"Sign in with Bluesky\" above.")
                 }
-                .listRowBackground(Color.clear)
             }
             .navigationTitle("Sign in")
             .navigationBarTitleDisplayMode(.inline)
@@ -71,18 +81,41 @@ struct LoginScreen: View {
         }
     }
 
-    private func signIn() async {
+    private func signInOAuth() async {
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            let pending = try await session.beginOAuth(
+                identifier: identifier.trimmingCharacters(in: .whitespaces).isEmpty ? nil : identifier)
+            let callback = try await webAuthenticationSession.authenticate(
+                using: pending.authorizeURL,
+                callbackURLScheme: ATOAuth.Config.production.callbackScheme)
+            try await session.completeOAuth(pending: pending, callback: callback)
+            finishLogin()
+        } catch is CancellationError {
+        } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
+        } catch {
+            self.error = friendlyError(error)
+        }
+    }
+
+    private func signInAppPassword() async {
         busy = true
         error = nil
         defer { busy = false }
         do {
             let url = URL(string: service.trimmingCharacters(in: .whitespaces)) ?? defaultPDS
             try await session.login(identifier: identifier, password: password, service: url)
-            InteractionStore.shared.reset()
-            BoardsStore.shared.reset()
-            dismiss()
+            finishLogin()
         } catch {
             self.error = friendlyError(error)
         }
+    }
+
+    private func finishLogin() {
+        InteractionStore.shared.reset()
+        BoardsStore.shared.reset()
+        dismiss()
     }
 }

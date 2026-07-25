@@ -1,0 +1,12 @@
+{
+  "client_id": "https://x1nn1x.github.io/applesky/client-metadata.json",
+  "client_name": "AppleSky",
+  "client_uri": "https://github.com/x1nn1x/applesky",
+  "application_type": "native",
+  "redirect_uris": ["io.github.x1nn1x:/oauth/callback"],
+  "scope": "atproto transition:generic transition:chat.bsky",
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none",
+  "dpop_bound_access_tokens": true
+}

@@ -1,15 +1,31 @@
 import Foundation
 import Security
 
-/// One signed-in account. Tokens live only in the Keychain (never UserDefaults / files).
+/// One signed-in account. Tokens (and the DPoP key for OAuth accounts) live only in the
+/// Keychain (never UserDefaults / files).
 struct Account: Codable, Identifiable, Hashable, Sendable {
+    enum AuthType: String, Codable, Sendable { case appPassword, oauth }
+
     var did: String
     var handle: String
     var pds: URL
     var accessJwt: String
     var refreshJwt: String
     var avatar: String?
+    /// nil = legacy app-password account (pre-OAuth builds).
+    var authType: AuthType? = .appPassword
+    /// OAuth only: P-256 DPoP key (raw representation) the tokens are bound to.
+    var dpopKey: Data? = nil
+    var tokenEndpoint: URL? = nil
+    var issuer: URL? = nil
     var id: String { did }
+
+    var isOAuth: Bool { authType == .oauth }
+
+    var transportAuth: XRPCTransport.Auth {
+        if isOAuth, let dpopKey { return .dpop(token: accessJwt, keyData: dpopKey) }
+        return .bearer(accessJwt)
+    }
 }
 
 enum KeychainStore {
@@ -72,15 +88,37 @@ final class SessionStore {
 
     /// Transport for the active account's PDS (authed), or the public AppView (guest).
     var transport: XRPCTransport {
-        if let a = active { return XRPCTransport(service: a.pds, accessToken: a.accessJwt) }
+        if let a = active { return XRPCTransport(service: a.pds, auth: a.transportAuth) }
         return XRPCTransport(service: publicAppView)
     }
 
     /// Transport that talks to the Bluesky chat service via the PDS service proxy.
     var chatTransport: XRPCTransport? {
         guard let a = active else { return nil }
-        return XRPCTransport(service: a.pds, accessToken: a.accessJwt,
+        return XRPCTransport(service: a.pds, auth: a.transportAuth,
                              headers: ["atproto-proxy": "did:web:api.bsky.chat#bsky_chat"])
+    }
+
+    // MARK: OAuth login
+
+    /// Step 1: resolve identity, discover the auth server, push the request. Returns the
+    /// browser URL; caller opens it in ASWebAuthenticationSession.
+    func beginOAuth(identifier: String?) async throws -> ATOAuth.PendingAuth {
+        try await ATOAuth.begin(config: .production, identifier: identifier)
+    }
+
+    /// Step 2: exchange the callback for DPoP-bound tokens and store the account.
+    func completeOAuth(pending: ATOAuth.PendingAuth, callback: URL) async throws {
+        var account = try await ATOAuth.complete(config: .production, pending: pending, callback: callback)
+        if let profile: ProfileViewDetailed = try? await XRPCTransport(service: account.pds, auth: account.transportAuth)
+            .get("app.bsky.actor.getProfile", params: ["actor": account.did]) {
+            account.avatar = profile.avatar
+            account.handle = profile.handle
+        }
+        accounts.removeAll { $0.did == account.did }
+        accounts.append(account)
+        setActive(account.did)
+        KeychainStore.save(accounts)
     }
 
     // MARK: Login / logout
@@ -129,7 +167,9 @@ final class SessionStore {
     }
 
     func logout(did: String) async {
-        if let a = accounts.first(where: { $0.did == did }) {
+        if let a = accounts.first(where: { $0.did == did }), !a.isOAuth {
+            // App-password sessions are revoked server-side; OAuth tokens are simply
+            // discarded (they're DPoP-bound to a key that dies with this Keychain entry).
             let t = XRPCTransport(service: a.pds, accessToken: a.refreshJwt)
             _ = try? await t.post("com.atproto.server.deleteSession", as: EmptyResponse.self)
         }
@@ -143,11 +183,16 @@ final class SessionStore {
     func refresh(did: String) async throws {
         guard let i = accounts.firstIndex(where: { $0.did == did }) else { return }
         let a = accounts[i]
-        let t = XRPCTransport(service: a.pds, accessToken: a.refreshJwt)
-        let res: SessionResponse = try await t.post("com.atproto.server.refreshSession")
-        accounts[i].accessJwt = res.accessJwt
-        accounts[i].refreshJwt = res.refreshJwt
-        accounts[i].handle = res.handle
+        if a.isOAuth {
+            let updated = try await ATOAuth.refresh(account: a, config: .production)
+            if let j = accounts.firstIndex(where: { $0.did == did }) { accounts[j] = updated }
+        } else {
+            let t = XRPCTransport(service: a.pds, accessToken: a.refreshJwt)
+            let res: SessionResponse = try await t.post("com.atproto.server.refreshSession")
+            accounts[i].accessJwt = res.accessJwt
+            accounts[i].refreshJwt = res.refreshJwt
+            accounts[i].handle = res.handle
+        }
         KeychainStore.save(accounts)
         generation += 1
     }

@@ -1,30 +1,50 @@
-# OAuth roadmap
+# OAuth (implemented)
 
-artsky (the web app) signs in with AT Protocol OAuth via `@atproto/oauth-client-browser`.
-AppleSky currently uses **app passwords** (`com.atproto.server.createSession`), stored only as
-tokens in the Keychain. This is the standard approach for native AT Protocol clients today and
-requires no server.
+AppleSky signs in with **AT Protocol OAuth** — the same standard artsky uses on the web — with
+app passwords kept only as an "advanced" fallback for servers that don't support OAuth yet.
 
-## Why not OAuth yet
+## Security model
 
-AT Protocol OAuth for a native app requires:
+- The user's password is only ever typed into their PDS's own login page inside an
+  `ASWebAuthenticationSession` browser sheet — never into the app.
+- **PKCE (S256)** + `state` + issuer check protect the authorization code.
+- **PAR**: the authorization request is pushed server-side first; the browser URL carries only a
+  `request_uri`.
+- **DPoP (RFC 9449)**: tokens are bound to a P-256 key generated on-device per account. Every
+  request carries a fresh proof JWT (with `ath` token hash and server nonce); a stolen token is
+  useless without the key. Key + tokens live in the Keychain and never leave the device.
+- After token exchange the app verifies the returned `sub` DID: its PDS's advertised authorization
+  server must equal the issuer we authenticated with (blocks cross-server token substitution).
+- No client secret exists — this is a public client; the identity anchor is the hosted metadata URL.
 
-1. **Hosted client metadata** — a public HTTPS JSON document (`client_metadata.json`) whose URL is
-   the app's `client_id`. It must live on a domain the app owner controls (e.g. the artsky GitHub
-   Pages site) and declare the app's redirect URIs (custom scheme or universal link).
-2. **DPoP** (proof-of-possession) on every token request — ES256 keypair generation and per-request
-   JWT signing.
-3. **PAR** (pushed authorization requests) + PKCE against the user's PDS authorization server.
-4. An in-app browser flow (`ASWebAuthenticationSession`).
+## Client metadata
 
-All of this is implementable with no dependencies (CryptoKit covers ES256), but it needs the hosted
-metadata file published under the project's domain before it can work at all.
+`client_id` = `https://x1nn1x.github.io/applesky/client-metadata.json`, served by GitHub Pages
+from this repo's `docs/` folder ([docs/client-metadata.json](client-metadata.json)). The redirect
+URI uses the spec-required reverse-domain custom scheme: `io.github.x1nn1x:/oauth/callback`.
 
-## Plan
+**If you fork/rehost:** change `clientId`/`redirectURI` in `ATOAuth.Config.production`
+(`AppleSky/Core/ATProto/OAuth.swift`) and republish the JSON on your own domain — the scheme must
+be your host in reverse-domain order. Changing the client_id signs all users out.
 
-- [ ] Publish `https://<domain>/applesky/client-metadata.json` (can piggyback on the artsky
-      GitHub Pages deployment).
-- [ ] `OAuthSession` implementation: PAR → auth code (ASWebAuthenticationSession) → DPoP-bound
-      tokens; refresh with DPoP nonce retry.
-- [ ] Keep `SessionStore` protocol-compatible so accounts created via app password and OAuth
-      coexist; migrate opportunistically.
+## Flow (all in `Core/ATProto/OAuth.swift`, no dependencies)
+
+1. Resolve handle → DID (AppView) → PDS (plc.directory / did:web).
+2. `GET {pds}/.well-known/oauth-protected-resource` → authorization server;
+   `GET {as}/.well-known/oauth-authorization-server` → endpoints (issuer host must match).
+3. Generate P-256 DPoP key, PKCE verifier, state; `POST` PAR (DPoP-signed, `use_dpop_nonce`
+   retry) with `login_hint`.
+4. Open `authorization_endpoint?client_id&request_uri` in the browser sheet.
+5. Callback `io.github.x1nn1x:/oauth/callback?code&state&iss` → verify state + iss.
+6. Token exchange (DPoP + `code_verifier`) → DPoP-bound access/refresh tokens + `sub`.
+7. Verify `sub`'s PDS ↔ issuer binding; store account in Keychain.
+8. XRPC transport sends `Authorization: DPoP <token>` + per-request proof with nonce rotation;
+   refresh uses `grant_type=refresh_token` with the same key.
+
+Scope: `atproto transition:generic transition:chat.bsky` (chat needs its own transition scope).
+
+## Tests
+
+`AppleSkyTests/OAuthTests.swift`: RFC 7636 PKCE vector, DPoP proof structure + real signature
+verification, per-origin nonce tracking, Keychain model round-trip (incl. legacy app-password
+records).
