@@ -37,24 +37,19 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(firstCell.waitForExistence(timeout: 30), "Guest feed did not load any cards")
     }
 
-    /// The feed name sits in the centre of the nav bar and is the single control for
-    /// switching feeds *and* changing view settings.
-    func testFeedNameIsTheFeedAndViewMenu() {
+    /// The feed name in the centre switches feeds, and hands off view settings to the drawer.
+    func testFeedNameSwitchesFeedsAndOpensDrawer() {
         app.buttons["Home"].firstMatch.tap()
         let feedButton = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Feed:'")).firstMatch
         XCTAssertTrue(feedButton.waitForExistence(timeout: 15), "Centre feed menu button missing")
         feedButton.tap()
-        // Feed switching and the merged view settings live in the same menu. The view
-        // settings are submenus labelled "Name: current value".
         XCTAssertTrue(app.buttons["For You"].waitForExistence(timeout: 5), "Feed list missing from menu")
-        for setting in ["Columns", "Cards", "Posts", "Content"] {
-            let submenu = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(setting):")).firstMatch
-            XCTAssertTrue(submenu.exists, "\(setting) view settings missing from the feed menu")
-        }
-        // Drilling into one submenu shows its options.
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Columns:'")).firstMatch.tap()
-        XCTAssertTrue(app.buttons["3 Columns"].waitForExistence(timeout: 5),
-                      "Column options missing from the Columns submenu")
+        // View settings are no longer nested submenus — they open the one-tap drawer.
+        let viewSettings = app.buttons["View settings…"].firstMatch
+        XCTAssertTrue(viewSettings.exists, "Menu should hand off to the drawer for view settings")
+        viewSettings.tap()
+        XCTAssertTrue(app.buttons["Columns: 3"].waitForExistence(timeout: 5),
+                      "View settings… should open the drawer")
     }
 
     /// The account button lives in the top-right and opens notifications + profile.
@@ -101,6 +96,45 @@ final class SmokeTests: XCTestCase {
                       "About section should list the version")
         XCTAssertTrue(app.staticTexts["Build"].exists, "About section should list the build number")
         XCTAssertTrue(app.buttons["Copy version info"].exists, "About should offer copyable version info")
+    }
+
+    /// The left drawer opens from the top-left button and every setting is a single tap.
+    func testDrawerOpensAndSettingsAreOneTap() {
+        app.buttons["Home"].firstMatch.tap()
+        let menu = app.buttons["Menu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 15), "Top-left menu button missing")
+        menu.tap()
+
+        // One-tap pills for each setting group, no nested menus.
+        let threeColumns = app.buttons["Columns: 3"].firstMatch
+        XCTAssertTrue(threeColumns.waitForExistence(timeout: 5), "Column pills missing from drawer")
+        for pill in ["Cards: Art", "Posts: Video", "Content: SFW"] {
+            XCTAssertTrue(app.buttons[pill].exists, "\(pill) pill missing from drawer")
+        }
+
+        // A single tap applies the setting and the drawer stays open for more changes.
+        threeColumns.tap()
+        XCTAssertTrue(app.buttons["Posts: Video"].waitForExistence(timeout: 3),
+                      "Drawer should stay open after changing a setting")
+        app.buttons["Posts: Video"].firstMatch.tap()
+
+        // Feeds are NOT in the drawer — they belong to the centre feed button.
+        XCTAssertFalse(app.buttons["Popular With Friends"].exists,
+                       "Custom feeds should live in the centre feed button, not the drawer")
+        // Twitter-style navigation rows are here instead.
+        XCTAssertTrue(app.buttons["Profile"].exists, "Drawer should have navigation rows")
+        XCTAssertTrue(app.buttons["Boards"].exists)
+    }
+
+    /// Swiping in from the left edge opens the drawer (Twitter-style).
+    func testEdgeSwipeOpensDrawer() {
+        app.buttons["Home"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Menu"].waitForExistence(timeout: 15))
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
+        let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: target)
+        XCTAssertTrue(app.buttons["Columns: 3"].waitForExistence(timeout: 5),
+                      "Edge swipe should open the drawer")
     }
 
     func testSearchShowsDiscover() {

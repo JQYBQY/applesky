@@ -36,6 +36,9 @@ struct BoardsScreen: View {
         }
         .navigationTitle(isMine ? "Boards" : "Boards")
         .toolbar {
+            if isMine {
+                ToolbarItem(placement: .topBarLeading) { DrawerToggleButton() }
+            }
             if isMine && session.isLoggedIn {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("New board", systemImage: "plus") { showingNew = true }

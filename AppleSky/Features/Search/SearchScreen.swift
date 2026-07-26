@@ -27,6 +27,7 @@ struct SearchScreen: View {
         }
         .navigationTitle("Search")
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) { DrawerToggleButton() }
             ToolbarItem(placement: .topBarTrailing) { AccountToolbarButton() }
         }
         .searchable(text: $query, prompt: "Search posts, people, #tags")

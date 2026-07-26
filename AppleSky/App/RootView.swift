@@ -10,7 +10,27 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var router = router
-        TabView(selection: $router.tab) {
+        DrawerContainer {
+            tabs
+        }
+        .environment(\.openURL, OpenURLAction { url in router.handle(url: url) })
+        .sheet(isPresented: $router.showingLogin) { LoginScreen() }
+        .sheet(isPresented: $router.showingCompose) {
+            ComposeScreen(quoting: router.composeQuoting)
+                .onDisappear { router.composeQuoting = nil }
+        }
+        .sheet(isPresented: $router.showingChat) { ChatListScreen() }
+        .sheet(isPresented: $router.showingAccountPanel) { AccountPanel() }
+        .onChange(of: router.tab) { old, new in
+            // Re-tapping Home hides read posts + scrolls to top (artsky parity).
+            if old == .home && new == .home { router.homeRetapSignal += 1 }
+        }
+        .overlay(alignment: .top) { OfflineBanner() }
+    }
+
+    private var tabs: some View {
+        @Bindable var router = router
+        return TabView(selection: $router.tab) {
             Tab("Home", systemImage: "square.grid.2x2", value: AppTab.home) {
                 NavigationStack(path: $router.homePath) {
                     FeedScreen()
@@ -31,19 +51,6 @@ struct RootView: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        .environment(\.openURL, OpenURLAction { url in router.handle(url: url) })
-        .sheet(isPresented: $router.showingLogin) { LoginScreen() }
-        .sheet(isPresented: $router.showingCompose) {
-            ComposeScreen(quoting: router.composeQuoting)
-                .onDisappear { router.composeQuoting = nil }
-        }
-        .sheet(isPresented: $router.showingChat) { ChatListScreen() }
-        .sheet(isPresented: $router.showingAccountPanel) { AccountPanel() }
-        .onChange(of: router.tab) { old, new in
-            // Re-tapping Home hides read posts + scrolls to top (artsky parity).
-            if old == .home && new == .home { router.homeRetapSignal += 1 }
-        }
-        .overlay(alignment: .top) { OfflineBanner() }
     }
 }
 

@@ -80,6 +80,9 @@ struct FeedScreen: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            DrawerToggleButton()
+        }
         ToolbarItem(placement: .principal) {
             feedMenu
         }
@@ -92,8 +95,8 @@ struct FeedScreen: View {
         }
     }
 
-    /// The one feed control: the current feed's name opens feed switching *and* all
-    /// display settings (columns, card style, post types, content) in a single menu.
+    /// The feed name is the feed switcher; view settings live in the left drawer where
+    /// each one is a single tap ("View settings…" opens it).
     private var feedMenu: some View {
         Menu {
             Section("Feeds") {
@@ -111,22 +114,10 @@ struct FeedScreen: View {
                 }
             }
 
-            // Submenus rather than inline pickers: SwiftUI flattens inline pickers into every
-            // option, which would push the feed list off the bottom of the menu.
-            Section("View") {
-                optionsMenu("Columns", value: "\(settings.columns)", icon: "square.grid.2x2",
-                            options: [1, 2, 3], current: settings.columns,
-                            label: { "\($0) Column\($0 > 1 ? "s" : "")" },
-                            select: { settings.columns = $0 })
-                optionsMenu("Cards", value: settings.cardView.label, icon: "rectangle.on.rectangle",
-                            options: CardViewMode.allCases, current: settings.cardView,
-                            label: \.label, select: { settings.cardView = $0 })
-                optionsMenu("Posts", value: settings.mediaMode.label, icon: "photo.on.rectangle.angled",
-                            options: MediaMode.allCases, current: settings.mediaMode,
-                            label: \.label, select: { settings.mediaMode = $0 })
-                optionsMenu("Content", value: settings.nsfw.label, icon: "eye.slash",
-                            options: NsfwPreference.allCases, current: settings.nsfw,
-                            label: \.label, select: { settings.nsfw = $0 })
+            Section {
+                Button("View settings…", systemImage: "slider.horizontal.3") {
+                    withAnimation(.snappy(duration: 0.28)) { router.showingDrawer = true }
+                }
             }
 
             Section {
@@ -157,30 +148,7 @@ struct FeedScreen: View {
             .foregroundStyle(.primary)
             .contentShape(Rectangle())
         }
-        .accessibilityLabel("Feed: \(feedTitle). Change feed and view settings")
-    }
-
-    /// A submenu of mutually exclusive options, showing the current value in its own label.
-    @ViewBuilder
-    private func optionsMenu<T: Hashable>(_ title: String, value: String, icon: String,
-                                          options: [T], current: T,
-                                          label: @escaping (T) -> String,
-                                          select: @escaping (T) -> Void) -> some View {
-        Menu {
-            ForEach(options, id: \.self) { option in
-                Button {
-                    select(option)
-                } label: {
-                    if option == current {
-                        Label(label(option), systemImage: "checkmark")
-                    } else {
-                        Text(label(option))
-                    }
-                }
-            }
-        } label: {
-            Label("\(title): \(value)", systemImage: icon)
-        }
+        .accessibilityLabel("Feed: \(feedTitle). Change feed")
     }
 
     private var allFeeds: [FeedSource] {

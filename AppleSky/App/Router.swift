@@ -39,10 +39,22 @@ final class Router {
     var showingChat = false
     /// Top-right avatar button: notifications + profile + accounts.
     var showingAccountPanel = false
+    /// Left drawer with one-tap feed/view settings.
+    var showingDrawer = false
     /// Home tab re-tap: feed hides seen posts + scrolls to top (artsky Home-click parity).
     var homeRetapSignal = 0
 
+    /// True when the visible tab's stack is at its root (no back gesture to conflict with).
+    var currentPathIsEmpty: Bool {
+        switch tab {
+        case .home: homePath.isEmpty
+        case .boards: boardsPath.isEmpty
+        case .search: searchPath.isEmpty
+        }
+    }
+
     func push(_ d: Destination) {
+        showingDrawer = false
         switch tab {
         case .home: homePath.append(d)
         case .boards: boardsPath.append(d)
