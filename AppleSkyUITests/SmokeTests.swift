@@ -94,8 +94,8 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["Copy version info"].exists, "About should offer copyable version info")
     }
 
-    /// The eye button above the Home tab morphs open into small one-tap glass buttons,
-    /// with the feed still visible behind and reflowing the moment you tap.
+    /// The eye button above the Home tab morphs open into one toggle per setting; each
+    /// button is the setting, showing its current value and advancing on tap.
     func testEyeButtonRevealsViewSettings() {
         app.buttons["Home"].firstMatch.tap()
         let eye = app.buttons["View settings"].firstMatch
@@ -108,30 +108,41 @@ final class SmokeTests: XCTestCase {
                           "Eye button should be over the Home tab, not centred")
         eye.tap()
 
-        let threeColumns = app.buttons["Columns: 3"].firstMatch
-        XCTAssertTrue(threeColumns.waitForExistence(timeout: 5), "Column buttons missing")
-        for name in ["Cards: Art", "Posts: Video", "Content: SFW"] {
-            XCTAssertTrue(app.buttons[name].exists, "\(name) button missing")
-        }
+        // Three toggles, each labelled with the value it is currently on.
+        let cards = app.buttons["Cards: Full"].firstMatch
+        XCTAssertTrue(cards.waitForExistence(timeout: 5), "Cards toggle missing")
+        XCTAssertTrue(app.buttons["Posts: All"].exists, "Posts toggle missing")
+        XCTAssertTrue(app.buttons["Content: Blurred"].exists, "Content toggle missing")
 
-        // The options grow out of the eye, so they stay in the lower half of the screen.
-        XCTAssertGreaterThan(threeColumns.frame.midY, app.frame.height * 0.5,
-                             "Settings should stay near the bottom of the screen")
+        // Columns is gone — the grid is fixed now.
+        XCTAssertFalse(app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH 'Columns'")).firstMatch.exists,
+                       "Columns setting should be removed")
 
-        // The feed stays visible above the panel, and one tap applies a change.
-        XCTAssertTrue(app.scrollViews.firstMatch.exists, "Feed should stay visible above the panel")
-        threeColumns.tap()
-        XCTAssertTrue(app.buttons["Posts: Video"].waitForExistence(timeout: 3),
-                      "Options should stay up after a change")
-        app.buttons["Posts: Video"].firstMatch.tap()
+        // The feed stays visible behind and each tap advances that one setting.
+        XCTAssertTrue(app.scrollViews.firstMatch.exists, "Feed should stay visible")
+        cards.tap()
+        XCTAssertTrue(app.buttons["Cards: Minimal"].waitForExistence(timeout: 3),
+                      "Cards should toggle Full -> Minimal")
+        app.buttons["Cards: Minimal"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Cards: Full"].waitForExistence(timeout: 3),
+                      "Cards should toggle back to Full")
 
-        // Feeds belong to the centre feed button, not here.
-        XCTAssertFalse(app.buttons["Popular With Friends"].exists,
-                       "Custom feeds belong to the centre feed button")
+        app.buttons["Posts: All"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Posts: Media"].waitForExistence(timeout: 3),
+                      "Posts should toggle All -> Media")
+
+        // Content cycles through all three states.
+        app.buttons["Content: Blurred"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Content: NSFW"].waitForExistence(timeout: 3),
+                      "Content should cycle Blurred -> NSFW")
+        app.buttons["Content: NSFW"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Content: SFW"].waitForExistence(timeout: 3),
+                      "Content should cycle NSFW -> SFW")
 
         // The eye melts them away again.
         app.buttons["Hide view settings"].firstMatch.tap()
-        XCTAssertFalse(app.buttons["Columns: 3"].isHittable, "Panel should slide away again")
+        XCTAssertFalse(app.buttons["Content: SFW"].isHittable, "Toggles should melt into the eye")
     }
 
     /// Links open in the in-app browser with the sharing post docked beneath the page,

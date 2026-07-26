@@ -64,7 +64,7 @@ struct FeedScreen: View {
                                    description: Text(settings.hideSeen ? "All caught up — read posts are hidden." : "Try a different feed or filter."))
         } else {
             MasonryGrid(items: items,
-                        columns: settings.columns,
+                        columns: AppSettings.feedColumns,
                         estimatedHeight: { item, w in
                             PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
                         },

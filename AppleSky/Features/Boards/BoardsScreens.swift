@@ -171,7 +171,7 @@ struct BoardDetailScreen: View {
                                        description: Text("Save posts from the feed to see them here."))
             } else {
                 MasonryGrid(items: posts,
-                            columns: settings.columns,
+                            columns: AppSettings.feedColumns,
                             estimatedHeight: { item, w in
                                 PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
                             },

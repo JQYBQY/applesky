@@ -225,7 +225,7 @@ struct TagScreen: View {
                 ProgressView()
             } else {
                 MasonryGrid(items: posts.filter { !interactions.isHidden($0.post.uri) },
-                            columns: settings.columns,
+                            columns: AppSettings.feedColumns,
                             estimatedHeight: { item, w in
                                 PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
                             },

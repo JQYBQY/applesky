@@ -1,11 +1,12 @@
 import SwiftUI
 
 /// Feed view settings, iOS 26 style: an eye button sitting just above the Home tab that
-/// morphs open into small Liquid Glass option buttons.
+/// morphs open into one Liquid Glass toggle per setting.
 ///
-/// Everything is rendered inside a `GlassEffectContainer` and tagged with `glassEffectID`,
-/// so the options genuinely grow out of (and melt back into) the eye rather than fading in.
-/// The feed stays visible and reflows the moment an option is tapped.
+/// Each toggle *is* its setting — the button shows the value it's currently on and tapping
+/// advances it, so there's no separate label plus a row of options. Everything is rendered
+/// inside a `GlassEffectContainer` and tagged with `glassEffectID`, so the toggles grow out
+/// of (and melt back into) the eye. The feed stays visible and reflows on every tap.
 struct QuickSettingsPanel: View {
     @Environment(AppSettings.self) private var settings
     let isOpen: Bool
@@ -17,17 +18,32 @@ struct QuickSettingsPanel: View {
         GlassEffectContainer(spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
                 if isOpen {
-                    row(title: "Columns", options: [1, 2, 3], current: settings.columns,
-                        label: { "\($0)" }, select: { settings.columns = $0 })
+                    // Cards: Full ↔ Minimal
+                    settingToggle(id: "cards",
+                                  name: "Cards",
+                                  value: settings.cardView.short,
+                                  next: nextCardView.short,
+                                  icon: settings.cardView.icon) {
+                        settings.cardView = nextCardView
+                    }
 
-                    row(title: "Cards", options: CardViewMode.allCases, current: settings.cardView,
-                        label: \.short, select: { settings.cardView = $0 })
+                    // Posts: All ↔ Media
+                    settingToggle(id: "posts",
+                                  name: "Posts",
+                                  value: settings.mediaMode.short,
+                                  next: nextMediaMode.short,
+                                  icon: settings.mediaMode.icon) {
+                        settings.mediaMode = nextMediaMode
+                    }
 
-                    row(title: "Posts", options: MediaMode.allCases, current: settings.mediaMode,
-                        label: \.short, select: { settings.mediaMode = $0 })
-
-                    row(title: "Content", options: NsfwPreference.allCases, current: settings.nsfw,
-                        label: \.short, select: { settings.nsfw = $0 })
+                    // Content: SFW → Blurred → NSFW → SFW
+                    settingToggle(id: "content",
+                                  name: "Content",
+                                  value: settings.nsfw.short,
+                                  next: nextNsfw.short,
+                                  icon: settings.nsfw.icon) {
+                        settings.nsfw = nextNsfw
+                    }
                 }
 
                 eyeButton
@@ -36,6 +52,26 @@ struct QuickSettingsPanel: View {
         .padding(.leading, 14)
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: isOpen)
     }
+
+    // MARK: Next value in each cycle
+
+    private var nextCardView: CardViewMode {
+        settings.cardView == .full ? .minimalist : .full
+    }
+
+    private var nextMediaMode: MediaMode {
+        settings.mediaMode == .all ? .media : .all
+    }
+
+    private var nextNsfw: NsfwPreference {
+        switch settings.nsfw {
+        case .sfw: .blurred
+        case .blurred: .nsfw
+        case .nsfw: .sfw
+        }
+    }
+
+    // MARK: Pieces
 
     /// The always-visible trigger, parked above the Home tab.
     private var eyeButton: some View {
@@ -54,42 +90,28 @@ struct QuickSettingsPanel: View {
         .accessibilityLabel(isOpen ? "Hide view settings" : "View settings")
     }
 
-    /// One setting: a small caption, then its options as compact glass buttons.
-    private func row<T: Hashable>(title: String, options: [T], current: T,
-                                  label: @escaping (T) -> String,
-                                  select: @escaping (T) -> Void) -> some View {
-        HStack(spacing: 6) {
-            // The label needs its own glass, or it's unreadable over artwork.
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(width: 58, height: 26)
-                .glassEffect(.regular, in: .capsule)
-                .glassEffectID("\(title)-label", in: glass)
-                .accessibilityHidden(true)
-
-            ForEach(Array(options.enumerated()), id: \.element) { index, option in
-                let active = option == current
-                Button {
-                    select(option)
-                } label: {
-                    Text(label(option))
-                        .font(.caption.weight(active ? .semibold : .regular))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .padding(.horizontal, 11)
-                        .frame(height: 32)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(active ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                .glassEffect(active ? .regular.tint(Color.accentColor).interactive()
-                                    : .regular.interactive(),
-                             in: .capsule)
-                .glassEffectID("\(title)-\(index)", in: glass)
-                .accessibilityLabel("\(title): \(label(option))")
-                .accessibilityAddTraits(active ? [.isSelected] : [])
+    /// One setting as a single button: the value it's on now, tap to advance.
+    private func settingToggle(id: String, name: String, value: String, next: String,
+                               icon: String, advance: @escaping () -> Void) -> some View {
+        Button(action: advance) {
+            HStack(spacing: 7) {
+                Image(systemName: icon)
+                    .font(.caption)
+                    .frame(width: 16)
+                Text(value)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
             }
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .glassEffectID(id, in: glass)
+        .animation(.snappy, value: value)
+        .accessibilityLabel("\(name): \(value)")
+        .accessibilityHint("Double tap to switch to \(next)")
     }
 }

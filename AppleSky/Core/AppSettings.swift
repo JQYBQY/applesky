@@ -150,7 +150,6 @@ final class AppSettings {
     var hideRepostsFromDids: [String] { didSet { d.set(hideRepostsFromDids, forKey: "hideRepostsFrom") } }
 
     // Per-account (falls back to guest keys when logged out)
-    var columns: Int { didSet { d.set(columns, forKey: key("columns")) } }
     var cardView: CardViewMode { didSet { d.set(cardView.rawValue, forKey: key("cardView")) } }
     var nsfw: NsfwPreference { didSet { d.set(nsfw.rawValue, forKey: key("nsfw")) } }
     var activeBoardUri: String? { didSet { d.set(activeBoardUri, forKey: key("activeBoard")) } }
@@ -161,6 +160,10 @@ final class AppSettings {
     var selectedFeed: FeedSource {
         didSet { d.set(try? JSONEncoder().encode(selectedFeed), forKey: key("selectedFeed")) }
     }
+
+    /// Masonry column count. Fixed: the per-feed column control was removed in favour of
+    /// the three one-tap view toggles.
+    static let feedColumns = 2
 
     // Seen posts (capped ring, parity with artsky's 2000-URI cap)
     static let seenPostsMax = 2000
@@ -181,7 +184,6 @@ final class AppSettings {
         hideRepostsFromDids = d.stringArray(forKey: "hideRepostsFrom") ?? []
         seenPostUris = d.stringArray(forKey: "seenPosts") ?? []
         // account-scoped defaults; loadAccountScoped() re-reads once the DID is known
-        columns = 2
         cardView = .full
         nsfw = .blurred
         activeBoardUri = nil
@@ -192,7 +194,6 @@ final class AppSettings {
     }
 
     private func loadAccountScoped() {
-        columns = d.object(forKey: key("columns")) as? Int ?? 2
         cardView = CardViewMode(rawValue: d.string(forKey: key("cardView")) ?? "") ?? .full
         nsfw = NsfwPreference(rawValue: d.string(forKey: key("nsfw")) ?? "") ?? .blurred
         activeBoardUri = d.string(forKey: key("activeBoard"))
