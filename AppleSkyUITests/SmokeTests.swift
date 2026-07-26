@@ -37,19 +37,15 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(firstCell.waitForExistence(timeout: 30), "Guest feed did not load any cards")
     }
 
-    /// The feed name in the centre switches feeds, and hands off view settings to the drawer.
-    func testFeedNameSwitchesFeedsAndOpensDrawer() {
+    /// The feed name in the centre is purely the feed switcher — view settings moved to
+    /// the eye button above the Home tab.
+    func testFeedNameSwitchesFeeds() {
         app.buttons["Home"].firstMatch.tap()
         let feedButton = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Feed:'")).firstMatch
         XCTAssertTrue(feedButton.waitForExistence(timeout: 15), "Centre feed menu button missing")
         feedButton.tap()
         XCTAssertTrue(app.buttons["For You"].waitForExistence(timeout: 5), "Feed list missing from menu")
-        // View settings are no longer nested submenus — they open the one-tap drawer.
-        let viewSettings = app.buttons["View settings…"].firstMatch
-        XCTAssertTrue(viewSettings.exists, "Menu should hand off to the drawer for view settings")
-        viewSettings.tap()
-        XCTAssertTrue(app.buttons["Columns: 3"].waitForExistence(timeout: 5),
-                      "View settings… should open the drawer")
+        XCTAssertTrue(app.buttons["Art"].exists, "Built-in feeds should all be listed")
     }
 
     /// The account button lives in the top-right and opens notifications + profile.
@@ -98,43 +94,44 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["Copy version info"].exists, "About should offer copyable version info")
     }
 
-    /// The left drawer opens from the top-left button and every setting is a single tap.
-    func testDrawerOpensAndSettingsAreOneTap() {
+    /// The eye button above the Home tab morphs open into small one-tap glass buttons,
+    /// with the feed still visible behind and reflowing the moment you tap.
+    func testEyeButtonRevealsViewSettings() {
         app.buttons["Home"].firstMatch.tap()
-        let menu = app.buttons["Menu"].firstMatch
-        XCTAssertTrue(menu.waitForExistence(timeout: 15), "Top-left menu button missing")
-        menu.tap()
+        let eye = app.buttons["View settings"].firstMatch
+        XCTAssertTrue(eye.waitForExistence(timeout: 15), "Eye button missing")
 
-        // One-tap pills for each setting group, no nested menus.
+        // The eye parks just above the Home tab — reachable one-handed.
+        XCTAssertGreaterThan(eye.frame.midY, app.frame.height * 0.7,
+                             "Eye button should sit just above the Home tab")
+        XCTAssertLessThan(eye.frame.midX, app.frame.width * 0.35,
+                          "Eye button should be over the Home tab, not centred")
+        eye.tap()
+
         let threeColumns = app.buttons["Columns: 3"].firstMatch
-        XCTAssertTrue(threeColumns.waitForExistence(timeout: 5), "Column pills missing from drawer")
-        for pill in ["Cards: Art", "Posts: Video", "Content: SFW"] {
-            XCTAssertTrue(app.buttons[pill].exists, "\(pill) pill missing from drawer")
+        XCTAssertTrue(threeColumns.waitForExistence(timeout: 5), "Column buttons missing")
+        for name in ["Cards: Art", "Posts: Video", "Content: SFW"] {
+            XCTAssertTrue(app.buttons[name].exists, "\(name) button missing")
         }
 
-        // A single tap applies the setting and the drawer stays open for more changes.
+        // The options grow out of the eye, so they stay in the lower half of the screen.
+        XCTAssertGreaterThan(threeColumns.frame.midY, app.frame.height * 0.5,
+                             "Settings should stay near the bottom of the screen")
+
+        // The feed stays visible above the panel, and one tap applies a change.
+        XCTAssertTrue(app.scrollViews.firstMatch.exists, "Feed should stay visible above the panel")
         threeColumns.tap()
         XCTAssertTrue(app.buttons["Posts: Video"].waitForExistence(timeout: 3),
-                      "Drawer should stay open after changing a setting")
+                      "Options should stay up after a change")
         app.buttons["Posts: Video"].firstMatch.tap()
 
-        // Feeds are NOT in the drawer — they belong to the centre feed button.
+        // Feeds belong to the centre feed button, not here.
         XCTAssertFalse(app.buttons["Popular With Friends"].exists,
-                       "Custom feeds should live in the centre feed button, not the drawer")
-        // Twitter-style navigation rows are here instead.
-        XCTAssertTrue(app.buttons["Profile"].exists, "Drawer should have navigation rows")
-        XCTAssertTrue(app.buttons["Boards"].exists)
-    }
+                       "Custom feeds belong to the centre feed button")
 
-    /// Swiping in from the left edge opens the drawer (Twitter-style).
-    func testEdgeSwipeOpensDrawer() {
-        app.buttons["Home"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Menu"].waitForExistence(timeout: 15))
-        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
-        let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
-        edge.press(forDuration: 0.05, thenDragTo: target)
-        XCTAssertTrue(app.buttons["Columns: 3"].waitForExistence(timeout: 5),
-                      "Edge swipe should open the drawer")
+        // The eye melts them away again.
+        app.buttons["Hide view settings"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["Columns: 3"].isHittable, "Panel should slide away again")
     }
 
     /// Links open in the in-app browser with the sharing post docked beneath the page,
@@ -156,7 +153,7 @@ final class SmokeTests: XCTestCase {
 
         // Leaving the browser drops straight back into the app.
         app.buttons["Close browser"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Menu"].waitForExistence(timeout: 15),
+        XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 15),
                       "Closing the browser should return to the feed")
     }
 

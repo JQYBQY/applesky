@@ -39,8 +39,8 @@ final class Router {
     var showingChat = false
     /// Top-right avatar button: notifications + profile + accounts.
     var showingAccountPanel = false
-    /// Left drawer with one-tap feed/view settings.
-    var showingDrawer = false
+    /// Liquid Glass quick-settings rail floating over the feed.
+    var showingQuickSettings = false
     /// Link opened in the in-app browser, with the post that shared it.
     var browserRequest: BrowserRequest? = nil
     /// Home tab re-tap: feed hides seen posts + scrolls to top (artsky Home-click parity).
@@ -61,7 +61,7 @@ final class Router {
     }
 
     func push(_ d: Destination) {
-        showingDrawer = false
+        showingQuickSettings = false
         // Navigating away from a docked post leaves the browser behind.
         browserRequest = nil
         switch tab {

@@ -10,9 +10,7 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var router = router
-        DrawerContainer {
-            tabs
-        }
+        tabs
         .environment(\.openURL, OpenURLAction { url in router.handle(url: url) })
         .sheet(isPresented: $router.showingLogin) { LoginScreen() }
         .sheet(isPresented: $router.showingCompose) {

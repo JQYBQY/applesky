@@ -22,6 +22,14 @@ struct FeedScreen: View {
                 ProgressView()
             }
         }
+        .overlay(alignment: .bottomLeading) {
+            QuickSettingsPanel(isOpen: router.showingQuickSettings) {
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                    router.showingQuickSettings.toggle()
+                }
+            }
+            .padding(.bottom, 6)
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent }
         .task(id: session.generation) {
@@ -80,9 +88,6 @@ struct FeedScreen: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            DrawerToggleButton()
-        }
         ToolbarItem(placement: .principal) {
             feedMenu
         }
@@ -95,8 +100,8 @@ struct FeedScreen: View {
         }
     }
 
-    /// The feed name is the feed switcher; view settings live in the left drawer where
-    /// each one is a single tap ("View settings…" opens it).
+    /// The feed name is purely the feed switcher — view settings live behind the eye button
+    /// above the Home tab.
     private var feedMenu: some View {
         Menu {
             Section("Feeds") {
@@ -111,12 +116,6 @@ struct FeedScreen: View {
                             Text(feed.label)
                         }
                     }
-                }
-            }
-
-            Section {
-                Button("View settings…", systemImage: "slider.horizontal.3") {
-                    withAnimation(.snappy(duration: 0.28)) { router.showingDrawer = true }
                 }
             }
 
