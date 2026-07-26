@@ -4,9 +4,10 @@ import SwiftUI
 /// morphs open into one Liquid Glass toggle per setting.
 ///
 /// Each toggle *is* its setting — the button shows the value it's currently on and tapping
-/// advances it, so there's no separate label plus a row of options. Everything is rendered
-/// inside a `GlassEffectContainer` and tagged with `glassEffectID`, so the toggles grow out
-/// of (and melt back into) the eye. The feed stays visible and reflows on every tap.
+/// advances it, so there's no separate label plus a row of options. Each button reserves the
+/// width of its longest value, so it never changes size as you tap through. Everything is
+/// rendered inside a `GlassEffectContainer` and tagged with `glassEffectID`, so the toggles
+/// grow out of (and melt back into) the eye. The feed reflows behind on every tap.
 struct QuickSettingsPanel: View {
     @Environment(AppSettings.self) private var settings
     let isOpen: Bool
@@ -14,34 +15,39 @@ struct QuickSettingsPanel: View {
 
     @Namespace private var glass
 
+    /// Only the values each toggle can reach, in cycle order.
+    private static let cardOptions: [CardViewMode] = [.full, .artOnly]
+    private static let postOptions: [MediaMode] = [.all, .media]
+    private static let contentOptions: [NsfwPreference] = [.sfw, .blurred, .nsfw]
+
     var body: some View {
         GlassEffectContainer(spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
                 if isOpen {
-                    // Cards: Full ↔ Minimal
-                    settingToggle(id: "cards",
-                                  name: "Cards",
-                                  value: settings.cardView.short,
-                                  next: nextCardView.short,
-                                  icon: settings.cardView.icon) {
+                    // Cards: Full Cards ↔ Art Only
+                    settingToggle(id: "cards", name: "Cards",
+                                  value: settings.cardView.label,
+                                  next: nextCardView.label,
+                                  icon: settings.cardView.icon,
+                                  allValues: Self.cardOptions.map(\.label)) {
                         settings.cardView = nextCardView
                     }
 
-                    // Posts: All ↔ Media
-                    settingToggle(id: "posts",
-                                  name: "Posts",
-                                  value: settings.mediaMode.short,
-                                  next: nextMediaMode.short,
-                                  icon: settings.mediaMode.icon) {
+                    // Posts: All Posts ↔ Media Posts
+                    settingToggle(id: "posts", name: "Posts",
+                                  value: settings.mediaMode.label,
+                                  next: nextMediaMode.label,
+                                  icon: settings.mediaMode.icon,
+                                  allValues: Self.postOptions.map(\.label)) {
                         settings.mediaMode = nextMediaMode
                     }
 
                     // Content: SFW → Blurred → NSFW → SFW
-                    settingToggle(id: "content",
-                                  name: "Content",
-                                  value: settings.nsfw.short,
-                                  next: nextNsfw.short,
-                                  icon: settings.nsfw.icon) {
+                    settingToggle(id: "content", name: "Content",
+                                  value: settings.nsfw.label,
+                                  next: nextNsfw.label,
+                                  icon: settings.nsfw.icon,
+                                  allValues: Self.contentOptions.map(\.label)) {
                         settings.nsfw = nextNsfw
                     }
                 }
@@ -56,7 +62,7 @@ struct QuickSettingsPanel: View {
     // MARK: Next value in each cycle
 
     private var nextCardView: CardViewMode {
-        settings.cardView == .full ? .minimalist : .full
+        settings.cardView == .full ? .artOnly : .full
     }
 
     private var nextMediaMode: MediaMode {
@@ -91,17 +97,28 @@ struct QuickSettingsPanel: View {
     }
 
     /// One setting as a single button: the value it's on now, tap to advance.
+    /// `allValues` reserves the width of the longest label so the pill never resizes.
     private func settingToggle(id: String, name: String, value: String, next: String,
-                               icon: String, advance: @escaping () -> Void) -> some View {
+                               icon: String, allValues: [String],
+                               advance: @escaping () -> Void) -> some View {
         Button(action: advance) {
             HStack(spacing: 7) {
                 Image(systemName: icon)
                     .font(.caption)
                     .frame(width: 16)
-                Text(value)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .contentTransition(.opacity)
+                ZStack {
+                    // Invisible widest value holds the width steady between states.
+                    ForEach(allValues, id: \.self) { candidate in
+                        Text(candidate)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .hidden()
+                    }
+                    Text(value)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
+                }
             }
             .padding(.horizontal, 14)
             .frame(height: 40)

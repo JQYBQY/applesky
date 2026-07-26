@@ -26,7 +26,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | Add feed by URL/search | resolve `bsky.app` feed URLs, `putPreferences` | ✅ Add/remove saved feeds |
 | Feed mixing | Blend N feeds by percentage with per-source cursors | ✅ `FeedMixer` port of `getMixedFeed` |
 | Masonry grid | 1/2/3/all columns, aspect-ratio aware | ✅ Column-balanced masonry (`LazyVStack` columns, shortest-column placement). **Fixed at 2 columns** — the column picker was removed by request in 0.6.0 |
-| Card view modes | Full cards / Art Only / Minimalist | ✅ Model keeps all three; the quick toggle switches **Full ↔ Minimal** only (Art Only has no control since 0.6.0) |
+| Card view modes | Full cards / Art Only / Minimalist | ✅ Model keeps all three; the quick toggle switches **Full Cards ↔ Art Only** (Minimalist has no control since 0.6.0) |
 | Media filter | All / Media / Video / Text posts | ✅ Model keeps all four; the quick toggle switches **All ↔ Media** only (Video/Text have no control since 0.6.0) |
 | NSFW modes | SFW / Blurred (tap to reveal) / NSFW, label-based | ✅ Same label set (`porn`, `sexual`, `nudity`, `graphic-media`) |
 | Seen posts | Track up to 2000 seen URIs; Home re-tap hides read; long-press restores | ✅ Tap Home tab again = hide read; restore in menu |

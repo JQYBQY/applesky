@@ -56,14 +56,6 @@ enum CardViewMode: String, CaseIterable, Codable {
         case .minimalist: "Minimalist"
         }
     }
-    /// Compact form for the drawer's one-tap pills.
-    var short: String {
-        switch self {
-        case .full: "Full"
-        case .artOnly: "Art"
-        case .minimalist: "Minimal"
-        }
-    }
     var icon: String {
         switch self {
         case .full: "rectangle.grid.1x2"
@@ -81,14 +73,6 @@ enum MediaMode: String, CaseIterable, Codable {
         case .media: "Media Posts"
         case .video: "Video Posts"
         case .text: "Text Posts"
-        }
-    }
-    var short: String {
-        switch self {
-        case .all: "All"
-        case .media: "Media"
-        case .video: "Video"
-        case .text: "Text"
         }
     }
     var icon: String {
@@ -110,7 +94,6 @@ enum NsfwPreference: String, CaseIterable, Codable {
         case .nsfw: "NSFW"
         }
     }
-    var short: String { label }
     var icon: String {
         switch self {
         case .sfw: "eye.slash"

@@ -109,9 +109,9 @@ final class SmokeTests: XCTestCase {
         eye.tap()
 
         // Three toggles, each labelled with the value it is currently on.
-        let cards = app.buttons["Cards: Full"].firstMatch
+        let cards = app.buttons["Cards: Full Cards"].firstMatch
         XCTAssertTrue(cards.waitForExistence(timeout: 5), "Cards toggle missing")
-        XCTAssertTrue(app.buttons["Posts: All"].exists, "Posts toggle missing")
+        XCTAssertTrue(app.buttons["Posts: All Posts"].exists, "Posts toggle missing")
         XCTAssertTrue(app.buttons["Content: Blurred"].exists, "Content toggle missing")
 
         // Columns is gone — the grid is fixed now.
@@ -121,16 +121,26 @@ final class SmokeTests: XCTestCase {
 
         // The feed stays visible behind and each tap advances that one setting.
         XCTAssertTrue(app.scrollViews.firstMatch.exists, "Feed should stay visible")
+        // The pill must not resize as the value changes — that was jarring.
+        let cardsWidthBefore = cards.frame.width
         cards.tap()
-        XCTAssertTrue(app.buttons["Cards: Minimal"].waitForExistence(timeout: 3),
-                      "Cards should toggle Full -> Minimal")
-        app.buttons["Cards: Minimal"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Cards: Full"].waitForExistence(timeout: 3),
-                      "Cards should toggle back to Full")
+        let artOnly = app.buttons["Cards: Art Only"].firstMatch
+        XCTAssertTrue(artOnly.waitForExistence(timeout: 3),
+                      "Cards should toggle Full Cards -> Art Only")
+        XCTAssertEqual(artOnly.frame.width, cardsWidthBefore, accuracy: 1,
+                       "Toggle should keep a fixed width across values")
+        artOnly.tap()
+        XCTAssertTrue(app.buttons["Cards: Full Cards"].waitForExistence(timeout: 3),
+                      "Cards should toggle back to Full Cards")
 
-        app.buttons["Posts: All"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Posts: Media"].waitForExistence(timeout: 3),
-                      "Posts should toggle All -> Media")
+        let posts = app.buttons["Posts: All Posts"].firstMatch
+        let postsWidthBefore = posts.frame.width
+        posts.tap()
+        let mediaPosts = app.buttons["Posts: Media Posts"].firstMatch
+        XCTAssertTrue(mediaPosts.waitForExistence(timeout: 3),
+                      "Posts should toggle All Posts -> Media Posts")
+        XCTAssertEqual(mediaPosts.frame.width, postsWidthBefore, accuracy: 1,
+                       "Toggle should keep a fixed width across values")
 
         // Content cycles through all three states.
         app.buttons["Content: Blurred"].firstMatch.tap()
