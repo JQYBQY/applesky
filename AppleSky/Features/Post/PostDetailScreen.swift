@@ -3,6 +3,9 @@ import SwiftUI
 /// Thread view: ancestors, main post, nested replies, and a reply composer (artsky PostDetail).
 struct PostDetailScreen: View {
     let uri: String
+    /// Already-known post, shown immediately while the thread loads (used by the
+    /// in-app browser's docked card so it never flashes a spinner).
+    var compactHeader: PostView? = nil
 
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
@@ -19,6 +22,28 @@ struct PostDetailScreen: View {
         Group {
             if let thread {
                 threadList(thread)
+            } else if let compactHeader {
+                // We already hold the post, so keep showing it even if the thread request
+                // fails — only the comments are missing.
+                ScrollView {
+                    MainPostView(post: compactHeader, downvoteCount: downvoteCount) { media in
+                        lightboxMedia = media
+                    }
+                    .padding(.horizontal, 12)
+                    if let error {
+                        VStack(spacing: 8) {
+                            Text("Couldn't load comments").font(.footnote).foregroundStyle(.secondary)
+                            Text(error).font(.caption2).foregroundStyle(.tertiary)
+                                .multilineTextAlignment(.center)
+                            Button("Retry") { Task { await load() } }
+                                .buttonStyle(.bordered)
+                                .font(.footnote)
+                        }
+                        .padding(.top, 20)
+                    } else {
+                        ProgressView().padding(.top, 24)
+                    }
+                }
             } else if let error {
                 ErrorRetryView(message: error) { await load() }
             } else {
@@ -192,7 +217,8 @@ struct MainPostView: View {
             .buttonStyle(.plain)
 
             if !post.text.isEmpty {
-                PostTextView(text: post.text, facets: post.record?.facets, font: .body)
+                PostTextView(text: post.text, facets: post.record?.facets, font: .body,
+                             sourcePost: post)
             }
 
             if let media {
@@ -204,7 +230,7 @@ struct MainPostView: View {
             }
 
             if let ext = post.embed?.external, media == nil {
-                ExternalLinkCard(external: ext)
+                ExternalLinkCard(external: ext, sourcePost: post)
             }
 
             HStack(spacing: 4) {
@@ -317,7 +343,8 @@ struct CompactPostRow: View {
                         Spacer()
                     }
                     if !post.text.isEmpty {
-                        PostTextView(text: post.text, facets: post.record?.facets, lineLimit: 8, font: .footnote)
+                        PostTextView(text: post.text, facets: post.record?.facets, lineLimit: 8,
+                                     font: .footnote, sourcePost: post)
                     }
                     if let media = PostMedia.from(post), let first = media.items.first {
                         CachedImage(url: first.thumbURL, targetWidth: 180)
@@ -399,10 +426,15 @@ struct QuotedPostCard: View {
 
 struct ExternalLinkCard: View {
     let external: EmbedExternalView
+    var sourcePost: PostView? = nil
+
+    @Environment(Router.self) private var router
 
     var body: some View {
         if let url = URL(string: external.uri) {
-            Link(destination: url) {
+            Button {
+                router.openBrowser(url: url, post: sourcePost)
+            } label: {
                 HStack(spacing: 10) {
                     if let thumb = external.thumb.flatMap(URL.init(string:)) {
                         CachedImage(url: thumb, targetWidth: 72)

@@ -21,11 +21,17 @@ struct RootView: View {
         }
         .sheet(isPresented: $router.showingChat) { ChatListScreen() }
         .sheet(isPresented: $router.showingAccountPanel) { AccountPanel() }
+        .fullScreenCover(item: $router.browserRequest) { InAppBrowser(request: $0) }
         .onChange(of: router.tab) { old, new in
             // Re-tapping Home hides read posts + scrolls to top (artsky parity).
             if old == .home && new == .home { router.homeRetapSignal += 1 }
         }
         .overlay(alignment: .top) { OfflineBanner() }
+        .task {
+            if ProcessInfo.processInfo.arguments.contains("--uitest-browser") {
+                router.browserRequest = .uiTestSample
+            }
+        }
     }
 
     private var tabs: some View {

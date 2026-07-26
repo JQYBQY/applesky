@@ -137,6 +137,29 @@ final class SmokeTests: XCTestCase {
                       "Edge swipe should open the drawer")
     }
 
+    /// Links open in the in-app browser with the sharing post docked beneath the page,
+    /// and closing the browser returns to the app (X-style link reading).
+    func testInAppBrowserDocksSourcePost() {
+        app.terminate()
+        app.launchArguments = ["--uitest-reset", "--uitest-browser"]
+        app.launch()
+
+        XCTAssertTrue(app.buttons["Close browser"].waitForExistence(timeout: 30),
+                      "Browser controls missing")
+        XCTAssertTrue(app.buttons["Reload"].exists)
+        XCTAssertTrue(app.buttons["Page options"].exists)
+
+        // The post that shared the link stays visible below the page.
+        XCTAssertTrue(app.staticTexts["Sample Artist"].waitForExistence(timeout: 15),
+                      "Sharing post should stay docked under the browser")
+        XCTAssertTrue(app.staticTexts["@artist.bsky.social"].exists)
+
+        // Leaving the browser drops straight back into the app.
+        app.buttons["Close browser"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Menu"].waitForExistence(timeout: 15),
+                      "Closing the browser should return to the feed")
+    }
+
     func testSearchShowsDiscover() {
         app.buttons["Search"].firstMatch.tap()
         let field = app.searchFields.firstMatch

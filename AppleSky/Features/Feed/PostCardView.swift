@@ -51,7 +51,9 @@ struct PostCardView: View {
 
                 if settings.cardView != .artOnly {
                     if !post.text.isEmpty, settings.mediaMode != .media || media == nil {
-                        PostTextView(text: post.text, facets: post.record?.facets, lineLimit: media == nil ? 12 : 3, font: .footnote)
+                        PostTextView(text: post.text, facets: post.record?.facets,
+                                     lineLimit: media == nil ? 12 : 3, font: .footnote,
+                                     sourcePost: post)
                             .padding(.horizontal, 8)
                             .padding(.top, media == nil ? 8 : 0)
                     }

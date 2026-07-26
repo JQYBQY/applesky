@@ -41,6 +41,8 @@ final class Router {
     var showingAccountPanel = false
     /// Left drawer with one-tap feed/view settings.
     var showingDrawer = false
+    /// Link opened in the in-app browser, with the post that shared it.
+    var browserRequest: BrowserRequest? = nil
     /// Home tab re-tap: feed hides seen posts + scrolls to top (artsky Home-click parity).
     var homeRetapSignal = 0
 
@@ -53,8 +55,15 @@ final class Router {
         }
     }
 
+    /// Open a web link inside the app, keeping the sharing post docked below it.
+    func openBrowser(url: URL, post: PostView?) {
+        browserRequest = BrowserRequest(url: url, post: post)
+    }
+
     func push(_ d: Destination) {
         showingDrawer = false
+        // Navigating away from a docked post leaves the browser behind.
+        browserRequest = nil
         switch tab {
         case .home: homePath.append(d)
         case .boards: boardsPath.append(d)

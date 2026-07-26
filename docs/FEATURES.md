@@ -51,6 +51,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | Image lightbox | Zoom, swipe between images, download | ✅ Native pinch-zoom pager, save to Photos |
 | External link embeds / GIFs | Tenor GIFs play inline | ✅ |
 | Share / copy link | bsky.app URLs | ✅ ShareLink with bsky.app URL |
+| Opening links | Opens in a new browser tab | ✅ **In-app browser** (X-style): page fills the screen, the sharing post stays docked in a sheet below it — drag up for the full post + comments without losing the page, ✕ returns to the feed |
 | Report post | Spam / Harassment / Misleading / Other | ✅ `createReport` same reason set |
 | Mute thread | | ✅ |
 | Delete own post | | ✅ |

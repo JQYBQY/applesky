@@ -100,12 +100,17 @@ enum RichText {
 }
 
 /// Renders post text with tappable facets and tap-to-reveal ||spoilers||.
+///
+/// Web links open in the in-app browser with `sourcePost` docked beneath them, so the
+/// post that shared a link stays reachable while reading it.
 struct PostTextView: View {
     let text: String
     let facets: [Facet]?
     var lineLimit: Int? = nil
     var font: Font = .callout
+    var sourcePost: PostView? = nil
 
+    @Environment(Router.self) private var router
     @State private var revealed = false
 
     var body: some View {
@@ -116,6 +121,18 @@ struct PostTextView: View {
                 .font(font)
                 .lineLimit(lineLimit)
                 .textSelection(.enabled)
+                .environment(\.openURL, linkAction)
+        }
+    }
+
+    /// http(s) links go to the in-app browser; mention/tag schemes stay with the router.
+    private var linkAction: OpenURLAction {
+        OpenURLAction { url in
+            if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                router.openBrowser(url: url, post: sourcePost)
+                return .handled
+            }
+            return router.handle(url: url)
         }
     }
 
