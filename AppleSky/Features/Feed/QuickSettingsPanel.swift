@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Feed view settings, iOS 26 style: an eye button sitting just above the Home tab that
-/// morphs open into one Liquid Glass toggle per setting.
+/// Feed view settings, iOS 26 style: an eye button in the bottom-left corner that morphs
+/// open into one Liquid Glass toggle per setting.
 ///
 /// Each toggle *is* its setting — the button shows the value it's currently on and tapping
 /// advances it, so there's no separate label plus a row of options. Each button reserves the
@@ -17,12 +17,16 @@ struct QuickSettingsPanel: View {
 
     /// Only the values each toggle can reach, in cycle order.
     private static let cardOptions: [CardViewMode] = [.full, .artOnly]
-    private static let postOptions: [MediaMode] = [.all, .media]
+    private static let postOptions: [MediaMode] = [.all, .media, .video]
     private static let contentOptions: [NsfwPreference] = [.sfw, .blurred, .nsfw]
 
     var body: some View {
-        GlassEffectContainer(spacing: 16) {
-            VStack(alignment: .leading, spacing: 8) {
+        // Glass pieces closer than the container's spacing melt into one another. With the
+        // stack's gap under that distance the toggles read as one smeared, overlapping blob, so
+        // the gap now clears it: each toggle stands on its own, and they still grow out of the
+        // eye through their shared IDs.
+        GlassEffectContainer(spacing: 4) {
+            VStack(alignment: .leading, spacing: 12) {
                 if isOpen {
                     // Cards: Full Cards ↔ Art Only
                     settingToggle(id: "cards", name: "Cards",
@@ -33,7 +37,7 @@ struct QuickSettingsPanel: View {
                         settings.cardView = nextCardView
                     }
 
-                    // Posts: All Posts ↔ Media Posts
+                    // Posts: All Posts → Media Posts → Video Posts → All Posts
                     settingToggle(id: "posts", name: "Posts",
                                   value: settings.mediaMode.label,
                                   next: nextMediaMode.label,
@@ -66,7 +70,12 @@ struct QuickSettingsPanel: View {
     }
 
     private var nextMediaMode: MediaMode {
-        settings.mediaMode == .all ? .media : .all
+        switch settings.mediaMode {
+        case .all: .media
+        case .media: .video
+        // .text isn't in the cycle; anything off-cycle lands back on .all.
+        case .video, .text: .all
+        }
     }
 
     private var nextNsfw: NsfwPreference {
@@ -79,7 +88,7 @@ struct QuickSettingsPanel: View {
 
     // MARK: Pieces
 
-    /// The always-visible trigger, parked above the Home tab.
+    /// The always-visible trigger, parked in the bottom-left corner.
     private var eyeButton: some View {
         Button(action: toggle) {
             Image(systemName: isOpen ? "eye.fill" : "eye")

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Lets the share extension read the signed-in account. Strip-safe: a build signed
+	     without this still runs, and the share extension explains why it can't post. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)art.purplesky.applesky.shared</string>
+	</array>
+</dict>
+</plist>

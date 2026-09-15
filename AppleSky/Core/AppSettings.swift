@@ -13,9 +13,44 @@ struct FeedSource: Codable, Hashable, Identifiable, Sendable {
     var id: String { uri ?? "timeline" }
 }
 
+/// One feed switched on in the home mix, and how hard it pulls.
+///
+/// The weight is *relative*, not a percentage: everything switched on starts at 1, so a
+/// second feed lands at an even 50/50 and a fourth at 25% each without anyone touching a
+/// control. − / + are the only things that move a feed off its even share.
 struct FeedMixEntry: Codable, Hashable, Sendable {
+    static let maxWeight = 5
+
     var source: FeedSource
-    var percent: Int
+    var weight: Int
+
+    init(source: FeedSource, weight: Int = 1) {
+        self.source = source
+        self.weight = min(max(weight, 1), Self.maxWeight)
+    }
+
+    private enum CodingKeys: String, CodingKey { case source, weight, percent }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decode(FeedSource.self, forKey: .source)
+        if let stored = try c.decodeIfPresent(Int.self, forKey: .weight) {
+            weight = stored
+        } else {
+            // Older builds stored an absolute percentage per feed, which is exactly what
+            // produced the lopsided splits this replaces — a second feed landed at 100/20.
+            // Carry the *set* of feeds across but let them fall back to even shares, so the
+            // upgrade lands on the same mix a fresh install would give. Zero still meant
+            // off; `sanitized` drops those.
+            weight = (try c.decodeIfPresent(Int.self, forKey: .percent) ?? 20) > 0 ? 1 : 0
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(source, forKey: .source)
+        try c.encode(weight, forKey: .weight)
+    }
 }
 
 enum BuiltinFeeds {
@@ -83,6 +118,8 @@ enum MediaMode: String, CaseIterable, Codable {
         case .text: "text.alignleft"
         }
     }
+    /// Modes that show only posts carrying media — cards let the media speak and drop the text.
+    var isMediaOnly: Bool { self == .media || self == .video }
 }
 
 enum NsfwPreference: String, CaseIterable, Codable {
@@ -144,9 +181,17 @@ final class AppSettings {
         didSet { d.set(try? JSONEncoder().encode(selectedFeed), forKey: key("selectedFeed")) }
     }
 
-    /// Masonry column count. Fixed: the per-feed column control was removed in favour of
-    /// the three one-tap view toggles.
-    static let feedColumns = 2
+    /// Masonry column count. There is deliberately no control for this — it was removed in
+    /// 0.6.0 — but it does follow the width it's given, so a phone in landscape and an iPad
+    /// get more columns instead of two absurdly wide ones. A portrait phone is still 2.
+    static func columns(forWidth width: CGFloat) -> Int {
+        switch width {
+        case ..<500: 2
+        case ..<820: 3
+        case ..<1150: 4
+        default: 5
+        }
+    }
 
     // Seen posts (capped ring, parity with artsky's 2000-URI cap)
     static let seenPostsMax = 2000
@@ -182,7 +227,7 @@ final class AppSettings {
         activeBoardUri = d.string(forKey: key("activeBoard"))
         if let data = d.data(forKey: key("feedMix")),
            let mix = try? JSONDecoder().decode([FeedMixEntry].self, from: data) {
-            feedMix = mix
+            feedMix = Self.sanitized(mix)
         } else {
             feedMix = []
         }
@@ -192,6 +237,73 @@ final class AppSettings {
             selectedFeed = f
         } else {
             selectedFeed = BuiltinFeeds.following
+        }
+    }
+
+    // MARK: Feed mix
+    //
+    // The home feed is a blend. Every feed switched on carries a weight, and its slice of
+    // the feed is that weight over the total — so switching a second feed on splits the
+    // feed 50/50 by itself, a third makes it thirds, and so on. The panel's − / + buttons
+    // are what move a feed off its even share; nothing else does.
+
+    static let maxShare = FeedMixEntry.maxWeight
+
+    /// What actually drives the home feed: the mix when it's on, the single selected feed
+    /// otherwise. Never empty — there is always something to read.
+    var activeFeeds: [FeedMixEntry] {
+        guard feedMixEnabled else { return [FeedMixEntry(source: selectedFeed)] }
+        let on = feedMix.filter { $0.weight > 0 }
+        return on.isEmpty ? [FeedMixEntry(source: selectedFeed)] : on
+    }
+
+    /// This feed's weight — 0 when it's off, 1 when it's on its even share.
+    func share(of feed: FeedSource) -> Int {
+        activeFeeds.first { $0.source.id == feed.id }?.weight ?? 0
+    }
+
+    /// The slice of the home feed this one takes, as a percentage of the whole.
+    func percent(of feed: FeedSource) -> Int {
+        let entries = activeFeeds
+        let total = entries.reduce(0) { $0 + $1.weight }
+        guard total > 0, let weight = entries.first(where: { $0.source.id == feed.id })?.weight else { return 0 }
+        return Int((Double(weight) * 100 / Double(total)).rounded())
+    }
+
+    /// − / +. Zero switches the feed off; switching one on gives it the same weight as
+    /// everything else already on, which is what makes a second feed an even 50/50.
+    func setShare(_ share: Int, for feed: FeedSource) {
+        let clamped = min(max(share, 0), Self.maxShare)
+        // Starting from `activeFeeds` seeds the mix with the feed you were already reading,
+        // so switching a second one on blends the two instead of replacing the first.
+        var mix = activeFeeds
+        if let i = mix.firstIndex(where: { $0.source.id == feed.id }) {
+            if clamped == 0 { mix.remove(at: i) } else { mix[i].weight = clamped }
+        } else if clamped > 0 {
+            mix.append(FeedMixEntry(source: feed, weight: clamped))
+        }
+        // The last feed can't be switched off — there'd be nothing left to read.
+        if mix.isEmpty { mix = [FeedMixEntry(source: feed)] }
+        apply(mix)
+    }
+
+    /// Makes this the only feed.
+    func soloFeed(_ feed: FeedSource) { apply([FeedMixEntry(source: feed)]) }
+
+    private func apply(_ mix: [FeedMixEntry]) {
+        feedMix = Self.sanitized(mix)
+        feedMixEnabled = true
+        if let only = feedMix.first, feedMix.count == 1 { selectedFeed = only.source }
+    }
+
+    /// Drops anything a half-written or migrated mix could leave behind — duplicate
+    /// sources, feeds that were switched off, weights out of range — so a bad entry can't
+    /// skew the split or show a feed twice.
+    private static func sanitized(_ mix: [FeedMixEntry]) -> [FeedMixEntry] {
+        var seen = Set<String>()
+        return mix.compactMap { entry in
+            guard entry.weight > 0, seen.insert(entry.source.id).inserted else { return nil }
+            return FeedMixEntry(source: entry.source, weight: entry.weight)
         }
     }
 

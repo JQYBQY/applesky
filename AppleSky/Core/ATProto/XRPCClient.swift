@@ -94,6 +94,42 @@ struct XRPCTransport: Sendable {
         return try await run(req)
     }
 
+    /// Streams a file from disk instead of holding it in memory — videos run to 100 MB.
+    func uploadFile<Out: Decodable>(_ nsid: String, fileURL: URL, mimeType: String,
+                                    params: [String: String?] = [:]) async throws -> Out {
+        var comps = URLComponents(url: service.appending(path: "/xrpc/\(nsid)"), resolvingAgainstBaseURL: false)!
+        let items = params.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }
+        if !items.isEmpty { comps.queryItems = items }
+        var req = URLRequest(url: comps.url!)
+        req.httpMethod = "POST"
+        req.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+        apply(&req)
+        let (data, resp) = try await Self.session.upload(for: req, fromFile: fileURL)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let e = try? Self.decoder.decode(WireError.self, from: data)
+            throw XRPCError(status: status, code: e?.error, message: e?.message)
+        }
+        return try Self.decoder.decode(Out.self, from: data)
+    }
+
+    /// Streams a response straight to disk — repo exports are far too big to hold in memory.
+    func download(_ nsid: String, params: [String: String?] = [:], to destination: URL) async throws {
+        var comps = URLComponents(url: service.appending(path: "/xrpc/\(nsid)"), resolvingAgainstBaseURL: false)!
+        let items = params.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }
+        if !items.isEmpty { comps.queryItems = items }
+        var req = URLRequest(url: comps.url!)
+        apply(&req)
+        let (temp, resp) = try await Self.session.download(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            try? FileManager.default.removeItem(at: temp)
+            throw XRPCError(status: status, code: nil, message: "Download failed")
+        }
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: temp, to: destination)
+    }
+
     private func apply(_ req: inout URLRequest) {
         switch auth {
         case .none:

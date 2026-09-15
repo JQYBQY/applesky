@@ -36,6 +36,13 @@ struct BoardsScreen: View {
         }
         .navigationTitle(isMine ? "Boards" : "Boards")
         .toolbar {
+            if isMine {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Saved threads", systemImage: "bubble.left.and.text.bubble.right") {
+                        router.push(.savedThreads)
+                    }
+                }
+            }
             if isMine && session.isLoggedIn {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("New board", systemImage: "plus") { showingNew = true }
@@ -171,7 +178,6 @@ struct BoardDetailScreen: View {
                                        description: Text("Save posts from the feed to see them here."))
             } else {
                 MasonryGrid(items: posts,
-                            columns: AppSettings.feedColumns,
                             estimatedHeight: { item, w in
                                 PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
                             },

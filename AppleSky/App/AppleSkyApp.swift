@@ -30,6 +30,9 @@ struct AppleSkyApp: App {
                 .onChange(of: session.activeDid) { _, did in
                     settings.accountDid = did
                 }
+                // applesky:// and at:// links from other apps, and anything the system
+                // hands us that we know how to show natively.
+                .onOpenURL { router.open(url: $0) }
         }
     }
 }

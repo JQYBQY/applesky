@@ -7,15 +7,33 @@ struct ProfileViewBasic: Codable, Hashable, Identifiable, Sendable {
     var did: String
     var handle: String
     var displayName: String?
+    var pronouns: String?
     var avatar: String?
     var labels: [ATLabel]?
     var viewer: ViewerState?
     var associated: ProfileAssociated?
+    var verification: VerificationState?
+    var status: ActorStatusView?
     var id: String { did }
 
     var name: String {
         let n = displayName?.trimmingCharacters(in: .whitespaces) ?? ""
         return n.isEmpty ? "@\(handle)" : n
+    }
+}
+
+/// `app.bsky.actor.defs#statusView` — a temporary status on an account, currently only "live".
+struct ActorStatusView: Codable, Hashable, Sendable {
+    var status: String?
+    var uri: String?
+    var expiresAt: String?
+    var isActive: Bool?
+
+    var isLive: Bool {
+        guard status?.hasSuffix("#live") == true else { return false }
+        // A status past its expiry is stale data, not a live account.
+        if let expiresAt, let date = parseISODate(expiresAt), date < Date() { return false }
+        return isActive != false
     }
 }
 
@@ -31,14 +49,19 @@ struct ProfileViewDetailed: Codable, Hashable, Identifiable, Sendable {
     var handle: String
     var displayName: String?
     var description: String?
+    var pronouns: String?
+    var website: String?
     var avatar: String?
     var banner: String?
+    var pinnedPost: StrongRef?
     var followersCount: Int?
     var followsCount: Int?
     var postsCount: Int?
     var labels: [ATLabel]?
     var viewer: ViewerState?
     var associated: ProfileAssociated?
+    var verification: VerificationState?
+    var status: ActorStatusView?
     var createdAt: String?
     var id: String { did }
 
@@ -47,8 +70,9 @@ struct ProfileViewDetailed: Codable, Hashable, Identifiable, Sendable {
         return n.isEmpty ? "@\(handle)" : n
     }
     var basic: ProfileViewBasic {
-        ProfileViewBasic(did: did, handle: handle, displayName: displayName, avatar: avatar,
-                         labels: labels, viewer: viewer, associated: associated)
+        ProfileViewBasic(did: did, handle: handle, displayName: displayName, pronouns: pronouns,
+                         avatar: avatar, labels: labels, viewer: viewer, associated: associated,
+                         verification: verification, status: status)
     }
 }
 
@@ -62,7 +86,34 @@ struct ViewerState: Codable, Hashable, Sendable {
     var repost: String?
     var threadMuted: Bool?
     var replyDisabled: Bool?
+    var embeddingDisabled: Bool?
+    /// Bluesky's own private bookmarks, separate from AppleSky's artboards.
+    var bookmarked: Bool?
     var pinned: Bool?
+}
+
+/// `app.bsky.actor.defs#verificationState` — Bluesky's verification, issued by trusted
+/// verifiers rather than bought. Two separate things: an account that *is* verified, and an
+/// account that verifies others.
+struct VerificationState: Codable, Hashable, Sendable {
+    var verifications: [VerificationView]?
+    /// "valid" | "invalid" | "none"
+    var verifiedStatus: String?
+    var trustedVerifierStatus: String?
+
+    var isVerified: Bool { verifiedStatus == "valid" }
+    var isTrustedVerifier: Bool { trustedVerifierStatus == "valid" }
+    var shows: Bool { isVerified || isTrustedVerifier }
+}
+
+struct VerificationView: Codable, Hashable, Identifiable, Sendable {
+    var issuer: String
+    var uri: String
+    var isValid: Bool
+    var createdAt: String?
+    var issuerDisplayName: String?
+    var issuerHandle: String?
+    var id: String { uri }
 }
 
 struct ATLabel: Codable, Hashable, Sendable {
@@ -103,6 +154,24 @@ struct EmbedImageView: Codable, Hashable, Sendable {
     var aspectRatio: AspectRatio?
 }
 
+/// `app.bsky.embed.gallery#viewImage` — the newer multi-image embed. Same idea as
+/// `embed.images`, but the items live under `items` and the small one is `thumbnail`.
+struct EmbedGalleryImageView: Codable, Hashable, Sendable {
+    var thumbnail: String?
+    var fullsize: String?
+    var alt: String?
+    var aspectRatio: AspectRatio?
+
+    var asImageView: EmbedImageView {
+        EmbedImageView(thumb: thumbnail, fullsize: fullsize, alt: alt, aspectRatio: aspectRatio)
+    }
+}
+
+struct EmbedCaptionView: Codable, Hashable, Sendable {
+    var lang: String?
+    var file: String?
+}
+
 struct AspectRatio: Codable, Hashable, Sendable {
     var width: Int
     var height: Int
@@ -121,28 +190,39 @@ struct EmbedExternalView: Codable, Hashable, Sendable {
 struct EmbedView: Codable, Hashable, Sendable {
     var type: String?
     var images: [EmbedImageView]?
+    /// `app.bsky.embed.gallery#view`
+    var items: [EmbedGalleryImageView]?
     var external: EmbedExternalView?
     // video view
     var playlist: String?
     var thumbnail: String?
     var alt: String?
     var aspectRatio: AspectRatio?
+    /// WebVTT tracks the AppView exposes alongside the HLS playlist.
+    var captions: [EmbedCaptionView]?
     // record (quote) + recordWithMedia
     var record: EmbedRecordView?
     var media: EmbedMediaBox?
 
     enum CodingKeys: String, CodingKey {
         case type = "$type"
-        case images, external, playlist, thumbnail, alt, aspectRatio, record, media
+        case images, items, external, playlist, thumbnail, alt, aspectRatio, captions, record, media
     }
 
     var isVideo: Bool { type?.contains("embed.video") == true && playlist != nil }
+
+    /// Images from either embed shape: `embed.images` or the newer `embed.gallery`.
+    var allImages: [EmbedImageView] {
+        if let images, !images.isEmpty { return images }
+        return items?.map(\.asImageView) ?? []
+    }
 }
 
 /// `media` inside recordWithMedia — same shape as EmbedView minus record.
 struct EmbedMediaBox: Codable, Hashable, Sendable {
     var type: String?
     var images: [EmbedImageView]?
+    var items: [EmbedGalleryImageView]?
     var external: EmbedExternalView?
     var playlist: String?
     var thumbnail: String?
@@ -150,7 +230,12 @@ struct EmbedMediaBox: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type = "$type"
-        case images, external, playlist, thumbnail, aspectRatio
+        case images, items, external, playlist, thumbnail, aspectRatio
+    }
+
+    var allImages: [EmbedImageView] {
+        if let images, !images.isEmpty { return images }
+        return items?.map(\.asImageView) ?? []
     }
 }
 
@@ -315,7 +400,13 @@ struct GeneratorView: Codable, Hashable, Identifiable, Sendable {
     var avatar: String?
     var likeCount: Int?
     var acceptsInteractions: Bool?
+    var viewer: GeneratorViewerState?
     var id: String { uri }
+}
+
+struct GeneratorViewerState: Codable, Hashable, Sendable {
+    /// at-uri of my like on this feed.
+    var like: String?
 }
 
 // MARK: - Notifications
@@ -352,14 +443,46 @@ struct MessageView: Codable, Hashable, Identifiable, Sendable {
     var sender: MessageSender?
     var sentAt: String?
     var type: String?
+    /// Emoji reactions, oldest first.
+    var reactions: [MessageReaction]?
+    /// DMs can carry a quoted post — the lexicon allows no other kind of attachment.
+    var embed: EmbedRecordView?
+    var replyTo: MessageReplyRef?
 
     enum CodingKeys: String, CodingKey {
         case type = "$type"
-        case id, rev, text, facets, sender, sentAt
+        case id, rev, text, facets, sender, sentAt, reactions, embed, replyTo
     }
 
     var isDeleted: Bool { type?.hasSuffix("deletedMessageView") == true }
     struct MessageSender: Codable, Hashable, Sendable { var did: String }
+
+    /// Reactions grouped by emoji, with a count and whether I'm one of them.
+    func groupedReactions(mine did: String?) -> [(value: String, count: Int, isMine: Bool)] {
+        guard let reactions, !reactions.isEmpty else { return [] }
+        var order: [String] = []
+        var counts: [String: Int] = [:]
+        var mine: Set<String> = []
+        for r in reactions {
+            if counts[r.value] == nil { order.append(r.value) }
+            counts[r.value, default: 0] += 1
+            if r.sender?.did == did { mine.insert(r.value) }
+        }
+        return order.map { ($0, counts[$0] ?? 0, mine.contains($0)) }
+    }
+}
+
+struct MessageReaction: Codable, Hashable, Sendable {
+    var value: String
+    var sender: ReactionSender?
+    var createdAt: String?
+
+    struct ReactionSender: Codable, Hashable, Sendable { var did: String }
+}
+
+struct MessageReplyRef: Codable, Hashable, Sendable {
+    var root: String?
+    var messageId: String?
 }
 
 // MARK: - Labels / NSFW helpers

@@ -26,6 +26,17 @@ MARKETING_VERSION=0.3.0 BUILD_NUMBER=2 ./scripts/build-ipa.sh
   bar, scroll visibility) and will not install on earlier versions. iPhone 11 and later can run iOS 26.
 - An Apple ID (free is fine).
 
+## One caveat: the share extension
+
+AppleSky ships a share extension so you can post a link or some images straight from another app.
+It reads your signed-in account out of a **shared Keychain group**, which needs the Keychain
+Sharing entitlement.
+
+Free Apple IDs don't get that entitlement, and sideload tools strip entitlements they can't sign
+for. Nothing breaks: the app installs and works exactly the same, and the share extension opens
+and says it can't find an account instead of failing silently. If you sideload with a **paid**
+developer account, or install a TestFlight/App Store build, sharing works.
+
 ## Option 1 — Sideloadly (simplest, needs a Mac/PC each time)
 
 1. Install [Sideloadly](https://sideloadly.io).

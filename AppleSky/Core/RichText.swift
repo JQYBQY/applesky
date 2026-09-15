@@ -11,9 +11,8 @@ enum RichText {
     /// Build an AttributedString from post text + facets (byte offsets are UTF-8).
     static func attributed(text: String, facets: [Facet]?) -> AttributedString {
         var out = AttributedString(text)
-        guard let facets, !facets.isEmpty else { return out }
         let bytes = Array(text.utf8)
-        for facet in facets.sorted(by: { $0.index.byteStart < $1.index.byteStart }) {
+        for facet in (facets ?? []).sorted(by: { $0.index.byteStart < $1.index.byteStart }) {
             guard facet.index.byteStart >= 0, facet.index.byteEnd <= bytes.count,
                   facet.index.byteStart < facet.index.byteEnd,
                   let sub = String(bytes: bytes[facet.index.byteStart..<facet.index.byteEnd], encoding: .utf8),
@@ -31,7 +30,33 @@ enum RichText {
                 }
             }
         }
+        linkBareMentions(in: &out)
         return out
+    }
+
+    /// "@name" written without a mention facet — in a profile bio, which has no facets at all,
+    /// or from a client that didn't resolve it — still opens that profile when tapped. A handle
+    /// with no domain is taken as a bsky.social one, which is what people mean by "@alice".
+    private static func linkBareMentions(in out: inout AttributedString) {
+        let plain = String(out.characters)
+        guard plain.contains("@"),
+              // Not after a letter, digit, underscore or dot, so an email address isn't a mention.
+              let re = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}_.])@([a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?)")
+        else { return }
+        let ns = plain as NSString
+        for match in re.matches(in: plain, range: NSRange(location: 0, length: ns.length)) {
+            guard let whole = Range(match.range, in: plain),
+                  let lower = AttributedString.Index(whole.lowerBound, within: out),
+                  let upper = AttributedString.Index(whole.upperBound, within: out) else { continue }
+            let range = lower..<upper
+            // A real mention facet already links this text; leave it be.
+            guard !out[range].runs.contains(where: { $0.link != nil }) else { continue }
+            var handle = ns.substring(with: match.range(at: 1)).lowercased()
+            if !handle.contains(".") { handle += ".bsky.social" }
+            guard let link = URL(string: "\(mentionScheme)://\(handle)") else { continue }
+            out[range].link = link
+            out[range].foregroundColor = .accentColor
+        }
     }
 
     // MARK: Spoilers (||text|| — artsky/Discord syntax)
@@ -54,6 +79,13 @@ enum RichText {
 
     static func hasSpoilers(_ text: String) -> Bool {
         spoilerSegments(text).contains { $0.isSpoiler }
+    }
+
+    /// First http(s) link in composed text — what the composer offers to turn into a card.
+    static func firstLink(in text: String) -> URL? {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        let matches = detector.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length))
+        return matches.compactMap(\.url).first { $0.scheme?.hasPrefix("http") == true }
     }
 
     // MARK: Facet detection for composing (links, mentions, tags)
@@ -99,67 +131,12 @@ enum RichText {
     }
 }
 
-/// Renders post text with tappable facets and tap-to-reveal ||spoilers||.
-///
-/// Web links open in the in-app browser with `sourcePost` docked beneath them, so the
-/// post that shared a link stays reachable while reading it.
-struct PostTextView: View {
-    let text: String
-    let facets: [Facet]?
-    var lineLimit: Int? = nil
-    var font: Font = .callout
-    var sourcePost: PostView? = nil
-
-    @Environment(Router.self) private var router
-    @State private var revealed = false
-
-    var body: some View {
-        if RichText.hasSpoilers(text) {
-            spoilerBody
-        } else {
-            Text(RichText.attributed(text: text, facets: facets))
-                .font(font)
-                .lineLimit(lineLimit)
-                .textSelection(.enabled)
-                .environment(\.openURL, linkAction)
-        }
-    }
-
-    /// http(s) links go to the in-app browser; mention/tag schemes stay with the router.
-    private var linkAction: OpenURLAction {
-        OpenURLAction { url in
-            if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-                router.openBrowser(url: url, post: sourcePost)
-                return .handled
-            }
-            return router.handle(url: url)
-        }
-    }
-
-    private var spoilerBody: some View {
-        let segments = RichText.spoilerSegments(text)
-        var combined = AttributedString()
-        for seg in segments {
-            if seg.isSpoiler && !revealed {
-                var hidden = AttributedString(String(repeating: "█", count: max(3, min(12, seg.text.count))))
-                hidden.foregroundColor = .secondary
-                combined += hidden
-            } else {
-                combined += AttributedString(seg.text)
-            }
-        }
-        return Text(combined)
-            .font(font)
-            .lineLimit(lineLimit)
-            .onTapGesture { withAnimation(.snappy) { revealed.toggle() } }
-            .accessibilityHint(revealed ? "Tap to hide spoiler" : "Tap to reveal spoiler")
-    }
-}
-
-// MARK: - Relative timestamps (artsky date.ts parity)
-
 func relativeTime(_ iso: String?) -> String {
     guard let iso, let date = parseISODate(iso) else { return "" }
+    return relativeTime(date)
+}
+
+func relativeTime(_ date: Date) -> String {
     let s = Int(-date.timeIntervalSinceNow)
     switch s {
     case ..<60: return "\(max(s, 0))s"

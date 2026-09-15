@@ -13,9 +13,12 @@ struct SearchScreen: View {
     @State private var searching = false
     @State private var suggestedPeople: [ProfileViewBasic] = []
     @State private var suggestedFeeds: [GeneratorView] = []
+    @State private var trends: [TrendView] = []
     @State private var searchTask: Task<Void, Never>?
     @State private var interactions = InteractionStore.shared
     @State private var containerWidth: CGFloat = 390
+    /// `searchPosts` ranks by recency or by engagement; the API defaults to neither, so pick.
+    @State private var sort: PostSearchSort = .latest
 
     var body: some View {
         Group {
@@ -68,6 +71,7 @@ struct SearchScreen: View {
                     .padding(.horizontal, 12)
                 }
 
+                if !posts.isEmpty { sortPicker }
                 postGrid
             }
             .padding(.vertical, 8)
@@ -79,6 +83,16 @@ struct SearchScreen: View {
                 ContentUnavailableView.search(text: query)
             }
         }
+    }
+
+    private var sortPicker: some View {
+        Picker("Sort", selection: $sort) {
+            ForEach(PostSearchSort.allCases, id: \.self) { Text($0.label).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+        .onChange(of: sort) { Task { await searchPosts(reset: true) } }
     }
 
     private var postGrid: some View {
@@ -98,6 +112,46 @@ struct SearchScreen: View {
 
     private var discover: some View {
         List {
+            if !trends.isEmpty {
+                Section("Trending") {
+                    ForEach(trends) { trend in
+                        Button {
+                            // A trend's link is a bsky.app search or hashtag URL; the router
+                            // knows how to open those natively already.
+                            if let url = URL(string: trend.link), BskyLink.handles(url) {
+                                router.open(url: url)
+                            } else {
+                                query = trend.displayName
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 5) {
+                                        Text(trend.displayName).font(.subheadline.weight(.medium))
+                                        if trend.isHot {
+                                            Image(systemName: "flame.fill")
+                                                .font(.caption2)
+                                                .foregroundStyle(.orange)
+                                        }
+                                    }
+                                    Text("\(trend.postCount) posts\(trend.category.map { " · \($0)" } ?? "")")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if let actors = trend.actors, !actors.isEmpty {
+                                    HStack(spacing: -6) {
+                                        ForEach(actors.prefix(3)) { actor in
+                                            AvatarView(url: actor.avatar, size: 20)
+                                                .overlay(Circle().stroke(.background, lineWidth: 1.5))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
             if !suggestedPeople.isEmpty {
                 Section("Suggested artists") {
                     ForEach(suggestedPeople) { user in
@@ -107,7 +161,7 @@ struct SearchScreen: View {
                             HStack(spacing: 10) {
                                 AvatarView(url: user.avatar, size: 40)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(user.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                                    AuthorNameView(author: user, font: .subheadline.weight(.medium))
                                     Text("@\(user.handle)").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -174,7 +228,7 @@ struct SearchScreen: View {
         guard !q.isEmpty else { return }
         do {
             let page = try await session.withAuthRetry { [cursor] t in
-                try await BskyAPI.searchPosts(t, q: q, cursor: cursor)
+                try await BskyAPI.searchPosts(t, q: q, sort: sort.rawValue, cursor: cursor)
             }
             let mapped = page.posts.map { FeedViewPost(post: $0) }
             if reset { posts = mapped } else {
@@ -190,6 +244,8 @@ struct SearchScreen: View {
 
     private func loadDiscover() async {
         guard suggestedPeople.isEmpty else { return }
+        // Unspecced endpoint: treat an empty result as normal, never as an error.
+        trends = await BskyAPI.trends(session.transport)
         if session.isLoggedIn {
             suggestedPeople = (try? await session.withAuthRetry { t in try await BskyAPI.suggestedFollows(t) }) ?? []
             suggestedFeeds = (try? await session.withAuthRetry { t in try await BskyAPI.suggestedFeeds(t) }) ?? []
@@ -225,7 +281,6 @@ struct TagScreen: View {
                 ProgressView()
             } else {
                 MasonryGrid(items: posts.filter { !interactions.isHidden($0.post.uri) },
-                            columns: AppSettings.feedColumns,
                             estimatedHeight: { item, w in
                                 PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
                             },

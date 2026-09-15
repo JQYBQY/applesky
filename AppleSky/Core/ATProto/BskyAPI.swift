@@ -43,7 +43,10 @@ enum BskyAPI {
 
     struct ThreadResponse: Decodable, Sendable { var thread: ThreadView }
 
-    static func thread(_ t: XRPCTransport, uri: String, depth: Int = 10, parentHeight: Int = 40) async throws -> ThreadView {
+    /// The lexicon allows depth up to 1000. The old default of 10 quietly truncated any
+    /// real conversation; the thread screen renders what it gets and offers "Continue
+    /// thread" past its own visual limit.
+    static func thread(_ t: XRPCTransport, uri: String, depth: Int = 40, parentHeight: Int = 80) async throws -> ThreadView {
         let res: ThreadResponse = try await t.get("app.bsky.feed.getPostThread",
                                                   params: ["uri": uri, "depth": String(depth), "parentHeight": String(parentHeight)])
         return res.thread
@@ -309,6 +312,25 @@ enum BskyAPI {
         return r.did
     }
 
+    /// Handle → DID on *any* AT Protocol server: the AppView first, since it knows the
+    /// federated network, then the handle's own `/.well-known/atproto-did`, which is how a
+    /// PDS the AppView has never indexed still answers for its accounts.
+    static func resolveHandleAnywhere(_ t: XRPCTransport, handle: String) async throws -> String {
+        if let did = try? await resolveHandle(t, handle: handle) { return did }
+        guard handle.contains("."), !handle.contains("/"), !handle.contains(" "),
+              let url = URL(string: "https://\(handle)/.well-known/atproto-did") else {
+            throw XRPCError(status: 0, code: "BadHandle", message: "Not a handle")
+        }
+        let (data, resp) = try await URLSession.shared.data(from: url)
+        guard (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
+              let did = String(data: data, encoding: .utf8)?
+                  .trimmingCharacters(in: .whitespacesAndNewlines),
+              did.hasPrefix("did:") else {
+            throw XRPCError(status: 0, code: "NoDid", message: "No account found for \(handle)")
+        }
+        return did
+    }
+
     /// PDS endpoint for any DID via plc.directory (or did:web).
     static func pdsForDid(_ did: String) async throws -> URL {
         if did.hasPrefix("did:web:") {
@@ -379,4 +401,47 @@ enum BskyAPI {
 
 func isoNow() -> String {
     ISO8601DateFormatter().string(from: Date())
+}
+
+// MARK: - Chat extras
+
+extension BskyAPI {
+    /// A single-grapheme emoji reaction on a message.
+    static func addReaction(_ t: XRPCTransport, convoId: String, messageId: String, value: String) async throws {
+        struct In: Encodable { var convoId: String; var messageId: String; var value: String }
+        _ = try await t.post("chat.bsky.convo.addReaction",
+                             input: In(convoId: convoId, messageId: messageId, value: value),
+                             as: EmptyResponse.self)
+    }
+
+    static func removeReaction(_ t: XRPCTransport, convoId: String, messageId: String, value: String) async throws {
+        struct In: Encodable { var convoId: String; var messageId: String; var value: String }
+        _ = try await t.post("chat.bsky.convo.removeReaction",
+                             input: In(convoId: convoId, messageId: messageId, value: value),
+                             as: EmptyResponse.self)
+    }
+
+    /// Sends a message, optionally quoting a post or replying to another message.
+    /// The lexicon allows only a record embed here — there is no image attachment in DMs.
+    static func sendMessage(_ t: XRPCTransport, convoId: String, text: String,
+                            quoting: StrongRef?, replyTo: String?) async throws -> MessageView {
+        struct Ref: Encodable { var uri: String; var cid: String }
+        struct Embed: Encodable {
+            var type = "app.bsky.embed.record"
+            var record: Ref
+            enum CodingKeys: String, CodingKey { case type = "$type", record }
+        }
+        struct ReplyRefIn: Encodable { var root: String; var messageId: String }
+        struct Message: Encodable {
+            var text: String
+            var embed: Embed?
+            var replyTo: ReplyRefIn?
+        }
+        struct In: Encodable { var convoId: String; var message: Message }
+        let embed = quoting.map { Embed(record: Ref(uri: $0.uri, cid: $0.cid)) }
+        let reply = replyTo.map { ReplyRefIn(root: $0, messageId: $0) }
+        return try await t.post("chat.bsky.convo.sendMessage",
+                                input: In(convoId: convoId,
+                                          message: Message(text: text, embed: embed, replyTo: reply)))
+    }
 }

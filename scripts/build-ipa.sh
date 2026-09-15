@@ -9,8 +9,12 @@
 #   ./scripts/build-ipa.sh              # unsigned (recommended for sideloading)
 #   ./scripts/build-ipa.sh --signed     # sign with a local Apple Development identity
 #                                       # (needs a provisioning profile for your device)
+#   ./scripts/build-ipa.sh --bump       # also bump the patch version (0.7.0 -> 0.7.1)
 #
-# Override the version for a release build:
+# Every run raises the build number in project.yml, so two IPAs are never confusable: the
+# new number lands in the filename *and* in the app (Settings → About, account panel footer).
+#
+# Pin either number instead:
 #   MARKETING_VERSION=0.2.0 BUILD_NUMBER=7 ./scripts/build-ipa.sh
 #
 # Output: build/AppleSky-<version>-<build>.ipa — the filename is read back out of the
@@ -20,12 +24,39 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 SIGNED=0
-[[ "${1:-}" == "--signed" ]] && SIGNED=1
+BUMP_VERSION=0
+for arg in "$@"; do
+  case "$arg" in
+    --signed) SIGNED=1 ;;
+    --bump)   BUMP_VERSION=1 ;;
+    *) echo "error: unknown option $arg (expected --signed and/or --bump)" >&2; exit 2 ;;
+  esac
+done
 
 BUILD_DIR="build"
 ARCHIVE="$BUILD_DIR/AppleSky.xcarchive"
 
 command -v xcodegen >/dev/null || { echo "error: xcodegen not found (brew install xcodegen)" >&2; exit 1; }
+
+# --- Version bump -----------------------------------------------------------------
+# Written back into project.yml so the number sticks: the next build carries on from
+# here, and git shows you what shipped.
+read_setting() { awk -F'"' "/^ +$1:/ {print \$2; exit}" project.yml; }
+write_setting() { /usr/bin/sed -i '' -E "s/^( +$1: )\"[^\"]*\"/\1\"$2\"/" project.yml; }
+
+CURRENT_VERSION=$(read_setting MARKETING_VERSION)
+CURRENT_BUILD=$(read_setting CURRENT_PROJECT_VERSION)
+
+NEW_VERSION="${MARKETING_VERSION:-$CURRENT_VERSION}"
+if [[ -z "${MARKETING_VERSION:-}" && $BUMP_VERSION -eq 1 ]]; then
+  IFS=. read -r major minor patch <<<"$CURRENT_VERSION"
+  NEW_VERSION="$major.$minor.$((patch + 1))"
+fi
+NEW_BUILD="${BUILD_NUMBER:-$((CURRENT_BUILD + 1))}"
+
+[[ "$NEW_VERSION" != "$CURRENT_VERSION" ]] && write_setting MARKETING_VERSION "$NEW_VERSION"
+[[ "$NEW_BUILD" != "$CURRENT_BUILD" ]] && write_setting CURRENT_PROJECT_VERSION "$NEW_BUILD"
+echo "==> Version $CURRENT_VERSION ($CURRENT_BUILD) -> $NEW_VERSION ($NEW_BUILD)"
 
 echo "==> Generating Xcode project"
 xcodegen generate --quiet
@@ -39,9 +70,7 @@ if [[ $SIGNED -eq 0 ]]; then
   SIGN_FLAGS=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="")
 fi
 
-VERSION_FLAGS=()
-[[ -n "${MARKETING_VERSION:-}" ]] && VERSION_FLAGS+=(MARKETING_VERSION="$MARKETING_VERSION")
-[[ -n "${BUILD_NUMBER:-}" ]] && VERSION_FLAGS+=(CURRENT_PROJECT_VERSION="$BUILD_NUMBER")
+VERSION_FLAGS=(MARKETING_VERSION="$NEW_VERSION" CURRENT_PROJECT_VERSION="$NEW_BUILD")
 
 xcodebuild archive \
   -project AppleSky.xcodeproj \

@@ -127,6 +127,9 @@ struct CachedImage: View {
     let url: URL?
     var targetWidth: CGFloat
     var contentMode: ContentMode = .fill
+    /// Off when something is already drawn underneath — e.g. a cached thumbnail standing in
+    /// while the full-size decode lands.
+    var showsPlaceholder = true
 
     @State private var image: UIImage?
 
@@ -136,7 +139,7 @@ struct CachedImage: View {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
-            } else {
+            } else if showsPlaceholder {
                 Rectangle().fill(.quaternary)
             }
         }

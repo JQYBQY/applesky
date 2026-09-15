@@ -10,6 +10,8 @@ struct SettingsScreen: View {
     @State private var copiedVersion = false
     @State private var clearing = false
     @State private var confirmClearAll = false
+    /// Synced with Bluesky preferences, so it matches every other client.
+    @State private var threadSort: ThreadSort = .hotness
 
     var body: some View {
         List {
@@ -23,12 +25,41 @@ struct SettingsScreen: View {
             }
 
             if session.isLoggedIn {
+                Section("Account") {
+                    NavigationLink(value: Destination.account) {
+                        Label("Handle, email & data", systemImage: "person.text.rectangle")
+                    }
+                    NavigationLink(value: Destination.bookmarks) {
+                        Label("Bookmarks", systemImage: "bookmark")
+                    }
+                    NavigationLink(value: Destination.notificationSettings) {
+                        Label("Notifications", systemImage: "bell.badge")
+                    }
+                }
+
+                Section("Threads") {
+                    Picker("Reply order", selection: Binding(
+                        get: { threadSort },
+                        set: { new in
+                            threadSort = new
+                            Task { try? await session.withAuthRetry { t in try await BskyAPI.setThreadSort(t, new) } }
+                        })) {
+                        ForEach(ThreadSort.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                }
+
                 Section("Moderation") {
                     NavigationLink(value: Destination.blockedAndMuted) {
                         Label("Blocked & muted accounts", systemImage: "hand.raised")
                     }
                     NavigationLink(value: Destination.mutedWords) {
                         Label("Muted words", systemImage: "speaker.slash")
+                    }
+                    NavigationLink(value: Destination.labelers) {
+                        Label("Moderation services", systemImage: "checkmark.shield")
+                    }
+                    NavigationLink(value: Destination.lists(actor: session.activeDid ?? "")) {
+                        Label("Lists", systemImage: "list.bullet.rectangle")
                     }
                     NavigationLink(value: Destination.feedManager) {
                         Label("Feeds & mix", systemImage: "slider.horizontal.3")
@@ -80,7 +111,10 @@ struct SettingsScreen: View {
             }
         }
         .navigationTitle("Settings")
-        .task { diskBytes = ImageLoader.diskUsageBytes() }
+        .task {
+            diskBytes = ImageLoader.diskUsageBytes()
+            if session.isLoggedIn { threadSort = await BskyAPI.threadSort(session.transport) ?? .hotness }
+        }
         .confirmationDialog("Clear all local data?", isPresented: $confirmClearAll, titleVisibility: .visible) {
             Button("Yes, clear everything", role: .destructive) {
                 Task { await clearAll() }
@@ -105,6 +139,7 @@ struct SettingsScreen: View {
         }
         InteractionStore.shared.reset()
         BoardsStore.shared.reset()
+        SavedThreadsStore.shared.reset()
         diskBytes = ImageLoader.diskUsageBytes()
     }
 }
@@ -280,31 +315,25 @@ struct FeedManagerScreen: View {
             Section {
                 Toggle("Enable feed mix", isOn: Binding(get: { settings.feedMixEnabled }, set: { settings.feedMixEnabled = $0 }))
             } footer: {
-                Text("Blend several feeds into one masonry, weighted by percentage.")
+                Text("Blend several feeds into one masonry. Every feed you add takes an even share — two feeds are 50/50 — until you nudge one up or down.")
             }
 
             if settings.feedMixEnabled {
                 Section("Mix") {
-                    ForEach(Array(settings.feedMix.enumerated()), id: \.offset) { i, entry in
-                        VStack(alignment: .leading) {
+                    ForEach(settings.activeFeeds, id: \.source.id) { entry in
+                        let share = Binding(
+                            get: { settings.share(of: entry.source) },
+                            set: { settings.setShare($0, for: entry.source) }
+                        )
+                        Stepper(value: share, in: 0...AppSettings.maxShare) {
                             HStack {
                                 Text(entry.source.label)
                                 Spacer()
-                                Text("\(entry.percent)%").foregroundStyle(.secondary).monospacedDigit()
+                                Text("\(settings.percent(of: entry.source))%")
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
                             }
-                            Slider(value: Binding(
-                                get: { Double(settings.feedMix[safe: i]?.percent ?? 0) },
-                                set: { v in
-                                    var mix = settings.feedMix
-                                    if i < mix.count { mix[i].percent = Int(v) }
-                                    settings.feedMix = mix
-                                }), in: 0...100, step: 5)
                         }
-                    }
-                    .onDelete { offsets in
-                        var mix = settings.feedMix
-                        mix.remove(atOffsets: offsets)
-                        settings.feedMix = mix
                     }
                 }
             }
@@ -313,8 +342,8 @@ struct FeedManagerScreen: View {
                 ForEach(feeds) { feed in
                     Button {
                         if settings.feedMixEnabled {
-                            guard !settings.feedMix.contains(where: { $0.source == feed }) else { return }
-                            settings.feedMix += [FeedMixEntry(source: feed, percent: 50)]
+                            // Toggling: on at an even share, or off again.
+                            settings.setShare(settings.share(of: feed) > 0 ? 0 : 1, for: feed)
                         } else {
                             settings.selectedFeed = feed
                         }
@@ -323,9 +352,7 @@ struct FeedManagerScreen: View {
                             Text(feed.label)
                             Spacer()
                             if settings.feedMixEnabled {
-                                if settings.feedMix.contains(where: { $0.source == feed }) {
-                                    Image(systemName: "checkmark")
-                                }
+                                if settings.share(of: feed) > 0 { Image(systemName: "checkmark") }
                             } else if settings.selectedFeed == feed {
                                 Image(systemName: "checkmark")
                             }

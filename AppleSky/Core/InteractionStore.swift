@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// Optimistic like/repost/follow/downvote state layered over immutable feed models —
+/// Optimistic like/repost/follow state layered over immutable feed models —
 /// the native equivalent of artsky's LikeOverrides/FollowOverrides contexts.
 @MainActor
 @Observable
@@ -13,15 +13,12 @@ final class InteractionStore {
         var likeDelta = 0
         var repostUri: String??
         var repostDelta = 0
-        var downvoteUri: String?
         var hidden = false          // blocked author / deleted post — drop from lists immediately
     }
 
     private(set) var posts: [String: PostOverride] = [:]
     /// did → follow record uri ("" = explicitly unfollowed)
     private(set) var follows: [String: String] = [:]
-    /// My downvotes: subject uri → record uri (loaded lazily once per session).
-    private var downvotesLoaded = false
 
     func override(for uri: String) -> PostOverride? { posts[uri] }
 
@@ -43,7 +40,6 @@ final class InteractionStore {
         max(0, (post.repostCount ?? 0) + (posts[post.uri]?.repostDelta ?? 0))
     }
 
-    func isDownvoted(_ uri: String) -> Bool { posts[uri]?.downvoteUri != nil }
     func isHidden(_ uri: String) -> Bool { posts[uri]?.hidden == true }
 
     func followUri(for profile: ProfileViewBasic) -> String? {
@@ -95,33 +91,6 @@ final class InteractionStore {
         }
     }
 
-    func loadDownvotesIfNeeded(session: SessionStore) async {
-        guard !downvotesLoaded, let did = session.activeDid else { return }
-        downvotesLoaded = true
-        if let mine = try? await session.withAuthRetry({ t in try await DownvoteAPI.listMine(t, did: did) }) {
-            for (subject, record) in mine {
-                posts[subject, default: PostOverride()].downvoteUri = record
-            }
-        }
-    }
-
-    func toggleDownvote(post: PostView, session: SessionStore) async {
-        guard let did = session.activeDid else { return }
-        if let record = posts[post.uri]?.downvoteUri {
-            posts[post.uri]?.downvoteUri = nil
-            try? await session.withAuthRetry { t in try await DownvoteAPI.delete(t, recordUri: record) }
-        } else {
-            posts[post.uri, default: PostOverride()].downvoteUri = "pending"
-            if let uri = try? await session.withAuthRetry({ t in
-                try await DownvoteAPI.create(t, did: did, subjectUri: post.uri, subjectCid: post.cid)
-            }) {
-                posts[post.uri]?.downvoteUri = uri
-            } else {
-                posts[post.uri]?.downvoteUri = nil
-            }
-        }
-    }
-
     func toggleFollow(profile: ProfileViewBasic, session: SessionStore) async {
         guard let did = session.activeDid else { return }
         if let current = followUri(for: profile) {
@@ -145,6 +114,5 @@ final class InteractionStore {
     func reset() {
         posts = [:]
         follows = [:]
-        downvotesLoaded = false
     }
 }

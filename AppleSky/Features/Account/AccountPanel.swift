@@ -1,49 +1,25 @@
 import SwiftUI
 
 /// Top-right toolbar button showing the signed-in account's avatar (a generic glyph when
-/// logged out), badged with the unread notification count. Opens `AccountPanel`.
+/// logged out). Opens `AccountPanel`. The unread count used to ride on this avatar; it's on
+/// the Notifications tab in the bottom bar now.
 struct AccountToolbarButton: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
-    @State private var unread = 0
 
     var body: some View {
         Button {
             router.showingAccountPanel = true
         } label: {
-            ZStack(alignment: .topTrailing) {
-                if let avatar = session.active?.avatar {
-                    AvatarView(url: avatar, size: 30)
-                } else {
-                    Image(systemName: "person.crop.circle")
-                        .font(.title2)
-                        .foregroundStyle(.secondary)
-                }
-                if unread > 0 {
-                    Text(unread > 99 ? "99+" : "\(unread)")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(.red, in: Capsule())
-                        .offset(x: 6, y: -4)
-                        .accessibilityHidden(true)
-                }
+            if let avatar = session.active?.avatar {
+                AvatarView(url: avatar, size: 30)
+            } else {
+                Image(systemName: "person.crop.circle")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
             }
         }
-        .accessibilityLabel(unread > 0 ? "Account, \(unread) unread notifications" : "Account")
-        .task(id: session.generation) { await refreshUnread() }
-        // Re-check when the panel closes (notifications get marked seen there).
-        .onChange(of: router.showingAccountPanel) { _, showing in
-            if !showing { Task { await refreshUnread() } }
-        }
-    }
-
-    private func refreshUnread() async {
-        guard session.isLoggedIn else { unread = 0; return }
-        unread = (try? await session.withAuthRetry { t in
-            try await BskyAPI.unreadNotificationCount(t)
-        }) ?? 0
+        .accessibilityLabel("Account")
     }
 }
 
@@ -117,6 +93,7 @@ struct AccountPanel: View {
                             session.setActive(other.did)
                             InteractionStore.shared.reset()
                             BoardsStore.shared.reset()
+                            SavedThreadsStore.shared.reset()
                             Task { await load() }
                         } label: {
                             HStack(spacing: 10) {
@@ -177,6 +154,17 @@ struct AccountPanel: View {
 
     private var utilitySection: some View {
         Section {
+            // Boards lost its tab when Home became the feed and its two panes.
+            Button {
+                router.pushDismissingSheets(.boards)
+            } label: {
+                Label("Boards", systemImage: "rectangle.stack")
+            }
+            Button {
+                router.pushDismissingSheets(.savedThreads)
+            } label: {
+                Label("Saved threads", systemImage: "bubble.left.and.text.bubble.right")
+            }
             if session.isLoggedIn {
                 Button {
                     dismiss()
@@ -196,6 +184,7 @@ struct AccountPanel: View {
                         await session.logout(did: did)
                         InteractionStore.shared.reset()
                         BoardsStore.shared.reset()
+                        SavedThreadsStore.shared.reset()
                         await load()
                     }
                 } label: {

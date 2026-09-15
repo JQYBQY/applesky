@@ -13,7 +13,7 @@ struct NotificationRow: View {
                 .frame(width: 22)
             AvatarView(url: notification.author.avatar, size: 36)
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(Text(notification.author.name).bold()) \(Self.verb(for: notification.reason))")
+                Text("\(Text(notification.author.name).bold())\(notification.author.verification?.shows == true ? Text(" \(Image(systemName: "checkmark.circle.fill"))").foregroundColor(.accentColor) : Text("")) \(Self.verb(for: notification.reason))")
                     .font(.subheadline)
                     .lineLimit(2)
                 if let subject {
@@ -80,6 +80,8 @@ struct NotificationsScreen: View {
     @State private var error: String?
     /// Subject posts for like/repost notifications (uri → post).
     @State private var subjects: [String: PostView] = [:]
+    /// Which kinds to ask the server for. Empty means everything.
+    @State private var filter: NotificationFilter = .all
 
     var body: some View {
         Group {
@@ -95,13 +97,54 @@ struct NotificationsScreen: View {
                 list
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if session.isLoggedIn { filterBar }
+        }
         .navigationTitle("Notifications")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if session.isLoggedIn {
+                ToolbarItem(placement: .primaryAction) {
+                    NavigationLink(value: Destination.notificationSettings) {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("Notification settings")
+                }
+            }
+        }
         .task(id: session.generation) {
             guard session.isLoggedIn else { return }
             await load(reset: true)
             try? await session.withAuthRetry { t in try await BskyAPI.updateSeenNotifications(t) }
         }
+    }
+
+    /// Filtering happens server-side via `reasons`, so a quiet type doesn't burn a page of
+    /// results before the interesting ones show up.
+    private var filterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(NotificationFilter.allCases, id: \.self) { option in
+                    Button {
+                        guard filter != option else { return }
+                        filter = option
+                        Task { await load(reset: true) }
+                    } label: {
+                        Text(option.label)
+                            .font(.caption.weight(filter == option ? .semibold : .regular))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(filter == option ? AnyShapeStyle(Color.accentColor.opacity(0.18))
+                                                         : AnyShapeStyle(.background.secondary),
+                                        in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .background(.bar)
     }
 
     private var list: some View {
@@ -150,8 +193,8 @@ struct NotificationsScreen: View {
         defer { loading = false }
         if reset { cursor = nil }
         do {
-            let page = try await session.withAuthRetry { [cursor] t in
-                try await BskyAPI.notifications(t, cursor: cursor)
+            let page = try await session.withAuthRetry { [cursor, reasons = filter.reasons] t in
+                try await BskyAPI.notifications(t, reasons: reasons, cursor: cursor)
             }
             if reset { notifications = page.notifications } else {
                 let existing = Set(notifications.map(\.id))
@@ -170,6 +213,34 @@ struct NotificationsScreen: View {
         guard !wanted.isEmpty else { return }
         if let posts = try? await session.withAuthRetry({ t in try await BskyAPI.posts(t, uris: Array(wanted)) }) {
             for p in posts { subjects[p.uri] = p }
+        }
+    }
+}
+
+
+/// The chips above the notifications list. Each maps to the `reasons` the server filters by.
+enum NotificationFilter: CaseIterable, Hashable {
+    case all, replies, mentions, likes, reposts, follows
+
+    var label: String {
+        switch self {
+        case .all: "All"
+        case .replies: "Replies"
+        case .mentions: "Mentions & quotes"
+        case .likes: "Likes"
+        case .reposts: "Reposts"
+        case .follows: "Follows"
+        }
+    }
+
+    var reasons: [String] {
+        switch self {
+        case .all: []
+        case .replies: ["reply"]
+        case .mentions: ["mention", "quote"]
+        case .likes: ["like", "like-via-repost"]
+        case .reposts: ["repost", "repost-via-repost"]
+        case .follows: ["follow"]
         }
     }
 }

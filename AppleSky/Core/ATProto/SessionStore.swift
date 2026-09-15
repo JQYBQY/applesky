@@ -31,29 +31,51 @@ struct Account: Codable, Identifiable, Hashable, Sendable {
 enum KeychainStore {
     private static let service = "art.purplesky.applesky.accounts"
 
-    static func load() -> [Account] {
-        let query: [String: Any] = [
+    /// Keychain group the share extension reads from. The app keeps writing its own
+    /// private copy as the source of truth and *mirrors* into this group, so a build
+    /// signed without the Keychain Sharing entitlement (free-account sideloads can't
+    /// have it) still signs in and browses exactly as before — only sharing-in stops
+    /// working, and it says so rather than failing silently.
+    static let sharedGroup = "art.purplesky.applesky.shared"
+
+    /// Set by the share extension; the app leaves it nil and uses its private items.
+    nonisolated(unsafe) static var readFromSharedGroup = false
+
+    private static func query(group: String?) -> [String: Any] {
+        var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: "accounts",
-            kSecReturnData as String: true,
         ]
+        if let group { q[kSecAttrAccessGroup as String] = group }
+        return q
+    }
+
+    private static func read(group: String?) -> [Account]? {
+        var q = query(group: group)
+        q[kSecReturnData as String] = true
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
               let data = item as? Data,
-              let accounts = try? JSONDecoder().decode([Account].self, from: data) else { return [] }
+              let accounts = try? JSONDecoder().decode([Account].self, from: data) else { return nil }
         return accounts
+    }
+
+    static func load() -> [Account] {
+        if readFromSharedGroup { return read(group: sharedGroup) ?? [] }
+        return read(group: nil) ?? []
     }
 
     static func save(_ accounts: [Account]) {
         guard let data = try? JSONEncoder().encode(accounts) else { return }
-        let base: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: "accounts",
-        ]
-        let update: [String: Any] = [kSecValueData as String: data]
-        let status = SecItemUpdate(base as CFDictionary, update as CFDictionary)
+        write(data, group: readFromSharedGroup ? sharedGroup : nil)
+        // Mirror for the share extension. Fails harmlessly without the entitlement.
+        if !readFromSharedGroup { write(data, group: sharedGroup) }
+    }
+
+    private static func write(_ data: Data, group: String?) {
+        let base = query(group: group)
+        let status = SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
             var add = base
             add[kSecValueData as String] = data
@@ -86,9 +108,13 @@ final class SessionStore {
     }
 
     /// Transport for the active account's PDS (authed), or the public AppView (guest).
+    ///
+    /// `atproto-accept-labelers` tells the AppView which moderation services this client
+    /// honours; without it, labels from anything but Bluesky's own labeler never arrive.
     var transport: XRPCTransport {
-        if let a = active { return XRPCTransport(service: a.pds, auth: a.transportAuth) }
-        return XRPCTransport(service: publicAppView)
+        let headers = ["atproto-accept-labelers": Moderation.acceptLabelersHeader]
+        if let a = active { return XRPCTransport(service: a.pds, auth: a.transportAuth, headers: headers) }
+        return XRPCTransport(service: publicAppView, headers: headers)
     }
 
     /// Transport that talks to the Bluesky chat service via the PDS service proxy.
@@ -153,6 +179,52 @@ final class SessionStore {
             .get("app.bsky.actor.getProfile", params: ["actor": res.did]) {
             account.avatar = profile.avatar
         }
+        accounts.removeAll { $0.did == account.did }
+        accounts.append(account)
+        setActive(account.did)
+        KeychainStore.save(accounts)
+    }
+
+    // MARK: Account creation
+
+    /// `com.atproto.server.describeServer` — what a PDS needs before it will make an account.
+    struct ServerDescription: Decodable, Sendable {
+        var did: String?
+        var availableUserDomains: [String]?
+        var inviteCodeRequired: Bool?
+        var phoneVerificationRequired: Bool?
+        var links: Links?
+
+        struct Links: Decodable, Sendable {
+            var privacyPolicy: String?
+            var termsOfService: String?
+        }
+    }
+
+    func describeServer(_ service: URL) async throws -> ServerDescription {
+        try await XRPCTransport(service: service).get("com.atproto.server.describeServer")
+    }
+
+    /// Creates an account on `service` and signs into it. Hosts that gate signup behind a
+    /// captcha (bsky.social does) reject this — the caller falls back to their web signup.
+    func createAccount(service: URL, email: String, handle: String,
+                       password: String, inviteCode: String?) async throws {
+        struct In: Encodable {
+            var email: String
+            var handle: String
+            var password: String
+            var inviteCode: String?
+        }
+        let t = XRPCTransport(service: service)
+        let res: SessionResponse = try await t.post(
+            "com.atproto.server.createAccount",
+            input: In(email: email.trimmingCharacters(in: .whitespaces),
+                      handle: handle.trimmingCharacters(in: .whitespaces),
+                      password: password,
+                      inviteCode: inviteCode?.isEmpty == true ? nil : inviteCode))
+        let pds = Self.pdsEndpoint(fromDidDoc: res.didDoc) ?? service
+        let account = Account(did: res.did, handle: res.handle, pds: pds,
+                              accessJwt: res.accessJwt, refreshJwt: res.refreshJwt)
         accounts.removeAll { $0.did == account.did }
         accounts.append(account)
         setActive(account.did)

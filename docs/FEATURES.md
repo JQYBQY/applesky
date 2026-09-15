@@ -11,10 +11,13 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 
 | artsky | Detail | AppleSky |
 |---|---|---|
-| Bluesky OAuth login | `@atproto/oauth-client-browser`, browser redirect flow | 🚧 App-password sign-in via `com.atproto.server.createSession` (Keychain-stored). AT Protocol OAuth for native apps needs hosted client metadata + DPoP; planned follow-up ([docs/OAUTH.md](OAUTH.md)) |
+| Bluesky OAuth login | `@atproto/oauth-client-browser`, browser redirect flow | ✅ AT Protocol OAuth with DPoP + PAR + PKCE against hosted client metadata ([docs/OAUTH.md](OAUTH.md)); app passwords remain as a fallback |
+| Create an account | Handled by bsky.app | ✅ `describeServer` + `createAccount` on any PDS, with the server's available domains and invite-code requirement. bsky.social gates signup behind a captcha no native client can answer, so that one hands off to their web signup |
 | Multi-account | Stored per-DID, account switcher in nav | ✅ Multi-account in Keychain, switcher in Profile tab |
+| Account management | Handled by bsky.app | ✅ Settings → Account: change handle (`updateHandle`), change email (with the confirmation code the PDS mails), app passwords (list / create / revoke, including the DM-access flag), export your repo as a CAR file, deactivate, and delete |
 | Session refresh / auto-recover | Token refresh, failure counters | ✅ `refreshSession` retry on `ExpiredToken` |
 | Guest mode | Curated artist accounts feed + preview when logged out | ✅ Same curated handle list, via public AppView API |
+| — *(AppleSky only, 0.7.0)* | Handle typeahead on the sign-in screen, with the button beside the field | ✅ `searchActorsTypeahead` covers the federated network whatever PDS an account is on; an exact handle also resolves directly (`resolveHandleAnywhere`: AppView, then the handle's own `/.well-known/atproto-did`) |
 | Logout | Per-account, revokes session | ✅ `deleteSession` + Keychain removal |
 
 ## Feed
@@ -22,34 +25,52 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | artsky | Detail | AppleSky |
 |---|---|---|
 | Following timeline | `getTimeline` | ✅ |
-| Custom feeds | For You, Popular With Friends, Art + saved feeds from Bluesky preferences | ✅ Same built-in list + saved feeds (`getSavedFeedsFromPreferences`) |
+| Custom feeds | For You, Popular With Friends, Art + saved feeds from Bluesky preferences | ✅ Same built-in list + saved feeds (`getSavedFeedsFromPreferences`), all listed in the feed panel: fixed-size rows, name centred, − / + either side. Tapping a name shows only that feed; the panel stays open and the button stays visible behind it |
 | Add feed by URL/search | resolve `bsky.app` feed URLs, `putPreferences` | ✅ Add/remove saved feeds |
-| Feed mixing | Blend N feeds by percentage with per-source cursors | ✅ `FeedMixer` port of `getMixedFeed` |
-| Masonry grid | 1/2/3/all columns, aspect-ratio aware | ✅ Column-balanced masonry (`LazyVStack` columns, shortest-column placement). **Fixed at 2 columns** — the column picker was removed by request in 0.6.0 |
+| Feed mixing | Blend N feeds by percentage with per-source cursors | ✅ Buffered per-source pagination with a smooth weighted round-robin, driven straight from the feed panel — switching a feed on gives it the same share as every other one on (two feeds are 50/50, four are 25% each), − / + move it off even, no separate "enable mix" step |
+| Masonry grid | 1/2/3/all columns, aspect-ratio aware | ✅ Column-balanced masonry (`LazyVStack` columns, shortest-column placement). No column *control* — that was removed by request in 0.6.0 — but the count follows the width it's given: 2 on a portrait phone, 3–5 in landscape and on iPad |
 | Card view modes | Full cards / Art Only / Minimalist | ✅ Model keeps all three; the quick toggle switches **Full Cards ↔ Art Only** (Minimalist has no control since 0.6.0) |
 | Media filter | All / Media / Video / Text posts | ✅ Model keeps all four; the quick toggle switches **All ↔ Media** only (Video/Text have no control since 0.6.0) |
 | NSFW modes | SFW / Blurred (tap to reveal) / NSFW, label-based | ✅ Same label set (`porn`, `sexual`, `nudity`, `graphic-media`) |
-| Seen posts | Track up to 2000 seen URIs; Home re-tap hides read; long-press restores | ✅ Tap Home tab again = hide read; restore in menu |
+| Seen posts | Track up to 2000 seen URIs; Home re-tap hides read; long-press restores | ✅ Hide/show read posts from the feed menu (the Home tab tap scrolls to the top instead) |
 | Hide reposts per-account | Local DID list | ✅ |
 | Repost visibility | Repost attribution chip | ✅ |
 | Pull to refresh + infinite scroll | | ✅ `refreshable` + pagination |
-| Video in feed | HLS via hls.js, visibility-based autoplay, mute | ✅ AVPlayer (native HLS), autoplay-on-visible, muted |
+| Video in feed | HLS via hls.js, visibility-based autoplay, mute | ✅ AVPlayer (native HLS), autoplay-on-visible, muted; revealing a blurred video starts it playing, and a blurred one never plays behind the cover |
 | Progressive images | thumb→full, load queue, aspect cache | ✅ Downsampled decode (ImageIO), memory+capped disk LRU cache |
+| — *(AppleSky only, 0.7.0)* | Home is three swipeable panes (`HomePager`), Instagram-style: one swipe moves one whole pane, tab bar stays | ✅ A horizontal `ScrollView` with Apple's native `.paging`: the panes follow your finger and settle on a pane when you let go. The rubber-band at the two ends is switched off on the backing `UIScrollView`, so a fast flick into a side pane lands without bouncing back. Past the one-post pane, `pagerSwipe` handles the one swipe the scroll view can't — left, to the post's author. Each pane owns its header, so the nav bar is hidden. Panes stay alive, so each keeps its scroll position |
+| — *(AppleSky only, 0.7.0)* | Double tap to like — feed cards, one-post pages, thread comments | ✅ `doubleTapToLike`: adds a like (never removes one) and pops a heart; a single tap still opens the post |
+| Multi-image posts | artsky shows the first image with a count badge | ✅ **Stacked**: every image in the post is shown on the card, no badge. Decodes both `app.bsky.embed.images` and the newer `app.bsky.embed.gallery` (posts using gallery showed no media at all before 0.7.0) |
+| — *(AppleSky only, 0.7.0)* | Tapping the Home tab scrolls the feed to the top | ✅ Also leaves any pushed screen and returns to the feed pane. Hiding read posts is its own feed-menu item now |
+| — *(AppleSky only, 0.7.0)* | **Right pane** (swipe left): one post at a time, full screen, swipe down for the next | ✅ `ImmersiveFeedPane` — shares the feed's store (same filters + pagination), opens on the topmost visible card, video only plays while the pane is active. Reply, repost, like, save and share run down the right-hand side, TikTok-style. The author sits above the post's text, and opening the comments shrinks the post into the top of the screen, whole and still playing, while a panel rises underneath with the replies, the reply field and a row of quick emoji at the very bottom; drag it down, tap the close button or tap the post to close. A post with several images pages through them natively, with an i/N counter; past the first image a right swipe still goes back to the feed, and past the last a left swipe opens the author |
+| — *(AppleSky only, 0.7.0)* | **Left pane** (swipe right): saved posts as a forum, bumped by newest reply | ✅ `SavedThreadsScreen` — board items + `getPostThread` activity, new-reply badges, loads only once you swipe toward it |
+| — *(AppleSky only)* | Instagram-style bottom bar: Home, Search, New post, Notifications, Profile | ✅ The system tab bar (Liquid Glass), so every screen — pushed ones too — insets its content above it. New post is a button in the bar, never a selected tab; guests get sign-in. Notifications carries the unread badge (moved off the account avatar). `tabBarMinimizeBehavior(.never)`, since a bar that shrinks on scroll swallows the first tap |
 
 ## Posts & threads
 
 | artsky | Detail | AppleSky |
 |---|---|---|
-| Post detail + thread | `getPostThread`, nested replies | ✅ |
-| Comments / replies | Reply composer with reply refs | ✅ |
+| Post detail + thread | `getPostThread`, nested replies | ✅ Fetched at **depth 40 / parentHeight 80** (the old defaults of 10/40 quietly truncated any real conversation; the lexicon allows 1000) |
+| Threaded comments | Nested replies | ✅ Nesting with a hairline guide per level, indent stepping capped at 5 so deep replies don't end up 2pt wide, **collapse/expand** any subtree from a chevron, and **Continue this thread** past 12 levels or wherever the server stopped sending children |
+| Comments / replies | Reply composer with reply refs | ✅ **Reply to any comment directly** — the bubble on a comment opens the composer targeting *that* comment, rather than making you open it as its own post first. Full composer, so a reply can carry images, video and alt text |
 | Like / unlike | With optimistic overrides | ✅ |
 | Repost / un-repost | | ✅ |
-| Quote posts | Create quote, view quotes list (`getQuotes`) | ✅ |
-| Downvotes | Custom lexicon `app.purplesky.feed.downvote`; counts via Constellation (microcosm.blue) | ✅ Same records + same count API |
-| Rich text | Facets: mentions, links, hashtags | ✅ AttributedString from facets (UTF-8 byte offsets) |
+| Quote posts | Create quote, view quotes list (`getQuotes`) | ✅ A Quotes button with the count sits in every post's action row — under a post, and down the side of one-post mode; |
+| Downvotes | Custom lexicon `app.purplesky.feed.downvote`; counts via Constellation (microcosm.blue) | — Removed from AppleSky |
+| Rich text | Facets: mentions, links, hashtags | ✅ AttributedString from facets (UTF-8 byte offsets); a plain \"@name\" with no mention facet (bios, captions, unresolved mentions) opens that profile too, taking a bare name as name.bsky.social |
 | Spoiler text | `\|\|text\|\|` tap-to-reveal | ✅ Same syntax both render + compose |
-| Image lightbox | Zoom, swipe between images, download | ✅ Native pinch-zoom pager, save to Photos |
-| External link embeds / GIFs | Tenor GIFs play inline | ✅ |
+| Image lightbox | Zoom, swipe between images, download | ✅ Swipe up or down to close, with the media following your finger and the post showing through behind it; Full-screen presentation with the Save button in a bottom toolbar, within thumb reach; Native pinch-zoom pager, save to Photos — **video included**, exported out of the HLS stream to an MP4 first |
+| Reply controls | Threadgate: who can reply; postgate: quotes on/off | ✅ Set in the composer before posting, and editable afterwards from the thread (`app.bsky.feed.threadgate` + `app.bsky.feed.postgate`) |
+| Hide a reply | Threadgate `hiddenReplies` | ✅ Long-press any reply in a thread you started. Hidden replies collapse behind a "Show N hidden replies" row for everyone |
+| Detach a quote | Postgate `detachedEmbeddingUris` | ✅ Swipe a quote in the quotes list of your own post. Distinct from turning quotes off, which only stops new ones |
+| Thread sorting | `threadViewPref` | ✅ Settings → Threads: hot / oldest / newest / most liked / random, synced through Bluesky preferences |
+| Video player | hls.js with browser controls | ✅ **`MinimalVideoPlayer`** everywhere a video is the thing you came to watch (post detail, one-post mode, lightbox): drag-anywhere scrub line, play/pause, position/duration, playback speed (0.5–2×), mute, Picture in Picture, full screen. The masonry feed keeps silent autoplaying thumbnails |
+| — *(AppleSky only, 0.7.0)* | Opening a post from the feed | — The card-to-post zoom is gone: posts push normally, so the stack's own back swipe can bring Home back in under your finger |
+| — *(AppleSky only, 0.7.1)* | Closing a post: drag right anywhere to go back | ✅ The navigation stack's own back swipe, which on iOS 26 works from anywhere on the screen and slides Home back in under your finger as the post leaves. `swipeLeftAction` handles only the leftward swipe to the author |
+| — *(AppleSky only)* | Swipe left on a post for its author | ✅ On a post screen (`swipeNavigation`'s left swipe) and in one-post mode, where a left swipe past the last pane opens the author of the post showing. The video pauses while their profile is on top |
+| — *(AppleSky only)* | Swipe sideways on a profile to change section | ✅ `pagerSwipe` on the profile: one swipe, one section, easing onto the tab with no bounce; right from the first section goes back. The leading 24pt stays with the system's edge swipe |
+| — *(AppleSky only)* | Hold a video's side for 2×, drag down to lock | ✅ A UIKit long press whose movement allowance ends when the hold lands — so a sideways swipe over a video stays a swipe, and a cancelled hold always drops the speed back (it used to stick at 2×) |
+| External link embeds / GIFs | GIFs play inline | ✅ An external embed whose URL path ends in `.gif` renders inline as a GIF, whatever host it came from |
 | Share / copy link | bsky.app URLs | ✅ ShareLink with bsky.app URL |
 | Opening links | Opens in a new browser tab | ✅ **In-app browser** (X-style): page fills the screen, the sharing post stays docked in a sheet below it — drag up for the full post + comments without losing the page, ✕ returns to the feed |
 | Report post | Spam / Harassment / Misleading / Other | ✅ `createReport` same reason set |
@@ -74,11 +95,14 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 
 | artsky | Detail | AppleSky |
 |---|---|---|
-| Profile view | Banner, avatar, stats, bio with facets | ✅ |
-| Profile tabs | Posts / Replies / Media / Videos / Likes | ✅ `getAuthorFeed` filters + `getActorLikes` (self) |
+| Profile view | Banner, avatar, stats, bio with facets | ✅ Plus pronouns, website, the verification mark, and the **LIVE** badge when an account has set `app.bsky.actor.status` (expiry respected, so a stale status doesn't show forever) |
+| Verification | Blue check / trusted verifier | ✅ `verificationState` decoded and drawn on profiles, feed cards, thread rows, search results and notifications. Only `valid` shows, so a revoked verification disappears |
+| Known followers | "Followed by X, Y and 3 others" | ✅ `getKnownFollowers` under the bio |
+| Pinned post | Pin one of your posts to your profile | ✅ Pin / unpin from a post's menu (a strongRef merged into your `app.bsky.actor.profile` record) |
+| Profile tabs | Posts / Replies / Media / Videos / Likes | ✅ **Posts** (images, video and GIF posts that aren't replies), **Text** (their text-only posts), **Replies**, **Reposts**, and **Likes** on your own profile — no separate Media or Videos, since Posts is exactly that. A compact centred row of icons, with the current section's name wiping out of its icon on one line; the strip pins under the navigation bar on the page background. Each section keeps its own posts and the neighbours load in the background, so switching shows posts straight away instead of emptying the grid, and the page only jumps to the strip if the header had already scrolled away. The same eye button as Home: cards and SFW / Blurred / NSFW apply to every section, and the post-type choice narrows Posts, Reposts and Likes — never Text or Replies, which always show what they're named for. Swipe sideways to move between sections |
 | Follow / unfollow | Optimistic | ✅ |
 | Followers / following lists | Paginated | ✅ |
-| Edit profile | Display name, bio, avatar, banner | ✅ `putRecord app.bsky.actor.profile` + blob upload |
+| Edit profile | Display name, bio, avatar, banner | ✅ `putRecord app.bsky.actor.profile` + blob upload, merged into the existing record. Also **pronouns** and **website**, the two fields the profile lexicon has since gained |
 | Block / unblock, mute / unmute | | ✅ |
 | Suggested follows | `getSuggestedFollowsByActor` + suggestions | ✅ |
 | Activity subscriptions | Notify on posts from account | ✅ `putActivitySubscription` |
@@ -89,7 +113,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | artsky | Detail | AppleSky |
 |---|---|---|
 | Typeahead actor search | `searchActorsTypeahead` | ✅ |
-| Post search | `searchPosts` (query, phrase+tags) | ✅ |
+| Post search | `searchPosts` (query, phrase+tags) | ✅ With a Latest / Top ranking toggle |
 | Tag pages | `searchPosts` tag filter, tap hashtags anywhere | ✅ |
 | Trending/suggested feeds | `getSuggestedFeeds` | ✅ |
 
@@ -99,6 +123,9 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 |---|---|---|
 | Conversation list + unread badge | `chat.bsky.convo.*` via service proxy | ✅ Same XRPC proxy header (`atproto-proxy: did:web:api.bsky.chat#bsky_chat`) |
 | Message view / send | Polling refresh | ✅ |
+| Reactions | Emoji on a message | ✅ `addReaction` / `removeReaction`, grouped with counts, long-press to react |
+| Replies | `replyTo` on a message | ✅ Long-press → Reply; the quoted line shows above the composer and above the sent message |
+| Quoted posts in DMs | `app.bsky.embed.record` | ✅ Rendered inline. Note there is **no image attachment in DMs** — the lexicon allows only a record embed or a join link, so no client can send one |
 | Message requests | Accept / leave | ✅ |
 | Mute / leave convo, report | | ✅ |
 | Allow-incoming setting | all / following / none (declaration record) | ✅ |
@@ -107,15 +134,38 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 
 | artsky | Detail | AppleSky |
 |---|---|---|
-| Notifications panel | like, repost, follow, mention, reply, quote; grouped display, unread count, mark seen | ✅ Notifications tab |
+| Notifications panel | like, repost, follow, mention, reply, quote; grouped display, unread count, mark seen | ✅ Notifications tab, with **filter chips** (All / Replies / Mentions & quotes / Likes / Reposts / Follows) that filter **server-side** via the `reasons` parameter, so a quiet type doesn't burn a page of results |
+| Notification preferences | Per-type control | ✅ `getPreferences` + `putPreferencesV2`: for each of the twelve types, whether it reaches the list and whether it would push, plus "only from people I follow" on the filterable ones. Stored on the account, so it applies in every client. *(There is no per-notification "mark read" in the protocol — `updateSeen` marks everything seen as of a timestamp, which is what the app already does.)* |
 | Web push | Requires self-hosted backend (`PUSH_NOTIFICATIONS.md`) | 📋 Same: needs a backend + APNs; documented in [docs/PUSH.md](PUSH.md). In-app polling badge works out of the box |
+
+## Discovery
+
+| artsky | Detail | AppleSky |
+|---|---|---|
+| Trending topics | — | ✅ **AppleSky only**: `app.bsky.unspecced.getTrends` at the top of Search, with post counts and who's posting. Unspecced means Bluesky may change it, so an empty or failed response is treated as "no trends", never as an error |
+| Bookmarks | — | ✅ **AppleSky only**: Bluesky's own private bookmarks (`app.bsky.bookmark.*`), so a post you bookmarked in the official app is here and vice versa. Deliberately separate from artboards — a board is a public, shared, curated `app.purplesky.collection` record; a bookmark is a private server-side note to yourself |
+| Like a feed | Like a feed generator | ✅ From the feed's own header |
+
+## Lists, starter packs & labellers
+
+| artsky | Detail | AppleSky |
+|---|---|---|
+| User lists | `app.bsky.graph.list` | ✅ Browse anyone's lists, create curate or moderation lists, read a curate list as a feed (`getListFeed`), mute (`muteActorList`) or block (`app.bsky.graph.listblock`) a moderation list |
+| Starter packs | `app.bsky.graph.starterpack` | ✅ Open a pack, see its people and feeds, follow everyone in one tap |
+| Third-party labellers | Subscribe + per-label visibility | ✅ `app.bsky.labeler.getServices`, `labelersPref` + `contentLabelPref` in Bluesky preferences, and the `atproto-accept-labelers` header on every request (without it non-Bluesky labels never arrive) |
 
 ## Composer
 
 | artsky | Detail | AppleSky |
 |---|---|---|
 | New post, 300 chars | Character ring | ✅ |
-| Images | Up to 10 (>4 auto-splits; artsky uses `embed.gallery` >4 — AppleSky splits into a thread instead), alt text per image | ✅ PhotosPicker, alt text editor |
+| Images | Up to 10 (artsky uses `embed.gallery` >4) | ✅ **10 images in one post**, same as artsky: `embed.images` for up to 4, `app.bsky.embed.gallery` beyond that (it holds 20; its own description tells authoring clients to stop at 10). No more splitting a 10-image post into a thread of three. Alt text per image, and each file is re-encoded until it genuinely fits the **2 MB** blob limit — the lexicon raised it from 1 MB |
+| Video | — | ✅ **AppleSky only**: up to the lexicon's full **300 MB**, with a "loop silently like a GIF" toggle that sets `presentation: "gif"`. An MP4 that already qualifies (H.264/HEVC, under the cap) is uploaded **untouched** — re-encoding a file that's already fine is pure quality loss — and anything else is transcoded starting from the highest quality that fits. Uploaded through `app.bsky.video.uploadVideo` with a scoped service-auth token and job polling; `getUploadLimits` is checked first so a 200 MB transfer isn't wasted on a spent daily quota. Alt text and WebVTT caption tracks per language |
+| Link cards | Unfurled preview | ✅ **AppleSky only**: Open Graph tags read from the page itself (no third-party unfurler unless the page refuses a plain fetch), thumbnail uploaded as a blob, dismissable |
+| GIFs | GIF picker | — No in-app GIF search: every provider needs an API key, which an open-source app can't ship without it being scraped. Pasting a GIF link still posts it as the same external embed, and GIF posts from anyone render inline |
+| Replies | Reply composer | ✅ The same composer as a new post — images, video, alt text, spoilers, content warnings. A quick text-only bar stays on the thread screen for one-liners |
+| Drafts | — | ✅ **AppleSky only**: saved to Application Support (not `Caches/`, which iOS may purge), attachments kept as files beside a small JSON index |
+| Post language | `langs` on the record | ✅ Device language by default, changeable in the composer. Previously omitted, which hid AppleSky posts from anyone filtering by language |
 | Thread segments | Multi-post thread composer | ✅ |
 | Mention/tag autocomplete | Typeahead | ✅ |
 | Content warnings | Media sensitive → self-label `graphic-media`; text spoiler → `\|\|…\|\|` | ✅ Identical |
@@ -129,9 +179,21 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | Muted words | Bluesky preferences, targets, expiry | ✅ |
 | NSFW preference | Per-account | ✅ |
 | Theme | Light / Dark / System | ✅ (system-integrated, Liquid Glass) |
+| Moderation services | Labeller subscriptions | ✅ Settings → Moderation services |
 | Storage usage + clear caches | Byte breakdown, clear image cache / all local data | ✅ Same: live byte count, clear buttons |
 | Update check (PWA SW) | n/a on native | — App Store / TestFlight handles updates |
 | Offline indicator | | ✅ Network-path monitor banner |
+
+## Native-only additions
+
+| Feature | Detail |
+|---|---|
+| Share extension | Post a link, text or up to four images from any app's share sheet. Reads the account from a shared Keychain group — no shared container, no App Group. Free-account sideloads can't carry that entitlement and the extension says so rather than failing silently ([docs/SIDELOADING.md](SIDELOADING.md)) |
+| Deep links | `applesky://open?uri=<at-uri>` opens any record AppleSky can show, for apps handing us one (a bare `at://` URL doesn't always survive being passed between apps — its authority holds colons). `bsky.app` links tapped anywhere in the app open the native screen — profiles, posts, feeds, lists, starter packs, hashtags — resolving handles to DIDs when needed. `applesky://` links open the app from outside. (`at://` cannot be registered as a scheme at all — iOS can't construct such a URL, because a DID's colons are illegal in a URL authority.) iOS only allows universal links for domains you own, so a `bsky.app` link tapped in Safari still can't be claimed |
+| Privacy manifest | `PrivacyInfo.xcprivacy` declaring no tracking, no collected data, and the required-reason APIs actually used |
+| iPad & landscape | A sidebar replaces the two glass circles at regular width, with the phone layout untouched at compact. Masonry columns follow the width: 2 on a portrait phone, up to 5 on a 13-inch iPad |
+| Accessibility | Each feed card is one VoiceOver stop reading author, verification, text, image alt text (and saying plainly when there *is* no alt text) and counts. Column balancing follows Dynamic Type so large text doesn't leave one column stranded |
+| Captions | Video captions play through AVFoundation's own subtitle selection, preferring the reader's language, with a CC button in the player |
 
 ## artsky features intentionally different on iOS
 

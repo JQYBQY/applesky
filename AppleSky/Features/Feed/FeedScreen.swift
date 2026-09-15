@@ -1,54 +1,78 @@
 import SwiftUI
 
+/// Which cards are on screen. A plain class (not `@Observable`) on purpose — scroll
+/// visibility changes constantly and must never invalidate the feed.
+@MainActor
+final class VisibleCards {
+    var uris: Set<String> = []
+}
+
+/// The middle pane of `HomePager`: the masonry feed, with its own header on top.
 struct FeedScreen: View {
+    let store: FeedStore
+    let visible: VisibleCards
+    /// Swipe left in the pager, or pick it from the feed menu.
+    let showOnePost: () -> Void
+    let showThreads: () -> Void
+
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
 
-    @State private var store: FeedStore?
     @State private var savedFeeds: [FeedSource] = []
     @State private var scrollToTop = 0
     @State private var interactions = InteractionStore.shared
+    @State private var showingFeeds = false
 
     private var feedTitle: String {
-        settings.feedMixEnabled && !settings.feedMix.isEmpty ? "Mix" : settings.selectedFeed.label
+        let active = settings.activeFeeds
+        return active.count > 1 ? "Mix" : (active.first?.source.label ?? settings.selectedFeed.label)
     }
 
     var body: some View {
-        Group {
-            if let store {
-                content(store)
-            } else {
-                ProgressView()
-            }
-        }
+        content(store)
+        .safeAreaInset(edge: .top, spacing: 0) { header }
+        .overlay(alignment: .top) { feedPanelLayer }
         .overlay(alignment: .bottomLeading) {
             QuickSettingsPanel(isOpen: router.showingQuickSettings) {
                 withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
                     router.showingQuickSettings.toggle()
                 }
             }
-            .padding(.bottom, 6)
+            // Just above the bottom bar, which the feed's safe area already clears.
+            .padding(.bottom, 8)
         }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { toolbarContent }
-        .task(id: session.generation) {
-            let s = store ?? FeedStore(session: session, settings: settings)
-            if store == nil { store = s }
-            if s.items.isEmpty { await s.refresh() }
-            await interactions.loadDownvotesIfNeeded(session: session)
-            await loadSavedFeeds()
+        .task(id: session.generation) { await loadSavedFeeds() }
+        // Tapping Home again scrolls the feed back to the top. Hiding read posts is its own
+        // menu item now — a tab tap shouldn't quietly change what the feed contains.
+        .onChange(of: router.homeRetapSignal) { scrollToTop += 1 }
+        .onChange(of: settings.mediaMode) { Task { await store.refresh() } }
+        .onChange(of: settings.nsfw) { Task { await store.refresh() } }
+    }
+
+    /// The feed panel hangs under the header while it's open — the button stays put behind
+    /// it, and a tap anywhere else closes it.
+    @ViewBuilder
+    private var feedPanelLayer: some View {
+        if showingFeeds {
+            ZStack(alignment: .top) {
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeFeeds() }
+                FeedMixPanel(feeds: allFeeds,
+                             onChange: { Task { await store.refresh() } },
+                             showOnePost: showOnePost,
+                             showThreads: showThreads,
+                             close: closeFeeds)
+                    // Clears the header, so the button you opened it with stays visible.
+                    .padding(.top, 52)
+                    .transition(.scale(scale: 0.94, anchor: .top).combined(with: .opacity))
+            }
         }
-        .onChange(of: router.homeRetapSignal) {
-            // Home re-tap: hide read posts and scroll to top (artsky parity).
-            settings.hideSeen = true
-            scrollToTop += 1
-            Task { await store?.refresh() }
-        }
-        .onChange(of: settings.selectedFeed) { Task { await store?.refresh() } }
-        .onChange(of: settings.feedMixEnabled) { Task { await store?.refresh() } }
-        .onChange(of: settings.mediaMode) { Task { await store?.refresh() } }
-        .onChange(of: settings.nsfw) { Task { await store?.refresh() } }
+    }
+
+    private func closeFeeds() {
+        withAnimation(.snappy(duration: 0.22)) { showingFeeds = false }
     }
 
     @ViewBuilder
@@ -60,17 +84,18 @@ struct FeedScreen: View {
         } else if let error = store.error, items.isEmpty {
             ErrorRetryView(message: error) { await store.refresh() }
         } else if items.isEmpty {
-            ContentUnavailableView("No posts", systemImage: "photo.on.rectangle.angled",
-                                   description: Text(settings.hideSeen ? "All caught up — read posts are hidden." : "Try a different feed or filter."))
+            RefreshablePlaceholder(refresh: { await store.refresh() }) {
+                ContentUnavailableView("No posts", systemImage: "photo.on.rectangle.angled",
+                                       description: Text(settings.hideSeen ? "All caught up — read posts are hidden." : "Try a different feed or filter."))
+            }
         } else {
             MasonryGrid(items: items,
-                        columns: AppSettings.feedColumns,
                         estimatedHeight: { item, w in
                             PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
                         },
                         onReachEnd: { Task { await store.loadMore() } },
                         scrollToTopSignal: scrollToTop) { item, width in
-                PostCardView(item: item, width: width)
+                PostCardView(item: item, width: width, visible: visible)
             }
             .refreshable { await store.refresh() }
             .overlay(alignment: .bottom) {
@@ -84,58 +109,50 @@ struct FeedScreen: View {
         }
     }
 
-    // MARK: Toolbar — feed name in the centre, compose + account on the right
+    // MARK: Header — feed name in the centre, compose + account on the right
+    //
+    // This pane owns its header instead of the navigation bar: it has to slide away with
+    // the feed when you swipe to the next pane, the way Instagram's does.
 
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            feedMenu
-        }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            Button("New post", systemImage: "square.and.pencil") {
-                guard session.isLoggedIn else { router.showingLogin = true; return }
-                router.showingCompose = true
+    /// You on the left, the feed switcher in the middle, compose on the right — three
+    /// separate pieces in a row. Every hit area lives *inside* its button's label, so a tap
+    /// anywhere on a pill hits the pill and never the card behind it.
+    private var header: some View {
+        PaneHeader {
+            HStack(spacing: 8) {
+                AccountToolbarButton()
+                    .buttonStyle(.plain)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+                    .glassEffect(.regular.interactive(), in: .circle)
+
+                Spacer(minLength: 0)
+
+                feedButton
+
+                Spacer(minLength: 0)
+
+                Button {
+                    guard session.isLoggedIn else { router.showingLogin = true; return }
+                    router.compose()
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.title3)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("New post")
             }
-            AccountToolbarButton()
         }
     }
 
-    /// The feed name is purely the feed switcher — view settings live behind the eye button
-    /// above the Home tab.
-    private var feedMenu: some View {
-        Menu {
-            Section("Feeds") {
-                ForEach(allFeeds) { feed in
-                    Button {
-                        settings.feedMixEnabled = false
-                        settings.selectedFeed = feed
-                    } label: {
-                        if !settings.feedMixEnabled && settings.selectedFeed == feed {
-                            Label(feed.label, systemImage: "checkmark")
-                        } else {
-                            Text(feed.label)
-                        }
-                    }
-                }
-            }
-
-            Section {
-                if session.isLoggedIn {
-                    if !settings.feedMix.isEmpty {
-                        Toggle("Feed mix", isOn: Binding(
-                            get: { settings.feedMixEnabled },
-                            set: { settings.feedMixEnabled = $0 }
-                        ))
-                    }
-                    Button("Manage feeds & mix", systemImage: "slider.horizontal.3") {
-                        router.push(.feedManager)
-                    }
-                }
-                Button("Show read posts again", systemImage: "eye") {
-                    settings.clearSeen()
-                    Task { await store?.refresh() }
-                }
-            }
+    /// Opens the feed panel. It's a plain button, not a menu: the panel hangs below it and
+    /// the button stays where it is.
+    private var feedButton: some View {
+        Button {
+            withAnimation(.snappy(duration: 0.24)) { showingFeeds.toggle() }
         } label: {
             HStack(spacing: 4) {
                 Text(feedTitle)
@@ -143,10 +160,15 @@ struct FeedScreen: View {
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.bold))
+                    .rotationEffect(.degrees(showingFeeds ? 180 : 0))
             }
-            .foregroundStyle(.primary)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 16)
+            .frame(height: 40)
+            .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .tint(.primary)
+        .glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityLabel("Feed: \(feedTitle). Change feed")
     }
 

@@ -11,8 +11,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.6.1"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.8.0"
+    CURRENT_PROJECT_VERSION: "13"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     GENERATE_INFOPLIST_FILE: NO
     CODE_SIGN_STYLE: Automatic
@@ -35,17 +35,32 @@ targets:
           UIColorName: ""
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
+        # Saving an image or video out of the lightbox writes to the photo library.
+        NSPhotoLibraryAddUsageDescription: Save images and videos from posts to your photo library.
+        # Picture in Picture keeps playing once the app is backgrounded.
+        UIBackgroundModes:
+          - audio
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLName: art.purplesky.applesky.oauth
             CFBundleURLSchemes:
               - io.github.x1nn1x
+          # Deep links into the app. `bsky.app` links can't be claimed (universal links only
+          # work for domains you own), and `at://` can't be registered usefully — iOS can't
+          # even construct such a URL, since a DID's colons are illegal in an authority.
+          # Records arrive as `applesky://open?uri=<percent-encoded at-uri>`.
+          - CFBundleTypeRole: Viewer
+            CFBundleURLName: art.purplesky.applesky.deeplink
+            CFBundleURLSchemes:
+              - applesky
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: art.purplesky.applesky
@@ -54,11 +69,57 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         ENABLE_PREVIEWS: YES
+        CODE_SIGN_ENTITLEMENTS: AppleSky/Resources/AppleSky.entitlements
+    dependencies:
+      - target: AppleSkyShare
+        embed: true
+        codeSign: true
     scheme:
       testTargets:
         - AppleSkyTests
         - AppleSkyUITests
       gatherCoverageData: true
+
+  # Share sheet target: post a link, some text or up to four images straight from
+  # another app. It compiles the AT Protocol core directly — no shared container, and
+  # the account comes from the shared Keychain group.
+  AppleSkyShare:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: AppleSkyShare
+      - path: AppleSky/Core/ATProto/XRPCClient.swift
+      - path: AppleSky/Core/ATProto/Models.swift
+      - path: AppleSky/Core/ATProto/SessionStore.swift
+      - path: AppleSky/Core/ATProto/BskyAPI.swift
+      - path: AppleSky/Core/ATProto/DPoP.swift
+      - path: AppleSky/Core/ATProto/OAuth.swift
+      - path: AppleSky/Core/ATProto/Labelers.swift
+      - path: AppleSky/Core/RichText.swift
+      - path: AppleSky/Core/Media/UploadEncoder.swift
+    info:
+      path: AppleSkyShare/Info.plist
+      properties:
+        CFBundleDisplayName: AppleSky
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 4
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: art.purplesky.applesky.share
+        PRODUCT_MODULE_NAME: AppleSkyShare
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: AppleSkyShare/AppleSkyShare.entitlements
+        SKIP_INSTALL: YES
 
   AppleSkyUITests:
     type: bundle.ui-testing

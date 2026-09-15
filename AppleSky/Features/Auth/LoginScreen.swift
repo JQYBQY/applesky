@@ -16,35 +16,74 @@ struct LoginScreen: View {
     @State private var busy = false
     @State private var error: String?
 
+    // Handle typeahead
+    @State private var suggestions: [ProfileViewBasic] = []
+    @State private var lookup: Task<Void, Never>?
+    @State private var picked: String?
+
     // App-password fallback
     @State private var showFallback = false
     @State private var password = ""
     @State private var service = "https://bsky.social"
 
+    // Sign-up
+    @State private var showingSignUp = false
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Handle (e.g. you.bsky.social)", text: $identifier)
-                        .textContentType(.username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .onSubmit { Task { await signInOAuth() } }
-                    Button {
-                        Task { await signInOAuth() }
-                    } label: {
-                        if busy && !showFallback {
-                            ProgressView().frame(maxWidth: .infinity)
-                        } else {
-                            Text("Sign in with Bluesky").frame(maxWidth: .infinity)
+                    HStack(spacing: 10) {
+                        TextField("you.bsky.social", text: $identifier)
+                            .textContentType(.username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .submitLabel(.go)
+                            .onSubmit { Task { await signInOAuth() } }
+                        Button {
+                            Task { await signInOAuth() }
+                        } label: {
+                            if busy && !showFallback {
+                                ProgressView()
+                            } else {
+                                Text("Sign in")
+                                    .lineLimit(1)
+                            }
                         }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(busy)
+                        .fixedSize()
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(busy)
+
+                    ForEach(suggestions) { profile in
+                        Button {
+                            pick(profile)
+                        } label: {
+                            HStack(spacing: 10) {
+                                AvatarView(url: profile.avatar, size: 28)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    if profile.displayName?.isEmpty == false {
+                                        Text(profile.name)
+                                            .font(.subheadline)
+                                            .lineLimit(1)
+                                    }
+                                    Text("@\(profile.handle)")
+                                        .font(profile.displayName?.isEmpty == false ? .caption : .subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("handle-suggestion")
+                    }
                 } header: {
                     Text("Sign in")
                 } footer: {
-                    Text("Opens Bluesky in a secure browser sheet — your password is never entered in this app. Leave the handle empty to pick your account on bsky.social.")
+                    Text("Any AT Protocol server, not just bsky.social — start typing and pick your account, or leave it empty to choose on bsky.social. Sign-in happens on your server's own page in a secure browser sheet; your password is never typed into this app.")
                 }
 
                 if let error {
@@ -70,7 +109,13 @@ struct LoginScreen: View {
                             .font(.footnote)
                     }
                 } footer: {
-                    Text("Only needed for servers that don't support OAuth yet. Prefer \"Sign in with Bluesky\" above.")
+                    Text("Only needed for servers that don't support OAuth yet. Prefer the sign-in above.")
+                }
+
+                Section {
+                    Button("Create a new account") { showingSignUp = true }
+                } footer: {
+                    Text("New to Bluesky? Make an account on bsky.social or on any other AT Protocol server.")
                 }
             }
             .navigationTitle("Sign in")
@@ -78,7 +123,47 @@ struct LoginScreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
+            .sheet(isPresented: $showingSignUp) { SignUpScreen() }
+            .onChange(of: identifier) { _, typed in suggest(typed) }
+            .onDisappear { lookup?.cancel() }
         }
+    }
+
+    // MARK: Handle typeahead
+
+    /// Suggests accounts as you type. The AppView's typeahead covers the federated network
+    /// — whatever PDS an account lives on — and an exact handle is resolved directly, so
+    /// servers the AppView has never indexed still turn up.
+    private func suggest(_ typed: String) {
+        lookup?.cancel()
+        let query = typed.trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+            .lowercased()
+        guard query.count >= 2 else { suggestions = []; return }
+        // Picking a suggestion writes it into the field; don't turn around and re-suggest it.
+        guard query != picked?.lowercased() else { suggestions = []; return }
+        lookup = Task {
+            try? await Task.sleep(for: .milliseconds(250))   // debounce a keystroke burst
+            guard !Task.isCancelled else { return }
+            let transport = session.transport
+            var found = (try? await BskyAPI.searchActorsTypeahead(transport, q: query, limit: 8)) ?? []
+            if query.contains("."),
+               !found.contains(where: { $0.handle.caseInsensitiveCompare(query) == .orderedSame }),
+               let did = try? await BskyAPI.resolveHandleAnywhere(transport, handle: query) {
+                found.insert(ProfileViewBasic(did: did, handle: query, displayName: nil,
+                                              avatar: nil, labels: nil, viewer: nil,
+                                              associated: nil), at: 0)
+            }
+            guard !Task.isCancelled else { return }
+            suggestions = found
+        }
+    }
+
+    private func pick(_ profile: ProfileViewBasic) {
+        lookup?.cancel()
+        picked = profile.handle
+        identifier = profile.handle
+        suggestions = []
     }
 
     private func signInOAuth() async {
@@ -116,6 +201,7 @@ struct LoginScreen: View {
     private func finishLogin() {
         InteractionStore.shared.reset()
         BoardsStore.shared.reset()
+        SavedThreadsStore.shared.reset()
         dismiss()
     }
 }

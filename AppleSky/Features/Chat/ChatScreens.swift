@@ -145,6 +145,12 @@ struct ConvoScreen: View {
     @State private var text = ""
     @State private var sending = false
     @State private var error: String?
+    /// Message being replied to, shown above the composer until sent or cleared.
+    @State private var replyingTo: MessageView?
+
+    /// What Bluesky offers in its own reaction picker. The lexicon allows any single
+    /// grapheme, but a short row beats a full emoji keyboard for one-tap use.
+    private static let quickReactions = ["👍", "❤️", "😂", "😮", "😢", "🔥"]
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -178,22 +184,123 @@ struct ConvoScreen: View {
 
     private func bubble(_ msg: MessageView) -> some View {
         let mine = msg.sender?.did == session.activeDid
+        let reactions = msg.groupedReactions(mine: session.activeDid)
         return HStack {
             if mine { Spacer(minLength: 48) }
-            Text(msg.isDeleted ? "Message deleted" : (msg.text ?? ""))
-                .font(.callout)
-                .italic(msg.isDeleted)
+            VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
+                if let replied = repliedMessage(msg) {
+                    Text(replied.text ?? "")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .overlay(alignment: .leading) {
+                            Rectangle().fill(.tertiary).frame(width: 2)
+                        }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    if !(msg.text ?? "").isEmpty || msg.isDeleted {
+                        Text(msg.isDeleted ? "Message deleted" : (msg.text ?? ""))
+                            .font(.callout)
+                            .italic(msg.isDeleted)
+                    }
+                    // DMs can only carry a quoted post — no image attachments exist in the lexicon.
+                    if let embed = msg.embed {
+                        QuotedPostCard(record: embed)
+                            .frame(maxWidth: 260)
+                    }
+                }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(mine ? AnyShapeStyle(Color.accentColor.opacity(0.9)) : AnyShapeStyle(.background.secondary),
                             in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .foregroundStyle(mine ? .white : .primary)
+
+                if !reactions.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(reactions, id: \.value) { reaction in
+                            Button {
+                                Task { await toggleReaction(msg, value: reaction.value) }
+                            } label: {
+                                HStack(spacing: 2) {
+                                    Text(reaction.value).font(.caption2)
+                                    if reaction.count > 1 {
+                                        Text("\(reaction.count)").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(reaction.isMine ? AnyShapeStyle(Color.accentColor.opacity(0.2))
+                                                            : AnyShapeStyle(.background.secondary),
+                                            in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
             if !mine { Spacer(minLength: 48) }
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        .contextMenu {
+            if !msg.isDeleted {
+                Button("Reply", systemImage: "arrowshape.turn.up.left") { replyingTo = msg }
+                Menu {
+                    ForEach(Self.quickReactions, id: \.self) { emoji in
+                        Button(emoji) { Task { await toggleReaction(msg, value: emoji) } }
+                    }
+                } label: {
+                    Label("React", systemImage: "face.smiling")
+                }
+                Button("Copy text", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = msg.text ?? ""
+                }
+            }
+        }
+    }
+
+    /// The message this one replies to, when it's still in the loaded page.
+    private func repliedMessage(_ msg: MessageView) -> MessageView? {
+        guard let id = msg.replyTo?.messageId else { return nil }
+        return messages.first { $0.id == id }
+    }
+
+    private func toggleReaction(_ msg: MessageView, value: String) async {
+        let already = msg.groupedReactions(mine: session.activeDid)
+            .first { $0.value == value }?.isMine == true
+        try? await session.withChatRetry { [convoId, id = msg.id] t in
+            if already {
+                try await BskyAPI.removeReaction(t, convoId: convoId, messageId: id, value: value)
+            } else {
+                try await BskyAPI.addReaction(t, convoId: convoId, messageId: id, value: value)
+            }
+        }
+        await load()
     }
 
     private var composer: some View {
+        VStack(spacing: 0) {
+            if let replyingTo {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrowshape.turn.up.left").font(.caption2)
+                    Text(replyingTo.text ?? "").font(.caption2).lineLimit(1)
+                    Spacer()
+                    Button {
+                        self.replyingTo = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+            }
+            composerRow
+        }
+    }
+
+    private var composerRow: some View {
         HStack(spacing: 8) {
             TextField("Message…", text: $text, axis: .vertical)
                 .lineLimit(1...4)
@@ -225,11 +332,13 @@ struct ConvoScreen: View {
         sending = true
         defer { sending = false }
         do {
-            let sent = try await session.withChatRetry { [convoId] t in
-                try await BskyAPI.sendMessage(t, convoId: convoId, text: body)
+            let sent = try await session.withChatRetry { [convoId, replyId = replyingTo?.id] t in
+                try await BskyAPI.sendMessage(t, convoId: convoId, text: body,
+                                              quoting: nil, replyTo: replyId)
             }
             messages.insert(sent, at: 0)
             text = ""
+            replyingTo = nil
         } catch {
             self.error = friendlyError(error)
         }
