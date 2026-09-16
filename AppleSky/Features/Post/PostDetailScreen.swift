@@ -516,7 +516,8 @@ struct MainPostView: View {
 
             if !post.text.isEmpty {
                 PostTextView(text: post.text, facets: post.record?.facets, font: .body,
-                             sourcePost: post)
+                             sourcePost: post,
+                             translationID: post.uri, translationLangs: post.record?.langs)
             }
 
             if let media {
@@ -616,7 +617,8 @@ private struct CommentsHeader: View {
             }
             if !post.text.isEmpty {
                 PostTextView(text: post.text, facets: post.record?.facets, font: .body,
-                             sourcePost: post)
+                             sourcePost: post,
+                             translationID: post.uri, translationLangs: post.record?.langs)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -667,7 +669,8 @@ struct CompactPostRow: View {
                     }
                     if !post.text.isEmpty {
                         PostTextView(text: post.text, facets: post.record?.facets, lineLimit: 8,
-                                     font: .footnote, sourcePost: post)
+                                     font: .footnote, sourcePost: post,
+                                     translationID: post.uri, translationLangs: post.record?.langs)
                     }
                     if let media = PostMedia.from(post), let first = media.items.first {
                         CachedImage(url: first.thumbURL, targetWidth: 180)

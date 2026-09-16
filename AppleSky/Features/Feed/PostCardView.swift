@@ -123,7 +123,8 @@ struct PostCardView: View {
                     if !post.text.isEmpty, !settings.mediaMode.isMediaOnly || media == nil {
                         PostTextView(text: post.text, facets: post.record?.facets,
                                      lineLimit: media == nil ? 12 : 3, font: .footnote,
-                                     sourcePost: post)
+                                     sourcePost: post,
+                                     translationID: post.uri, translationLangs: post.record?.langs)
                             .padding(.horizontal, 8)
                             .padding(.top, media == nil ? 8 : 0)
                     }

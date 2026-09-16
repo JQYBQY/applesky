@@ -310,7 +310,8 @@ private struct ImmersivePostPage: View {
         if !post.text.isEmpty, PostMedia.from(post) != nil {
             // Rich text, so mentions, links and tags in a caption are tappable like anywhere else.
             PostTextView(text: post.text, facets: post.record?.facets,
-                         lineLimit: expandedCaption ? 12 : 3, font: .footnote, sourcePost: post)
+                         lineLimit: expandedCaption ? 12 : 3, font: .footnote, sourcePost: post,
+                         translationID: post.uri, translationLangs: post.record?.langs)
                 .foregroundStyle(.white)
                 .shadow(radius: 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -445,14 +446,20 @@ private struct ImmersivePostPage: View {
     }
 
     private var textOnlyLayer: some View {
-        ScrollView {
-            PostTextView(text: post.text, facets: post.record?.facets, font: .title3,
-                         sourcePost: post)
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 24)
-                .padding(.top, 110)
-                .padding(.bottom, 220)
+        VStack(alignment: .leading, spacing: 16) {
+            if !post.text.isEmpty {
+                PostTextView(text: post.text, facets: post.record?.facets,
+                             lineLimit: post.embed?.quotedRecord == nil ? 14 : 6,
+                             font: .title3, sourcePost: post,
+                             translationID: post.uri, translationLangs: post.record?.langs)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let quoted = post.embed?.quotedRecord {
+                QuotedPostCard(record: quoted)
+            } else if let external = post.embed?.external {
+                ExternalLinkCard(external: external, sourcePost: post)
+            }
         }
         .scrollIndicators(.hidden)
     }

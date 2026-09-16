@@ -28,6 +28,7 @@ enum Destination: Hashable {
     case appPasswords
     case bookmarks
     case notificationSettings
+    case translationSettings
 }
 
 /// The bottom bar, left to right. `compose` is a button that lives in the bar: tapping it
@@ -149,6 +150,7 @@ struct DestinationView: View {
         case .mutedWords: MutedWordsScreen()
         case .feedManager: FeedManagerScreen()
         case .feed(let uri): FeedTimelineScreen(uri: uri)
+        case .translationSettings: TranslationSettingsScreen()
         case .list(let uri): ListScreen(uri: uri)
         case .lists(let actor): ListsScreen(actor: actor)
         case .starterPack(let uri): StarterPackScreen(uri: uri)

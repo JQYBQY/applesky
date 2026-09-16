@@ -1,4 +1,5 @@
 import SwiftUI
+import Translation
 
 /// Renders post text with tappable facets and tap-to-reveal ||spoilers||.
 ///
@@ -10,19 +11,91 @@ struct PostTextView: View {
     var lineLimit: Int? = nil
     var font: Font = .callout
     var sourcePost: PostView? = nil
+    /// Set to have this text auto-translated into the reader's language. Anything without an
+    /// identity — a profile bio, a composer preview — is left exactly as written.
+    var translationID: String? = nil
+    /// The post's own `langs`, a hint for language detection.
+    var translationLangs: [String]? = nil
 
     @Environment(Router.self) private var router
     @State private var revealed = false
+    /// Set when the reader taps "Translate" on a language iOS hasn't downloaded: handing a
+    /// configuration to `translationTask` is what brings up the system download prompt.
+    @State private var downloadConfig: TranslationSession.Configuration?
+
+    private var store: TranslationStore { TranslationStore.shared }
 
     var body: some View {
         if RichText.hasSpoilers(text) {
             spoilerBody
+        } else if let translationID {
+            translatableBody(id: translationID)
         } else {
-            Text(RichText.attributed(text: text, facets: facets))
-                .font(font)
-                .lineLimit(lineLimit)
-                .textSelection(.enabled)
-                .environment(\.openURL, linkAction)
+            plain(text: text, facets: facets)
+        }
+    }
+
+    private func plain(text: String, facets: [Facet]?) -> some View {
+        Text(RichText.attributed(text: text, facets: facets))
+            .font(font)
+            .lineLimit(lineLimit)
+            .textSelection(.enabled)
+            .environment(\.openURL, linkAction)
+    }
+
+    // MARK: Translation
+
+    @ViewBuilder
+    private func translatableBody(id: String) -> some View {
+        let shown = store.display(id: id, original: text)
+        VStack(alignment: .leading, spacing: 4) {
+            // A translation has no facets of its own — the original's byte offsets mean nothing
+            // once the words change — so its links and tags are found in the new text.
+            plain(text: shown.text,
+                  facets: shown.translation == nil ? facets : RichText.localFacets(in: shown.text))
+            translationFooter(id: id, state: store.state(for: id), isTranslated: shown.translation != nil)
+        }
+        .onAppear { store.translateIfNeeded(id: id, text: text, langs: translationLangs) }
+        .translationTask(downloadConfig) { session in
+            guard case .needsDownload(let source) = await store.state(for: id) else { return }
+            await store.downloadStarted(id: id)
+            let translated = await TranslationStore.runDownload(.init(session), text: text)
+            await store.downloadFinished(id: id, text: translated, source: source)
+            await MainActor.run { downloadConfig = nil }
+        }
+    }
+
+    @ViewBuilder
+    private func translationFooter(id: String, state: TranslationState, isTranslated: Bool) -> some View {
+        switch state {
+        case .translated(let t):
+            Button {
+                store.toggleOriginal(id)
+            } label: {
+                Label(isTranslated
+                      ? "Translated from \(TranslationPolicy.name(for: t.source)) · Show original"
+                      : "Show translation",
+                      systemImage: "translate")
+            }
+            .buttonStyle(.plain)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+
+        case .needsDownload(let source):
+            // Only Apple's engine gets here: a DeepL key means nothing is ever downloaded.
+            Button {
+                downloadConfig = TranslationSession.Configuration(
+                    source: Locale.Language(identifier: source),
+                    target: Locale.Language(identifier: TranslationPolicy.targetLanguage))
+            } label: {
+                Label("Translate from \(TranslationPolicy.name(for: source))", systemImage: "translate")
+            }
+            .buttonStyle(.plain)
+            .font(.caption2)
+            .foregroundStyle(.tint)
+
+        case .pending, .notNeeded, .unavailable, .failed:
+            EmptyView()
         }
     }
 

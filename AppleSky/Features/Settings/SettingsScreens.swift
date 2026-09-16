@@ -24,6 +24,12 @@ struct SettingsScreen: View {
                 }
             }
 
+            Section("Reading") {
+                NavigationLink(value: Destination.translationSettings) {
+                    Label("Translation", systemImage: "translate")
+                }
+            }
+
             if session.isLoggedIn {
                 Section("Account") {
                     NavigationLink(value: Destination.account) {

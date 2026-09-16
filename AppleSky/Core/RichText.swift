@@ -88,6 +88,38 @@ enum RichText {
         return matches.compactMap(\.url).first { $0.scheme?.hasPrefix("http") == true }
     }
 
+    // MARK: Facets for text we produced ourselves (translations)
+
+    /// Facets for text that never came from a post record — a translation, whose byte offsets no
+    /// longer line up with the original's facets. Everything here is found locally: a handle is
+    /// linked as itself rather than resolved to a DID, which the router handles the same way it
+    /// handles a mention written without a facet.
+    static func localFacets(in text: String) -> [Facet] {
+        var facets: [Facet] = []
+        let ns = text as NSString
+
+        func byteRange(_ r: NSRange) -> Facet.ByteSlice? {
+            guard let swiftRange = Range(r, in: text) else { return nil }
+            let start = text.utf8.distance(from: text.utf8.startIndex,
+                                           to: swiftRange.lowerBound.samePosition(in: text.utf8) ?? text.utf8.startIndex)
+            return Facet.ByteSlice(byteStart: start, byteEnd: start + text[swiftRange].utf8.count)
+        }
+
+        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            for m in detector.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                guard let url = m.url, url.scheme?.hasPrefix("http") == true, let slice = byteRange(m.range) else { continue }
+                facets.append(Facet(index: slice, features: [FacetFeature(type: "app.bsky.richtext.facet#link", uri: url.absoluteString)]))
+            }
+        }
+        if let re = try? NSRegularExpression(pattern: "(?<=^|\\s)#([\\p{L}\\p{N}_]+)") {
+            for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                guard let slice = byteRange(m.range(at: 0)) else { continue }
+                facets.append(Facet(index: slice, features: [FacetFeature(type: "app.bsky.richtext.facet#tag", tag: ns.substring(with: m.range(at: 1)))]))
+            }
+        }
+        return facets.sorted { $0.index.byteStart < $1.index.byteStart }
+    }
+
     // MARK: Facet detection for composing (links, mentions, tags)
 
     /// Detect facets in composed text. Mentions are resolved to DIDs by the caller-supplied resolver.
