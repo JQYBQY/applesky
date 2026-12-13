@@ -277,7 +277,7 @@ struct PostDetailScreen: View {
 
     /// Stable scroll ids for root-level replies, in the same order the list draws them.
     private func topReplyIds(from thread: ThreadView) -> [String] {
-        sorted(thread.replies ?? []).compactMap { node -> String? in
+        threadSort.ordered(thread.replies ?? []).compactMap { node -> String? in
             guard let post = node.post else { return nil }
             if interactions.isHidden(post.uri) { return nil }
             if !showingHidden, hiddenReplies.contains(post.uri) { return nil }
@@ -318,7 +318,7 @@ struct PostDetailScreen: View {
 
     @ViewBuilder
     private func replies(_ nodes: [ThreadView], indent: Int) -> some View {
-        let visible = sorted(nodes).filter { node in
+        let visible = threadSort.ordered(nodes).filter { node in
             guard let post = node.post else { return false }
             if interactions.isHidden(post.uri) { return false }
             return showingHidden || !hiddenReplies.contains(post.uri)
@@ -377,23 +377,6 @@ struct PostDetailScreen: View {
         .foregroundStyle(Color.accentColor)
         .padding(.vertical, 8)
         .padding(.leading, 52 + CGFloat(min(indent, Self.maxVisualIndent)) * 16)
-    }
-
-    /// The thread's own ordering preference, synced from Bluesky preferences.
-    private func sorted(_ nodes: [ThreadView]) -> [ThreadView] {
-        switch threadSort {
-        case .oldest:
-            return nodes.sorted { ($0.post?.indexedAt ?? "") < ($1.post?.indexedAt ?? "") }
-        case .newest:
-            return nodes.sorted { ($0.post?.indexedAt ?? "") > ($1.post?.indexedAt ?? "") }
-        case .mostLikes:
-            return nodes.sorted { ($0.post?.likeCount ?? 0) > ($1.post?.likeCount ?? 0) }
-        case .random:
-            return nodes.shuffled()
-        case .hotness:
-            // What the server already gave us — its own ranking.
-            return nodes
-        }
     }
 
     /// Only the thread owner can change the visibility of other people's replies.
@@ -533,8 +516,7 @@ struct PostDetailScreen: View {
         }
     }
 
-    /// The orders the comment section offers: by likes, by time either way, and Bluesky's own
-    /// "hot" ranking. (Random is a Bluesky option too, but not much use for reading a thread.)
+    /// Random remains available in Settings.
     private static let commentSorts: [ThreadSort] = [.hotness, .mostLikes, .newest, .oldest]
 
     /// How the comments are ordered, right above them. Changing it re-sorts on the spot and,

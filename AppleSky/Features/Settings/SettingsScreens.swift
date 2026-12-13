@@ -4,7 +4,6 @@ import SwiftUI
 struct SettingsScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
-    @Environment(Router.self) private var router
 
     @State private var diskBytes = 0
     @State private var copiedVersion = false
@@ -15,18 +14,42 @@ struct SettingsScreen: View {
 
     var body: some View {
         List {
-            Section("Appearance") {
-                Picker("Theme", selection: Binding(get: { settings.theme }, set: { settings.theme = $0 })) {
-                    ForEach(ThemeMode.allCases, id: \.self) { Text($0.label).tag($0) }
-                }
-                Picker("Adult content", selection: Binding(get: { settings.nsfw }, set: { settings.nsfw = $0 })) {
-                    ForEach(NsfwPreference.allCases, id: \.self) { Text($0.label).tag($0) }
+            if let did = session.active?.did {
+                Section("Feeds & lists") {
+                    NavigationLink(value: Destination.feedManager) {
+                        Label("Feeds & mix", systemImage: "slider.horizontal.3")
+                    }
+                    NavigationLink(value: Destination.lists(actor: did)) {
+                        Label("Lists", systemImage: "list.bullet.rectangle")
+                    }
                 }
             }
 
-            Section("Reading") {
+            Section {
+                Picker("Theme", selection: Binding(get: { settings.theme }, set: { settings.theme = $0 })) {
+                    ForEach(ThemeMode.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
                 NavigationLink(value: Destination.translationSettings) {
                     Label("Translation", systemImage: "translate")
+                }
+                NavigationLink(value: Destination.moderationSettings) {
+                    Label("Moderation settings", systemImage: "checkmark.shield")
+                }
+                if session.isLoggedIn {
+                    Picker("Reply order", selection: Binding(
+                        get: { threadSort },
+                        set: { new in
+                            threadSort = new
+                            Task { try? await session.withAuthRetry { t in try await BskyAPI.setThreadSort(t, new) } }
+                        })) {
+                        ForEach(ThreadSort.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                }
+            } header: {
+                Text("Preferences")
+            } footer: {
+                if session.isLoggedIn, threadSort == .hotness {
+                    Text("Replies appear in the order Bluesky sends them.")
                 }
             }
 
@@ -40,35 +63,6 @@ struct SettingsScreen: View {
                     }
                     NavigationLink(value: Destination.notificationSettings) {
                         Label("Notifications", systemImage: "bell.badge")
-                    }
-                }
-
-                Section("Threads") {
-                    Picker("Reply order", selection: Binding(
-                        get: { threadSort },
-                        set: { new in
-                            threadSort = new
-                            Task { try? await session.withAuthRetry { t in try await BskyAPI.setThreadSort(t, new) } }
-                        })) {
-                        ForEach(ThreadSort.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                }
-
-                Section("Moderation") {
-                    NavigationLink(value: Destination.blockedAndMuted) {
-                        Label("Blocked & muted accounts", systemImage: "hand.raised")
-                    }
-                    NavigationLink(value: Destination.mutedWords) {
-                        Label("Muted words", systemImage: "speaker.slash")
-                    }
-                    NavigationLink(value: Destination.labelers) {
-                        Label("Moderation services", systemImage: "checkmark.shield")
-                    }
-                    NavigationLink(value: Destination.lists(actor: session.activeDid ?? "")) {
-                        Label("Lists", systemImage: "list.bullet.rectangle")
-                    }
-                    NavigationLink(value: Destination.feedManager) {
-                        Label("Feeds & mix", systemImage: "slider.horizontal.3")
                     }
                 }
             }
@@ -166,152 +160,6 @@ enum AppVersion {
 
 func formatBytes(_ n: Int) -> String {
     ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
-}
-
-/// Blocked & muted account lists with undo (artsky BlockedAndMutedModal).
-struct BlockedAndMutedScreen: View {
-    @Environment(SessionStore.self) private var session
-    @Environment(Router.self) private var router
-    @State private var blocked: [ProfileViewBasic] = []
-    @State private var muted: [ProfileViewBasic] = []
-    @State private var loading = true
-
-    var body: some View {
-        List {
-            Section("Blocked") {
-                if blocked.isEmpty && !loading { Text("No blocked accounts").foregroundStyle(.secondary) }
-                ForEach(blocked) { user in
-                    row(user, actionTitle: "Unblock") {
-                        if let blockUri = user.viewer?.blocking {
-                            try? await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: blockUri) }
-                            blocked.removeAll { $0.did == user.did }
-                        }
-                    }
-                }
-            }
-            Section("Muted") {
-                if muted.isEmpty && !loading { Text("No muted accounts").foregroundStyle(.secondary) }
-                ForEach(muted) { user in
-                    row(user, actionTitle: "Unmute") {
-                        try? await session.withAuthRetry { t in try await BskyAPI.unmuteActor(t, actor: user.did) }
-                        muted.removeAll { $0.did == user.did }
-                    }
-                }
-            }
-        }
-        .navigationTitle("Blocked & muted")
-        .navigationBarTitleDisplayMode(.inline)
-        .overlay { if loading { ProgressView() } }
-        .task {
-            blocked = (try? await session.withAuthRetry { t in try await BskyAPI.blockedAccounts(t) }.blocks) ?? []
-            muted = (try? await session.withAuthRetry { t in try await BskyAPI.mutedAccounts(t) }.mutes) ?? []
-            loading = false
-        }
-    }
-
-    private func row(_ user: ProfileViewBasic, actionTitle: String, action: @escaping () async -> Void) -> some View {
-        HStack(spacing: 10) {
-            Button {
-                router.push(.profile(actor: user.did))
-            } label: {
-                HStack(spacing: 10) {
-                    AvatarView(url: user.avatar, size: 36)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(user.name).font(.subheadline).lineLimit(1)
-                        Text("@\(user.handle)").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            Spacer()
-            Button(actionTitle) { Task { await action() } }
-                .buttonStyle(.bordered)
-                .font(.caption)
-        }
-    }
-}
-
-/// Muted words stored in Bluesky preferences (syncs with every Bluesky client).
-struct MutedWordsScreen: View {
-    @Environment(SessionStore.self) private var session
-    @State private var words: [(id: String?, value: String)] = []
-    @State private var newWord = ""
-    @State private var loading = true
-    @State private var error: String?
-
-    var body: some View {
-        List {
-            Section {
-                HStack {
-                    TextField("Add a word or phrase", text: $newWord)
-                        .onSubmit { Task { await add() } }
-                    Button("Add") { Task { await add() } }
-                        .disabled(newWord.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            } footer: {
-                Text("Muted words are stored in your Bluesky preferences and apply in every client.")
-            }
-            Section {
-                if words.isEmpty && !loading { Text("No muted words").foregroundStyle(.secondary) }
-                ForEach(Array(words.enumerated()), id: \.offset) { _, word in
-                    Text(word.value)
-                }
-                .onDelete { indexSet in
-                    words.remove(atOffsets: indexSet)
-                    Task { await save() }
-                }
-            }
-            if let error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
-        }
-        .navigationTitle("Muted words")
-        .navigationBarTitleDisplayMode(.inline)
-        .overlay { if loading { ProgressView() } }
-        .task { await load() }
-    }
-
-    private func load() async {
-        defer { loading = false }
-        guard let prefs = try? await session.withAuthRetry({ t in try await BskyAPI.preferences(t) }) else { return }
-        for p in prefs where p["$type"]?.stringValue == "app.bsky.actor.defs#mutedWordsPref" {
-            words = (p["items"]?.arrayValue ?? []).compactMap { item in
-                guard let v = item["value"]?.stringValue else { return nil }
-                return (item["id"]?.stringValue, v)
-            }
-        }
-    }
-
-    private func add() async {
-        let w = newWord.trimmingCharacters(in: .whitespaces)
-        guard !w.isEmpty else { return }
-        words.append((nil, w))
-        newWord = ""
-        await save()
-    }
-
-    private func save() async {
-        do {
-            var prefs = try await session.withAuthRetry { t in try await BskyAPI.preferences(t) }
-            let items: [JSONValue] = words.map { word in
-                var obj: [String: JSONValue] = [
-                    "value": .string(word.value),
-                    "targets": .array([.string("content"), .string("tag")]),
-                    "actorTarget": .string("all"),
-                ]
-                if let id = word.id { obj["id"] = .string(id) }
-                return .object(obj)
-            }
-            let newPref: JSONValue = .object([
-                "$type": .string("app.bsky.actor.defs#mutedWordsPref"),
-                "items": .array(items),
-            ])
-            prefs.removeAll { $0["$type"]?.stringValue == "app.bsky.actor.defs#mutedWordsPref" }
-            prefs.append(newPref)
-            try await session.withAuthRetry { [prefs] t in try await BskyAPI.putPreferences(t, preferences: prefs) }
-            error = nil
-        } catch {
-            self.error = friendlyError(error)
-        }
-    }
 }
 
 /// Saved feeds + mix for Home and Flow. Adding uses the same popular/search directory as

@@ -20,15 +20,13 @@ enum Destination: Hashable {
     case savedThreads
     case notifications
     case settings
-    case blockedAndMuted
-    case mutedWords
+    case moderationSettings
     case feedManager
     case feed(uri: String)
     case list(uri: String)
     case lists(actor: String)
     case starterPack(uri: String)
     case starterPacks(actor: String)
-    case labelers
     case account
     case appPasswords
     case bookmarks
@@ -195,8 +193,7 @@ struct DestinationView: View {
         case .savedThreads: SavedThreadsScreen()
         case .notifications: NotificationsScreen()
         case .settings: SettingsScreen()
-        case .blockedAndMuted: BlockedAndMutedScreen()
-        case .mutedWords: MutedWordsScreen()
+        case .moderationSettings: ModerationSettingsScreen()
         case .translationSettings: TranslationSettingsScreen()
         case .feedManager: FeedManagerScreen()
         case .feed(let uri): FeedTimelineScreen(uri: uri)
@@ -204,7 +201,6 @@ struct DestinationView: View {
         case .lists(let actor): ListsScreen(actor: actor)
         case .starterPack(let uri): StarterPackScreen(uri: uri)
         case .starterPacks(let actor): StarterPacksScreen(actor: actor)
-        case .labelers: LabelersScreen()
         case .account: AccountScreen()
         case .appPasswords: AppPasswordsScreen()
         case .bookmarks: BookmarksScreen()

@@ -231,9 +231,25 @@ extension BskyAPI {
 enum ThreadSort: String, CaseIterable, Sendable {
     case hotness, oldest, newest, mostLikes = "most-likes", random
 
+    /// Keep the server order intact unless the reader chose an explicit sort.
+    func ordered(_ nodes: [ThreadView]) -> [ThreadView] {
+        switch self {
+        case .oldest:
+            return nodes.sorted { ($0.post?.indexedAt ?? "") < ($1.post?.indexedAt ?? "") }
+        case .newest:
+            return nodes.sorted { ($0.post?.indexedAt ?? "") > ($1.post?.indexedAt ?? "") }
+        case .mostLikes:
+            return nodes.sorted { ($0.post?.likeCount ?? 0) > ($1.post?.likeCount ?? 0) }
+        case .random:
+            return nodes.shuffled()
+        case .hotness:
+            return nodes
+        }
+    }
+
     var label: String {
         switch self {
-        case .hotness: "Hot replies first"
+        case .hotness: "Bluesky default"
         case .oldest: "Oldest first"
         case .newest: "Newest first"
         case .mostLikes: "Most liked first"
@@ -244,7 +260,7 @@ enum ThreadSort: String, CaseIterable, Sendable {
     /// The name on the comment section's sort button.
     var shortLabel: String {
         switch self {
-        case .hotness: "Hot"
+        case .hotness: label
         case .oldest: "Oldest"
         case .newest: "Newest"
         case .mostLikes: "Most liked"
@@ -254,7 +270,7 @@ enum ThreadSort: String, CaseIterable, Sendable {
 
     var icon: String {
         switch self {
-        case .hotness: "flame"
+        case .hotness: "list.bullet"
         case .oldest: "clock.arrow.circlepath"
         case .newest: "clock"
         case .mostLikes: "heart"

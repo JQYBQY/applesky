@@ -1,54 +1,207 @@
 import SwiftUI
 
-/// Moderation services (labelers) you subscribe to, and what each of their labels should do.
-///
-/// Bluesky's own labeler is always on and can't be removed — it's what enforces the network's
-/// baseline rules. Everything else is opt-in, stored in your Bluesky preferences, and shared
-/// with every other client you use.
-struct LabelersScreen: View {
+/// One page for on-device filtering and the signed-in account's moderation tools.
+struct ModerationSettingsScreen: View {
     @Environment(SessionStore.self) private var session
+
+    var body: some View {
+        ModerationPage(did: session.active?.did).id(session.active?.did)
+    }
+}
+
+private struct ModerationPage: View {
+    let did: String?
+    @Environment(SessionStore.self) private var session
+    @Environment(AppSettings.self) private var settings
     @State private var store = ModerationStore()
     @State private var adding = false
+    @State private var newWord = ""
+
+    private var trimmed: String { newWord.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         List {
             Section {
-                if store.services.isEmpty && !store.loading {
-                    Text("No moderation services loaded.").foregroundStyle(.secondary)
+                Picker("Adult content", selection: Binding(get: { settings.nsfw }, set: { settings.nsfw = $0 })) {
+                    ForEach(NsfwPreference.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                ForEach(store.services) { service in
-                    NavigationLink {
-                        LabelerDetailScreen(service: service, store: store)
-                    } label: {
-                        HStack(spacing: 10) {
-                            AvatarView(url: service.creator?.avatar, size: 36)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(service.name).font(.subheadline).lineLimit(1)
-                                Text(service.did == Moderation.bskyLabelerDid
-                                     ? "Always on" : "@\(service.handle ?? service.did)")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
+            }
+            if let did {
+                Section("Accounts") {
+                    AccountRestrictions(did: did, blocked: true)
+                    AccountRestrictions(did: did, blocked: false)
+                }
+                if let error = store.error {
+                    Section {
+                        Text(error).foregroundStyle(.red).font(.footnote)
+                        Button("Reload") { Task { await store.load(session) } }
                     }
                 }
-            } header: {
-                Text("Subscribed")
-            } footer: {
-                Text("Labellers add warnings and filters on top of what you already block or mute. Their settings sync with your Bluesky account.")
-            }
-
-            Section {
-                Button("Add a labeller", systemImage: "plus") { adding = true }
+                if store.loaded {
+                    services
+                    mutedWords(did: did)
+                } else if store.loading {
+                    ProgressView().frame(maxWidth: .infinity)
+                }
             }
         }
-        .navigationTitle("Moderation services")
+        .navigationTitle("Moderation settings")
         .navigationBarTitleDisplayMode(.inline)
-        .overlay { if store.loading && store.services.isEmpty { ProgressView() } }
+        .scrollDismissesKeyboard(.interactively)
+        .task { if !store.loaded, did != nil { await store.load(session) } }
+        .refreshable { if did != nil { await store.load(session) } }
         .sheet(isPresented: $adding) {
             AddLabelerSheet(store: store)
         }
-        .refreshable { await store.load(session) }
-        .task { await store.load(session) }
+    }
+
+    private var services: some View {
+        Section("Moderation services") {
+            if !store.loading, store.services.isEmpty {
+                Text("Couldn’t load services. Pull to refresh.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(store.services) { service in
+                NavigationLink {
+                    LabelerDetailScreen(service: service, store: store)
+                } label: {
+                    HStack(spacing: 10) {
+                        AvatarView(url: service.creator?.avatar, size: 36)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(service.name).font(.subheadline).lineLimit(1)
+                            Text(service.did == Moderation.bskyLabelerDid
+                                 ? "Always on" : "@\(service.handle ?? service.did)")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
+            }
+            Button("Add a labeller", systemImage: "plus") { adding = true }
+        }
+        .disabled(store.loading || store.savingWords)
+    }
+
+    private func mutedWords(did: String) -> some View {
+        Section("Muted words") {
+            HStack {
+                TextField("Add a word or phrase", text: $newWord).onSubmit(addWord)
+                Button("Add", action: addWord)
+                    .buttonStyle(.borderless)
+                    .disabled(trimmed.isEmpty)
+            }
+            ForEach(Array(store.words.enumerated()), id: \.offset) { _, word in
+                if let value = word["value"]?.stringValue { Text(value) }
+            }
+            .onDelete { indices in
+                var words = store.words
+                words.remove(atOffsets: indices)
+                Task { await store.saveWords(words, session: session, did: did) }
+            }
+        }
+        .disabled(store.loading || store.savingWords)
+    }
+
+    private func addWord() {
+        let word = trimmed
+        guard let did, !word.isEmpty else { return }
+        let item: JSONValue = .object([
+            "value": .string(word),
+            "targets": .array([.string("content"), .string("tag")]),
+            "actorTarget": .string("all"),
+        ])
+        let words = store.words + [item]
+        Task {
+            if await store.saveWords(words, session: session, did: did), trimmed == word { newWord = "" }
+        }
+    }
+}
+
+/// Loading only the list that's expanded keeps large account lists out of the way.
+private struct AccountRestrictions: View {
+    let did: String
+    let blocked: Bool
+    @Environment(SessionStore.self) private var session
+    @Environment(Router.self) private var router
+    @State private var expanded = false
+    @State private var accounts: [ProfileViewBasic]?
+    @State private var error: String?
+    @State private var busy: Set<String> = []
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            if let error {
+                Text(error).font(.footnote).foregroundStyle(.red)
+                Button("Retry") { Task { await load() } }
+            }
+            if let accounts {
+                if accounts.isEmpty {
+                    Text(blocked ? "No blocked accounts" : "No muted accounts").foregroundStyle(.secondary)
+                }
+                ForEach(accounts) { user in
+                    row(user, actionTitle: blocked ? "Unblock" : "Unmute") { await undo(user) }
+                        .disabled(busy.contains(user.did))
+                }
+            } else if error == nil {
+                ProgressView()
+            }
+        } label: {
+            Label(blocked ? "Blocked accounts" : "Muted accounts",
+                  systemImage: blocked ? "hand.raised" : "speaker.slash")
+        }
+        .task(id: expanded) { if expanded { await load() } }
+    }
+
+    private func load() async {
+        guard session.active?.did == did else { return }
+        error = nil
+        do {
+            let fetched = try await session.withAuthRetry { [blocked] t in
+                if blocked { return try await BskyAPI.blockedAccounts(t).blocks }
+                return try await BskyAPI.mutedAccounts(t).mutes
+            }
+            guard !Task.isCancelled, session.active?.did == did else { return }
+            accounts = fetched
+        } catch {
+            self.error = friendlyError(error)
+        }
+    }
+
+    private func undo(_ user: ProfileViewBasic) async {
+        guard session.active?.did == did, busy.insert(user.did).inserted else { return }
+        defer { busy.remove(user.did) }
+        do {
+            if blocked {
+                guard let uri = user.viewer?.blocking else { return }
+                try await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: uri) }
+            } else {
+                try await session.withAuthRetry { t in try await BskyAPI.unmuteActor(t, actor: user.did) }
+            }
+            accounts?.removeAll { $0.did == user.did }
+            error = nil
+        } catch {
+            self.error = friendlyError(error)
+        }
+    }
+
+    private func row(_ user: ProfileViewBasic, actionTitle: String, action: @escaping () async -> Void) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                router.push(.profile(actor: user.did))
+            } label: {
+                HStack(spacing: 10) {
+                    AvatarView(url: user.avatar, size: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(user.name).font(.subheadline).lineLimit(1)
+                        Text("@\(user.handle)").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            Spacer()
+            Button(actionTitle) { Task { await action() } }
+                .buttonStyle(.bordered)
+                .font(.caption)
+        }
     }
 }
 

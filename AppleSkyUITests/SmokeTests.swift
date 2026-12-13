@@ -167,6 +167,17 @@ final class SmokeTests: XCTestCase {
         XCTAssertNotEqual(filled, "pfraz", "Picking should complete what was typed")
     }
 
+    func testModerationSettingsKeepsAdultContentAvailableToGuests() {
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        let moderation = app.buttons["Moderation settings"].firstMatch
+        XCTAssertTrue(moderation.waitForExistence(timeout: 5))
+        moderation.tap()
+        XCTAssertTrue(app.navigationBars["Moderation settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Adult content"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     /// Version is discoverable: on the account panel footer and in Settings > About.
     func testVersionIsVisibleInAboutSection() {
         app.buttons["Search"].firstMatch.tap()

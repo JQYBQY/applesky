@@ -63,7 +63,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | Reply controls | Threadgate: who can reply; postgate: quotes on/off | ✅ Set in the composer before posting, and editable afterwards from the thread (`app.bsky.feed.threadgate` + `app.bsky.feed.postgate`) |
 | Hide a reply | Threadgate `hiddenReplies` | ✅ Use … or long-press someone else’s reply in a thread you started. Hidden replies collapse behind a "Show N hidden replies" row for everyone |
 | Detach a quote | Postgate `detachedEmbeddingUris` | ✅ Swipe a quote in the quotes list of your own post. Distinct from turning quotes off, which only stops new ones |
-| Thread sorting | `threadViewPref` | ✅ Settings → Threads: hot / oldest / newest / most liked / random, synced through Bluesky preferences |
+| Thread sorting | `threadViewPref` | ✅ Settings → Reply order offers Bluesky default, oldest, newest, most liked and random. Bluesky default keeps the order returned by the server. |
 | Video player | hls.js with browser controls | ✅ **`MinimalVideoPlayer`** everywhere a video is the thing you came to watch (post detail, one-post mode, lightbox): drag-anywhere scrub line, play/pause, position/duration, playback speed (0.5–2×), mute, Picture in Picture, full screen. The masonry feed keeps silent autoplaying thumbnails |
 | Fullscreen video gestures | — | Double-tap the left or right third to rewind or advance 10 seconds. Swipe left, right or down to exit fullscreen. The video follows the swipe while the background fades in place. In Flow, swiping left still opens the author. Swipe up to play the next eligible video in the current profile section, keep paging in Flow, or exit from a standalone post. |
 | — *(AppleSky only, 0.7.0)* | Opening a post from the feed | — The card-to-post zoom is gone: posts push normally, so the stack's own back swipe can bring Home back in under your finger |
@@ -152,7 +152,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 
 | artsky | Detail | AppleSky |
 |---|---|---|
-| User lists | `app.bsky.graph.list` | ✅ Browse anyone's lists, create curate or moderation lists, read a curate list as a feed (`getListFeed`), mute (`muteActorList`) or block (`app.bsky.graph.listblock`) a moderation list |
+| User lists | `app.bsky.graph.list` | ✅ Feeds & mix and Lists are at the top of Settings when signed in. Browse anyone's lists, create curate or moderation lists, read a curate list as a feed (`getListFeed`), mute (`muteActorList`) or block (`app.bsky.graph.listblock`) a moderation list |
 | Starter packs | `app.bsky.graph.starterpack` | ✅ Open a pack, see its people and feeds, follow everyone in one tap |
 | Third-party labellers | Subscribe + per-label visibility | ✅ `app.bsky.labeler.getServices`, `labelersPref` + `contentLabelPref` in Bluesky preferences, and the `atproto-accept-labelers` header on every request (without it non-Bluesky labels never arrive) |
 
@@ -181,7 +181,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | Muted words | Bluesky preferences, targets, expiry | ✅ |
 | NSFW preference | Per-account | ✅ |
 | Theme | Light / Dark / System | ✅ (system-integrated, Liquid Glass) |
-| Moderation services | Labeller subscriptions | ✅ Settings → Moderation services |
+| Moderation services | Labeller subscriptions | ✅ Settings → Moderation settings collects adult content, blocked and muted accounts, moderation services and muted words on one page. |
 | Storage usage + clear caches | Byte breakdown, clear image cache / all local data | ✅ Same: live byte count, clear buttons |
 | Update check (PWA SW) | n/a on native | — App Store / TestFlight handles updates |
 | Offline indicator | | ✅ Network-path monitor banner |

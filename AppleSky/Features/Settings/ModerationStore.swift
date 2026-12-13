@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Subscribed labelers + per-label visibility, stored in Bluesky preferences so the settings
 /// follow the account into every other client.
@@ -7,6 +8,8 @@ import Foundation
 final class ModerationStore {
     private(set) var services: [LabelerService] = []
     private(set) var loading = false
+    private(set) var loaded = false
+    private(set) var savingWords = false
     var error: String?
 
     /// Key is `"<labelerDid>|<label>"`, or just `"<label>"` for the global (Bluesky) setting.
@@ -26,10 +29,19 @@ final class ModerationStore {
     }
 
     func load(_ session: SessionStore) async {
-        guard session.isLoggedIn else { services = []; return }
+        guard let did = session.active?.did, !savingWords, !loading else { return }
         loading = true
+        error = nil
         defer { loading = false }
-        guard let prefs = try? await session.withAuthRetry({ t in try await BskyAPI.preferences(t) }) else { return }
+        let prefs: [JSONValue]
+        do {
+            prefs = try await session.withAuthRetry { t in try await BskyAPI.preferences(t) }
+        } catch {
+            self.error = friendlyError(error)
+            return
+        }
+        guard !Task.isCancelled, session.active?.did == did else { return }
+        loaded = true
 
         var dids: [String] = []
         var vis: [String: LabelVisibility] = [:]
@@ -50,6 +62,49 @@ final class ModerationStore {
         subscribed = ([Moderation.bskyLabelerDid] + dids.filter { $0 != Moderation.bskyLabelerDid })
         Moderation.subscribedDids = subscribed
         await loadServices(session)
+    }
+
+    // The word editor and the service controls share one account snapshot.
+    // Preserve targets, expiry, actor scope and unknown fields on existing rules.
+    private static let wordsType = "app.bsky.actor.defs#mutedWordsPref"
+
+    var words: [JSONValue] {
+        otherPrefs.first { $0["$type"]?.stringValue == Self.wordsType }?["items"]?.arrayValue ?? []
+    }
+
+    static func replacingWords(in prefs: [JSONValue], with items: [JSONValue]) -> [JSONValue] {
+        var result = prefs
+        if let index = prefs.firstIndex(where: { $0["$type"]?.stringValue == wordsType }),
+           var record = prefs[index].objectValue {
+            record["items"] = .array(items)
+            result[index] = .object(record)
+        } else {
+            result.append(.object(["$type": .string(wordsType), "items": .array(items)]))
+        }
+        return result
+    }
+
+    func saveWords(_ items: [JSONValue], session: SessionStore, did: String) async -> Bool {
+        guard loaded, !loading, !savingWords, session.active?.did == did else { return false }
+        savingWords = true
+        defer { savingWords = false }
+        do {
+            let fresh = try await session.withAuthRetry { try await BskyAPI.preferences($0) }
+            guard session.active?.did == did else { return false }
+            let existing = fresh.first { $0["$type"]?.stringValue == Self.wordsType }?["items"]?.arrayValue ?? []
+            guard existing == words else {
+                error = "Muted words changed elsewhere. Pull to refresh."
+                return false
+            }
+            let updated = Self.replacingWords(in: fresh, with: items)
+            try await session.withAuthRetry { try await BskyAPI.putPreferences($0, preferences: updated) }
+            otherPrefs = Self.replacingWords(in: otherPrefs, with: items)
+            error = nil
+            return true
+        } catch {
+            self.error = friendlyError(error)
+            return false
+        }
     }
 
     private func loadServices(_ session: SessionStore) async {
