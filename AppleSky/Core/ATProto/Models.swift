@@ -193,6 +193,7 @@ struct AspectRatio: Codable, Hashable, Sendable {
 }
 
 struct EmbedExternalView: Codable, Hashable, Sendable {
+    var labels: [ATLabel]?
     var uri: String
     var title: String?
     var description: String?

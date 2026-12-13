@@ -1,8 +1,7 @@
 import Foundation
 import Security
 
-/// One signed-in account. Tokens (and the DPoP key for OAuth accounts) live only in the
-/// Keychain (never UserDefaults / files).
+/// One signed-in account. See KeychainStore and SessionBackup for persistence.
 struct Account: Codable, Identifiable, Hashable, Sendable {
     enum AuthType: String, Codable, Sendable { case appPassword, oauth }
 
@@ -335,14 +334,6 @@ final class SessionStore {
         var didDoc: JSONValue?
     }
 
-    private static func pdsEndpoint(fromDidDoc doc: JSONValue?) -> URL? {
-        guard let services = doc?["service"]?.arrayValue else { return nil }
-        for s in services where s["id"]?.stringValue == "#atproto_pds" {
-            if let e = s["serviceEndpoint"]?.stringValue, let url = URL(string: e) { return url }
-        }
-        return nil
-    }
-
     /// Sign in with handle/email + app password. `service` allows custom PDS hosts.
     func login(identifier: String, password: String, service: URL = defaultPDS) async throws {
         var account = try await openSession(identifier: identifier, password: password, service: service)
@@ -362,7 +353,7 @@ final class SessionStore {
         let res: SessionResponse = try await t.post("com.atproto.server.createSession",
                                                    input: In(identifier: identifier.trimmingCharacters(in: .whitespaces),
                                                              password: password))
-        let pds = Self.pdsEndpoint(fromDidDoc: res.didDoc) ?? service
+        let pds = BskyAPI.pdsEndpoint(res.didDoc, did: res.did) ?? service
         return Account(did: res.did, handle: res.handle, pds: pds,
                        accessJwt: res.accessJwt, refreshJwt: res.refreshJwt, refreshedAt: Date())
     }
@@ -413,7 +404,7 @@ final class SessionStore {
                       handle: handle.trimmingCharacters(in: .whitespaces),
                       password: password,
                       inviteCode: inviteCode?.isEmpty == true ? nil : inviteCode))
-        let pds = Self.pdsEndpoint(fromDidDoc: res.didDoc) ?? service
+        let pds = BskyAPI.pdsEndpoint(res.didDoc, did: res.did) ?? service
         let account = Account(did: res.did, handle: res.handle, pds: pds,
                               accessJwt: res.accessJwt, refreshJwt: res.refreshJwt, refreshedAt: Date())
         store(account)
@@ -617,14 +608,15 @@ final class SessionStore {
     /// Runs a request; on an expired token refreshes the session once and retries.
     func withAuthRetry<T: Sendable>(_ op: @Sendable (XRPCTransport) async throws -> T) async throws -> T {
         let t = transport
+        let originalDid = active?.did
         let token = active?.accessJwt
         do {
             return try await op(t)
         } catch let e as XRPCError where e.isExpiredToken || e.status == 401 {
-            guard let did = activeDid else { throw e }
+            guard let did = originalDid, active?.did == did else { throw e }
             // Another request may already have refreshed while this one was out.
             if active?.accessJwt == token { try await refresh(did: did) }
-            guard active != nil else { throw e }
+            guard active?.did == did else { throw e }
             return try await op(transport)
         }
     }
@@ -632,13 +624,14 @@ final class SessionStore {
     /// Same, for the chat proxy transport.
     func withChatRetry<T: Sendable>(_ op: @Sendable (XRPCTransport) async throws -> T) async throws -> T {
         guard let t = chatTransport else { throw XRPCError(status: 401, code: "AuthRequired", message: "Sign in to use chat") }
+        let originalDid = active?.did
         let token = active?.accessJwt
         do {
             return try await op(t)
         } catch let e as XRPCError where e.isExpiredToken || e.status == 401 {
-            guard let did = activeDid else { throw e }
+            guard let did = originalDid, active?.did == did else { throw e }
             if active?.accessJwt == token { try await refresh(did: did) }
-            guard let t2 = chatTransport else { throw e }
+            guard active?.did == did, let t2 = chatTransport else { throw e }
             return try await op(t2)
         }
     }

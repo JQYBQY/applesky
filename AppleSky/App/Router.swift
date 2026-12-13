@@ -65,6 +65,7 @@ final class Router {
     /// Link opened in the in-app browser, with the post that shared it.
     var browserRequest: BrowserRequest? = nil
     /// Post info drawer (same-link browse, reverse media search, Flow autoscroll).
+    var postImageRequest: PostView?
     var postInfoRequest: PostView? = nil
     /// Home tab re-tap: feed hides seen posts + scrolls to top (artsky Home-click parity).
     var homeRetapSignal = 0

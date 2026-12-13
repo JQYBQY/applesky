@@ -81,10 +81,17 @@ enum ATOAuth {
         guard (prResp as? HTTPURLResponse)?.statusCode == 200,
               let pr = try? JSONDecoder().decode(PR.self, from: prData),
               let asURLString = pr.authorization_servers.first,
-              let asURL = URL(string: asURLString) else {
+              let asURL = URL(string: asURLString), asURL.scheme == "https", asURL.host != nil,
+              asURL.user == nil, asURL.password == nil, asURL.port != 443,
+              asURL.path.isEmpty, asURL.query == nil, asURL.fragment == nil else {
             throw OAuthError.discoveryFailed("no authorization server advertised by \(pds.host() ?? "PDS")")
         }
-        // 2. Authorization server metadata.
+        return try await authorizationServer(at: asURL)
+    }
+
+    private static func authorizationServer(at asURL: URL) async throws -> AuthServer {
+        // The hosted sign-in entry point is itself an authorization server.
+        // Only an account PDS needs protected-resource discovery first.
         let asMetaURL = asURL.appending(path: "/.well-known/oauth-authorization-server")
         struct ASMeta: Decodable {
             var issuer: String
@@ -102,8 +109,14 @@ enum ATOAuth {
             throw OAuthError.discoveryFailed("invalid authorization server metadata")
         }
         // Issuer must match the origin we resolved (spec requirement).
-        guard issuer.host() == asURL.host() else {
+        guard meta.issuer == asURL.absoluteString, asResp.url == asMetaURL else {
             throw OAuthError.discoveryFailed("issuer mismatch")
+        }
+        for endpoint in [authz, token, par] {
+            guard endpoint.scheme == "https", endpoint.host != nil,
+                  endpoint.user == nil, endpoint.password == nil, endpoint.fragment == nil else {
+                throw OAuthError.discoveryFailed("invalid authorization endpoint")
+            }
         }
         return AuthServer(issuer: issuer, authorizationEndpoint: authz, tokenEndpoint: token, parEndpoint: par)
     }
@@ -138,7 +151,12 @@ enum ATOAuth {
         } else {
             (did, pds) = (nil, defaultPDS)
         }
-        let server = try await discoverAuthServer(forPDS: pds)
+        let server: AuthServer
+        if did == nil {
+            server = try await authorizationServer(at: defaultPDS)
+        } else {
+            server = try await discoverAuthServer(forPDS: pds)
+        }
 
         let key = P256.Signing.PrivateKey()
         let verifier = DPoP.pkceVerifier()

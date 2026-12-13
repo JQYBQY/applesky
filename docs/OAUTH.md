@@ -12,7 +12,7 @@ app passwords kept only as an "advanced" fallback for servers that don't support
   `request_uri`.
 - **DPoP (RFC 9449)**: tokens are bound to a P-256 key generated on-device per account. Every
   request carries a fresh proof JWT (with `ath` token hash and server nonce); a stolen token is
-  useless without the key. Key + tokens live in the Keychain and never leave the device.
+  useless without the key. Keychain stores the key and tokens. A separate file-protected recovery copy also contains them. See the [storage review](ATPROTO-REVIEW.md).
 - After token exchange the app verifies the returned `sub` DID: its PDS's advertised authorization
   server must equal the issuer we authenticated with (blocks cross-server token substitution).
 - No client secret exists — this is a public client; the identity anchor is the hosted metadata URL.

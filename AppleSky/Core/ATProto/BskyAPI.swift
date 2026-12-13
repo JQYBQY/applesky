@@ -477,21 +477,38 @@ enum BskyAPI {
         return did
     }
 
-    /// PDS endpoint for any DID via plc.directory (or did:web).
-    static func pdsForDid(_ did: String) async throws -> URL {
+    static func documentURL(_ did: String) throws -> URL {
         if did.hasPrefix("did:web:") {
-            let host = did.dropFirst("did:web:".count)
-            guard let url = URL(string: "https://\(host)") else { throw XRPCError(status: 0, code: "BadDid", message: nil) }
+            let host = String(did.dropFirst(8))
+            if host.utf8.count <= 253,
+               host.range(of: #"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"#, options: .regularExpression) != nil,
+               let url = URL(string: "https://\(host)/.well-known/did.json") { return url }
+        } else if did.range(of: #"^did:plc:[a-z2-7]{24}$"#, options: .regularExpression) != nil,
+                  let url = URL(string: "https://plc.directory/\(did)") { return url }
+        throw XRPCError(status: 0, code: "BadDid", message: "Unsupported or invalid DID")
+    }
+
+    static func pdsEndpoint(_ doc: JSONValue?, did: String) -> URL? {
+        guard doc?["id"]?.stringValue == did, let services = doc?["service"]?.arrayValue else { return nil }
+        for service in services {
+            guard let id = service["id"]?.stringValue, id == "#atproto_pds" || id == did + "#atproto_pds",
+                  service["type"]?.stringValue == "AtprotoPersonalDataServer" else { continue }
+            guard let raw = service["serviceEndpoint"]?.stringValue, let url = URL(string: raw),
+                  url.scheme == "https", let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+                  url.query == nil, url.fragment == nil, url.path.isEmpty || url.path == "/" else { return nil }
             return url
         }
-        let (data, _) = try await URLSession.shared.data(from: URL(string: "https://plc.directory/\(did)")!)
-        let doc = try JSONDecoder().decode(JSONValue.self, from: data)
-        if let services = doc["service"]?.arrayValue {
-            for s in services where s["id"]?.stringValue == "#atproto_pds" {
-                if let e = s["serviceEndpoint"]?.stringValue, let url = URL(string: e) { return url }
-            }
+        return nil
+    }
+
+    static func pdsForDid(_ did: String) async throws -> URL {
+        let url = try documentURL(did)
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https",
+              let endpoint = pdsEndpoint(try JSONDecoder().decode(JSONValue.self, from: data), did: did) else {
+            throw XRPCError(status: 0, code: "NoPds", message: "No PDS found for \(did)")
         }
-        throw XRPCError(status: 0, code: "NoPds", message: "No PDS found for \(did)")
+        return endpoint
     }
 
     // MARK: Chat (via service proxy transport)

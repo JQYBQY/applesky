@@ -661,7 +661,10 @@ struct PostContextMenu: View {
         }
         if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
             if !compact {
-                ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
+                ShareLink(item: url) { Label("Share link", systemImage: "square.and.arrow.up") }
+                if PostImagePolicy.allows(post) {
+                    Button("Share as image", systemImage: "photo") { router.postImageRequest = post }
+                }
                 Button {
                     UIPasteboard.general.url = url
                 } label: {

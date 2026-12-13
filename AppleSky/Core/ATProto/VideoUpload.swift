@@ -81,9 +81,16 @@ enum VideoUpload {
         let poller = XRPCTransport(service: service)
         for _ in 0..<90 {
             try await Task.sleep(for: .seconds(2))
-            guard let next: JobResponse = try? await poller.get("app.bsky.video.getJobStatus",
-                                                                params: ["jobId": job.jobId]) else { continue }
-            job = next.jobStatus
+            do {
+                let next: JobResponse = try await poller.get("app.bsky.video.getJobStatus",
+                                                             params: ["jobId": job.jobId])
+                job = next.jobStatus
+            } catch let error as XRPCError where error.status == 429 || error.status == 503 {
+                throw error
+            } catch {
+                try Task.checkCancellation()
+                continue
+            }
             // Upload is a fifth of the work, transcoding the rest — keeps the bar honest.
             progress(0.2 + 0.8 * Double(job.progress ?? 0) / 100)
             if job.isFailed { throw UploadError.rejected(job.message ?? job.error ?? "Transcoding failed.") }

@@ -392,16 +392,17 @@ struct ConvoScreen: View {
         .safeAreaInset(edge: .bottom) { composer }
         .task {
             await loadPeer()
-            await load()
+            guard await load() else { return }
             try? await session.withChatRetry { t in try await BskyAPI.updateRead(t, convoId: convoId) }
             // Poll for new messages while the conversation is open. Quiet conversations
             // and a backgrounded app back off — the convo catches up the moment you're back.
             var quietPolls = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(scenePhase == .active ? (quietPolls >= 3 ? 12 : 6) : 15))
+                guard !Task.isCancelled else { return }
                 guard scenePhase == .active else { continue }
                 let before = messages.count
-                await load()
+                guard await load() else { return }
                 quietPolls = messages.count > before ? 0 : quietPolls + 1
             }
         }
@@ -526,7 +527,7 @@ struct ConvoScreen: View {
                 try await BskyAPI.addReaction(t, convoId: convoId, messageId: id, value: value)
             }
         }
-        await load()
+        _ = await load()
     }
 
     private var composer: some View {
@@ -568,11 +569,19 @@ struct ConvoScreen: View {
         .padding(.vertical, 6)
     }
 
-    private func load() async {
-        if let page = try? await session.withChatRetry({ [convoId] t in
-            try await BskyAPI.messages(t, convoId: convoId)
-        }) {
+    /// Stop polling when the service asks us to back off. Reopening resumes the conversation.
+    private func load() async -> Bool {
+        do {
+            let page = try await session.withChatRetry { [convoId] t in
+                try await BskyAPI.messages(t, convoId: convoId)
+            }
             messages = page.messages
+            return true
+        } catch let failure as XRPCError where failure.status == 429 || failure.status == 503 {
+            error = "Chat updates paused. Reopen this conversation later to resume."
+            return false
+        } catch {
+            return !Task.isCancelled
         }
     }
 

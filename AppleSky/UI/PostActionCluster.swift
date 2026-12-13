@@ -141,7 +141,12 @@ struct PostActionCluster: View {
     @ViewBuilder
     private var shareItem: some View {
         if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
-            ShareLink(item: url) {
+            Menu {
+                ShareLink(item: url) { Label("Share link", systemImage: "link") }
+                if PostImagePolicy.allows(post) {
+                    Button("Share as image", systemImage: "photo") { router.postImageRequest = post }
+                }
+            } label: {
                 itemLabel("square.and.arrow.up", count: nil)
             }
             .buttonStyle(.plain)

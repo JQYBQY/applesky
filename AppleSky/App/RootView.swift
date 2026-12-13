@@ -35,6 +35,7 @@ struct RootView: View {
             AccountSwitcherSheet()
                 .presentationDetents([.medium, .large])
         }
+        .sheet(item: $router.postImageRequest) { PostImageSheet(post: $0) }
         .sheet(item: $router.postInfoRequest) { post in
             PostInfoScreen(uri: post.uri)
                 .presentationDetents([.medium, .large])

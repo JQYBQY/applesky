@@ -67,8 +67,8 @@ Full parity map with artsky: [docs/FEATURES.md](docs/FEATURES.md). Highlights:
 
 Measured after browsing a full feed in the simulator: **~1.1 MB** total app data, of which
 ~0.9 MB is the image cache (lives in `Caches/`, purgeable by iOS, LRU-capped at 64 MB, clearable
-in Settings). There is **no local database**; preferences + seen-post list are the only persisted
-data, and sessions live in the Keychain.
+in Settings). There is **no local database**. Sessions use Keychain and a file-protected recovery copy.
+See the [AT Protocol review and image sharing guide](docs/ATPROTO-REVIEW.md).
 
 Speed on old hardware comes from: ImageIO downsampled decodes (cells never decode full-size
 bitmaps), an NSCache byte-cost memory cache, lazy masonry columns, one live video player at a time

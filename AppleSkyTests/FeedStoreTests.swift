@@ -152,9 +152,10 @@ struct XRPCRetryPolicyTests {
         let second = XRPCRetryPolicy.delay(for: XRPCError(status: 503, code: nil, message: nil), attempt: 1)
         #expect((500...750).contains(first))
         #expect((1000...1250).contains(second))
-        let capped = XRPCRetryPolicy.delay(
-            for: XRPCError(status: 429, code: nil, message: nil, retryAfterMs: 60_000), attempt: 0)
-        #expect(capped == XRPCRetryPolicy.retryAfterCapMs)
+        for status in [429, 503] {
+            let longWait = XRPCError(status: status, code: nil, message: nil, retryAfterMs: 60_000)
+            #expect(!XRPCRetryPolicy.isRetryableStatus(longWait))
+        }
     }
 }
 

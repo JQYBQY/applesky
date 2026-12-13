@@ -32,6 +32,7 @@ enum XRPCRetryPolicy {
     }
 
     static func isRetryableStatus(_ error: XRPCError) -> Bool {
+        if let delay = error.retryAfterMs, !(0...retryAfterCapMs).contains(delay) { return false }
         if [500, 502, 503, 504].contains(error.status) { return true }
         // Rate limits only get retried when the server said how long to wait — hammering
         // a 429 with nothing but hope just burns more of the budget.
@@ -40,7 +41,7 @@ enum XRPCRetryPolicy {
 
     /// Delay before attempt `attempt` (0-based), in milliseconds. Exponential with jitter.
     static func delay(for error: XRPCError, attempt: Int) -> Int {
-        if let after = error.retryAfterMs { return min(after, retryAfterCapMs) }
+        if let after = error.retryAfterMs { return after }
         let base = 500 * (1 << UInt(attempt))
         return base + Int.random(in: 0...250)
     }
@@ -76,7 +77,8 @@ struct XRPCTransport: Sendable {
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
-        cfg.httpAdditionalHeaders = ["User-Agent": "AppleSky/0.1 (art.purplesky.applesky)"]
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        cfg.httpAdditionalHeaders = ["User-Agent": "AppleSky/\(version) (https://github.com/JQYBQY/applesky)"]
         cfg.urlCache = nil // API responses are not disk-cached: tiny storage footprint by design
         return URLSession(configuration: cfg)
     }()
@@ -219,8 +221,11 @@ struct XRPCTransport: Sendable {
 
     private static func retryAfterMs(from resp: URLResponse, status: Int) -> Int? {
         guard status == 429 || status == 503,
-              let seconds = Double((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After") ?? "") else { return nil }
-        return Int(seconds * 1000)
+              let raw = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After") else { return nil }
+        // A long or unrecognized delay disables automatic retry instead of shortening the wait.
+        guard let seconds = Double(raw), seconds.isFinite, seconds >= 0,
+              seconds <= Double(XRPCRetryPolicy.retryAfterCapMs) / 1000 else { return Int.max }
+        return Int((seconds * 1000).rounded(.up))
     }
 
     /// Sends the request, retrying transient failures when the request is safe to repeat.

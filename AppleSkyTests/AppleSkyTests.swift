@@ -312,3 +312,41 @@ struct VerificationTests {
         #expect(BskyAPI.isAllowedLiveHost(URL(string: "https://example.com/live")!) == false)
     }
 }
+
+struct PostExportAndDiscoveryTests {
+    @Test func respectsLabelsAndSpoilers() {
+        let author = ProfileViewBasic(did: "did:web:alice.example.com", handle: "alice.example.com")
+        var post = PostView(uri: "at://\(author.did)/app.bsky.feed.post/abc", cid: "c", author: author,
+                            record: PostRecord(text: "before ||hidden|| after"))
+        #expect(PostImagePolicy.allows(post))
+        #expect(PostImagePolicy.text(post.text) == "before ████ after")
+        post.author.labels = [ATLabel(val: "!no-unauthenticated")]
+        #expect(!PostImagePolicy.allows(post))
+        post.author = author
+        post.embed = EmbedView(record: EmbedRecordView(type: "app.bsky.embed.record#viewDetached"))
+        #expect(!PostImagePolicy.allows(post))
+        post.embed = EmbedView(record: EmbedRecordView(author: author, value: PostRecord(text: "ok")))
+        post.embed?.record?.uri = post.uri
+        #expect(PostImagePolicy.allows(post))
+        post.embed?.record?.labels = [ATLabel(val: "porn")]
+        #expect(!PostImagePolicy.allows(post))
+        post.embed = EmbedView(external: EmbedExternalView(labels: [ATLabel(val: "!hide")], uri: "https://example.com"))
+        #expect(!PostImagePolicy.allows(post))
+        post.embed = nil
+        post.record?.labels = SelfLabels(values: [ATLabel(val: "nudity")])
+        #expect(!PostImagePolicy.allows(post))
+    }
+
+    @Test func resolvesWebIdentitySeparatelyFromHosting() throws {
+        let did = "did:web:alice.example.com"
+        let document = try BskyAPI.documentURL(did)
+        #expect(document.absoluteString == "https://alice.example.com/.well-known/did.json")
+        #expect((try? BskyAPI.documentURL("did:web:alice.example.com:path")) == nil)
+        let doc: JSONValue = .object(["id": .string(did), "service": .array([.object([
+            "id": .string(did + "#atproto_pds"), "type": .string("AtprotoPersonalDataServer"),
+            "serviceEndpoint": .string("https://pds.example.net")
+        ])])])
+        #expect(BskyAPI.pdsEndpoint(doc, did: did)?.host == "pds.example.net")
+        #expect(BskyAPI.pdsEndpoint(doc, did: "did:web:bob.example.com") == nil)
+    }
+}
