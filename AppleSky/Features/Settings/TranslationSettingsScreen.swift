@@ -1,88 +1,101 @@
 import SwiftUI
-import Translation
 
-/// Translation preferences: the on/off switch, and the optional DeepL key.
 struct TranslationSettingsScreen: View {
     @State private var store = TranslationStore.shared
     @State private var keyField = ""
+    @State private var editing = false
     @State private var checking = false
-    @State private var checkResult: String?
-    @State private var checkFailed = false
+    @State private var result: String?
+    @State private var failed = false
 
     private var target: String { TranslationPolicy.name(for: TranslationPolicy.targetLanguage) }
 
     var body: some View {
         List {
             Section {
-                Toggle("Translate posts automatically",
-                       isOn: Binding(get: { store.isEnabled }, set: { store.isEnabled = $0 }))
-            } footer: {
-                Text("Posts written in a language you don't read are translated into \(target). Every translated post says so and can be switched back to the original with one tap.")
-            }
-
-            if store.isEnabled {
-                Section {
+                Toggle("Translate automatically", isOn: $store.isEnabled)
+                if store.isEnabled {
+                    LabeledContent("Translate to", value: target)
                     LabeledContent("Engine", value: store.engine == .deepL ? "DeepL" : "Apple (on device)")
-                } footer: {
-                    Text(store.engine == .deepL
-                         ? "Posts are sent to DeepL with your key. Nothing is downloaded to this iPhone."
-                         : "Translation happens on this iPhone — no post ever leaves it, and it works offline. iOS asks once per language before downloading it; until you accept, posts in that language show a Translate button instead.")
                 }
-
-                Section {
+            }
+            Section {
+                Link(destination: URL(string: "https://app.deepl.com/your-account/keys")!) {
+                    Label("Create a DeepL key", systemImage: "arrow.up.right.square")
+                }
+                if store.deepLKey == nil || editing {
                     SecureField("DeepL API key", text: $keyField)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .onSubmit(save)
-                    Button(checking ? "Checking…" : "Save & check key", action: save)
-                        .disabled(checking || keyField.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if store.deepLKey != nil {
-                        Button("Remove key", role: .destructive) {
+                        .disabled(checking)
+                        .onSubmit(check)
+                    Button(checking ? "Checking…" : "Save & check key", action: check)
+                        .disabled(checking || newKey.isEmpty)
+                }
+                if editing {
+                    Button("Cancel") {
+                        editing = false
+                        keyField = ""
+                        result = nil
+                    }
+                    .disabled(checking)
+                } else if store.deepLKey != nil {
+                    Menu(checking ? "Checking…" : "Manage key") {
+                        Button("Check usage", systemImage: "chart.bar", action: check)
+                        Button("Replace key", systemImage: "key") {
+                            editing = true
+                            result = nil
+                        }
+                        Button("Remove key", systemImage: "trash", role: .destructive) {
                             store.deepLKey = nil
-                            keyField = ""
-                            checkResult = nil
+                            result = nil
                         }
                     }
-                    if let checkResult {
-                        Label(checkResult, systemImage: checkFailed ? "exclamationmark.triangle" : "checkmark.circle")
-                            .foregroundStyle(checkFailed ? .red : .green)
-                            .font(.footnote)
-                    }
-                } header: {
-                    Text("DeepL (optional)")
-                } footer: {
-                    Text("Own a DeepL key? Paste it here and AppleSky translates with DeepL instead — better with slang, and it never downloads a language to your iPhone. A free key handles 500,000 characters a month. AppleSky has no key of its own and costs nothing without one.\n\nGet a free key at deepl.com/pro-api.")
+                    .disabled(checking)
                 }
+                if let result {
+                    Label(result, systemImage: failed ? "exclamationmark.triangle" : "checkmark.circle")
+                        .foregroundStyle(failed ? .red : .green)
+                        .font(.footnote)
+                }
+            } header: {
+                Text(store.deepLKey == nil ? "DeepL (optional)" : "DeepL connected")
+            } footer: {
+                Text("With a key, post text is sent to DeepL for translation.")
             }
         }
         .navigationTitle("Translation")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { keyField = store.deepLKey ?? "" }
+        .task(id: checking) {
+            guard checking else { return }
+            await verify(keyToCheck)
+        }
     }
 
-    private func save() {
-        let key = keyField.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
+    private var newKey: String { keyField.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var keyToCheck: String { editing || store.deepLKey == nil ? newKey : store.deepLKey ?? "" }
+
+    private func check() {
+        guard !checking, !keyToCheck.isEmpty else { return }
+        result = nil
         checking = true
-        checkResult = nil
-        Task {
-            do {
-                let used = try await DeepL.verify(key: key)
-                store.deepLKey = key
-                checkFailed = false
-                if let used {
-                    checkResult = "Key works — \(Int(used * 100))% of this month's characters used."
-                } else {
-                    checkResult = "Key works."
-                }
-            } catch DeepL.Failure.badKey {
-                checkFailed = true
-                checkResult = "DeepL rejected that key."
-            } catch {
-                checkFailed = true
-                checkResult = "Couldn't reach DeepL. Check your connection and try again."
-            }
-            checking = false
+    }
+
+    private func verify(_ key: String) async {
+        defer { checking = false }
+        do {
+            let used = try await DeepL.verify(key: key)
+            guard !Task.isCancelled else { return }
+            if store.deepLKey != key { store.deepLKey = key }
+            keyField = ""
+            editing = false
+            failed = false
+            result = used.map { "Connected · \($0.formatted(.percent.precision(.fractionLength(0)))) used" } ?? "Connected"
+        } catch {
+            guard !Task.isCancelled else { return }
+            failed = true
+            result = (error as? DeepL.Failure) == .badKey ? "Invalid DeepL key." : "Couldn’t verify key. Try again."
         }
     }
 }

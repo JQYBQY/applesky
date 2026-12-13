@@ -13,6 +13,7 @@ struct RootView: View {
     @State private var sidebar: SidebarItem? = .home
     /// Badge on the Notifications tab.
     @State private var unreadNotifications = 0
+    @State private var notificationVisit = 0
     /// The signed-in account's picture, cut to a circle for the Profile tab.
     @State private var profileTabAvatar: UIImage?
 
@@ -33,6 +34,20 @@ struct RootView: View {
                 .presentationDetents([.medium, .large])
         }
         .overlay(alignment: .top) { OfflineBanner() }
+        .onChange(of: ActivityAlerts.shared.openFor, initial: true) { _, did in
+            guard let did else { return }
+            ActivityAlerts.shared.openFor = nil
+            guard did == session.active?.did else { return }
+            // A tap can resume a still-mounted tab with an old filter.
+            notificationVisit += 1
+            if horizontalSizeClass == .regular {
+                sidebar = .notifications
+                router.homePath.removeAll()
+            } else {
+                router.notificationsPath.removeAll()
+                router.tab = .notifications
+            }
+        }
         .task(id: router.pendingLink) { await openPendingLink() }
         .task {
             if ProcessInfo.processInfo.arguments.contains("--uitest-browser") {
@@ -137,7 +152,7 @@ struct RootView: View {
         switch sidebar ?? .home {
         case .home: HomePager().id(session.active?.did)
         case .search: SearchScreen()
-        case .notifications: NotificationsScreen()
+        case .notifications: NotificationsScreen().id(notificationVisit)
         case .messages: ChatListScreen()
         case .boards: BoardsScreen(actor: nil)
         case .savedThreads: SavedThreadsScreen()
@@ -163,7 +178,7 @@ struct RootView: View {
                 Color.clear
             }
             Tab("Notifications", systemImage: "bell", value: AppTab.notifications) {
-                stack($router.notificationsPath) { NotificationsScreen() }
+                stack($router.notificationsPath) { NotificationsScreen().id(notificationVisit) }
             }
             .badge(unreadNotifications)
             Tab(value: AppTab.profile) {

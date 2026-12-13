@@ -53,7 +53,10 @@ struct NotificationsScreen: View {
             guard let did = session.activeDid else { return }
             await load(reset: true)
             guard !Task.isCancelled, session.activeDid == did else { return }
-            try? await session.withAuthRetry { t in try await BskyAPI.updateSeenNotifications(t) }
+            if error == nil {
+                ActivityAlerts.shared.clearNotification()
+                try? await session.withAuthRetry { t in try await BskyAPI.updateSeenNotifications(t) }
+            }
         }
     }
 
