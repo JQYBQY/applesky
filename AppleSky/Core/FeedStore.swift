@@ -75,6 +75,9 @@ final class FeedStore {
     var served: [String: Double] = [:]
     var seenUris = Set<String>()
     private var guestPageIndex = 0
+    private var guestCatalog: DiscoveryCatalog?
+    private var checkedCatalog = false
+    private var guestOffset = 0
     /// The mix these cursors belong to. Changing what's switched on starts the feed over.
     private var loadedMix = ""
     /// The mix the posts currently in `items` were served under — a refresh may only merge
@@ -256,6 +259,9 @@ final class FeedStore {
         served = [:]
         seenUris = []
         guestPageIndex = 0
+        guestCatalog = nil
+        checkedCatalog = false
+        guestOffset = 0
         reachedEnd = false
         emptyRetryCount = 0
         loadedMix = mixSignature
@@ -282,6 +288,8 @@ final class FeedStore {
             }
             emptyStreak = 0
             out += batch
+            // Render a full catalog batch without waiting for another two network trips.
+            if guestCatalog != nil, out.count >= 20 { break }
         }
         return out
     }
@@ -550,9 +558,10 @@ final class FeedStore {
     /// narrowed to those, and the curated artists feed covers everything else.
     private func guestBatch(_ gen: Int) async throws -> [FeedViewPost] {
         let publicFeeds = entries.filter { $0.source.kind == .custom && $0.source.uri != nil }
-        if !publicFeeds.isEmpty, !publicFeeds.allSatisfy({ exhausted.contains(key($0.source)) }) {
+        if !checkedCatalog, !publicFeeds.isEmpty, !publicFeeds.allSatisfy({ exhausted.contains(key($0.source)) }) {
             do {
                 let batch = try await mixedBatch(gen, entries: publicFeeds)
+                guard gen == generation else { return [] }
                 if !batch.isEmpty { return batch }
             } catch is CancellationError {
                 throw CancellationError()
@@ -560,29 +569,56 @@ final class FeedStore {
                 // Feeds that need auth, or that are simply down, fall through to the
                 // curated feed rather than leaving a signed-out visitor with nothing.
             }
+            guard gen == generation else { return [] }
             reachedEnd = false
         }
-        return try await curatedBatch()
+        guard gen == generation, !session.isLoggedIn else { return [] }
+        // Pin the index for a paging session so a refresh cannot shift page boundaries.
+        if !checkedCatalog {
+            let snapshot = await DiscoveryService.shared.catalog()
+            try Task.checkCancellation()
+            guard gen == generation, !session.isLoggedIn else { return [] }
+            guestCatalog = snapshot
+            checkedCatalog = true
+        }
+        if let snapshot = guestCatalog {
+            let ids = Array(snapshot.posts.dropFirst(guestOffset).prefix(25))
+            guard !ids.isEmpty else { reachedEnd = true; return [] }
+            let posts = try? await BskyAPI.posts(session.transport, uris: ids)
+            try Task.checkCancellation()
+            guard gen == generation, !session.isLoggedIn else { return [] }
+            if let posts, !posts.isEmpty {
+                guestOffset += ids.count
+                reachedEnd = guestOffset == snapshot.posts.count
+                let ordered = ids.compactMap { uri in posts.first { $0.uri == uri } }
+                return filter(ordered.map { FeedViewPost(post: $0) })
+            }
+            // The index may point entirely at unavailable posts. Resume live discovery.
+            guestCatalog = nil
+        }
+        return try await curatedBatch(gen)
     }
 
     /// Logged-out feed: recent media posts from the curated artist accounts.
-    private func curatedBatch() async throws -> [FeedViewPost] {
+    private func curatedBatch(_ gen: Int) async throws -> [FeedViewPost] {
         let pageSize = 6
         let start = guestPageIndex * pageSize
-        let handles = GuestFeed.accounts.map(\.handle)
-        guard start < handles.count else { reachedEnd = true; return [] }
+        let artists = DiscoveryCatalog.bundledArtists
+        guard start < artists.count else { reachedEnd = true; return [] }
         guestPageIndex += 1
-        let slice = handles[start..<min(start + pageSize, handles.count)]
+        let slice = artists[start..<min(start + pageSize, artists.count)]
         let t = session.transport
         var all: [FeedViewPost] = []
         await withTaskGroup(of: [FeedViewPost].self) { group in
-            for handle in slice {
+            for did in slice {
                 group.addTask {
-                    (try? await BskyAPI.authorFeed(t, actor: handle, filter: "posts_with_media", limit: 10))?.feed ?? []
+                    (try? await BskyAPI.authorFeed(t, actor: did, filter: "posts_with_media", limit: 10))?.feed ?? []
                 }
             }
             for await feed in group { all += feed }
         }
+        try Task.checkCancellation()
+        guard gen == generation, !session.isLoggedIn else { return [] }
         return filter(all.sorted { ($0.post.indexedAt ?? "") > ($1.post.indexedAt ?? "") })
     }
 

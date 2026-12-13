@@ -124,21 +124,6 @@ extension String {
     }
 }
 
-/// Curated artist accounts for the logged-out feed (same list as artsky's guestFeed.ts).
-enum GuestFeed {
-    static let accounts: [(handle: String, label: String)] = [
-        ("oseanworld.bsky.social", "Osean World"), ("sssvvv.bsky.social", "sssvvv"),
-        ("poiandkeely.bsky.social", "Poi and Keely"), ("shio-to-no.bsky.social", "Shio To No"),
-        ("asteroidill.bsky.social", "Asteroidill"), ("kianamai.bsky.social", "Kianamai"),
-        ("catsuka.bsky.social", "Catsuka"), ("discountvillain.bsky.social", "Discount Villain"),
-        ("gaya20001026.bsky.social", "Ga Ya"), ("onepiececolor.bsky.social", "ONE PIECE"),
-        ("minbitt.bsky.social", "Minbitt"), ("pyawakit.bsky.social", "Pyawakit"),
-        ("goomyloid.bsky.social", "Goomyloid"), ("saredd99.bsky.social", "Saredd99"),
-        ("sarenstone.com", "SAREN"), ("certly.bsky.social", "Certly"),
-        ("cardbordtoaster.bsky.social", "Toaster"), ("bemmpo.bsky.social", "Bemmpo"),
-    ]
-}
-
 // MARK: - Display preference enums (parity with artsky contexts)
 
 enum CardViewMode: String, CaseIterable, Codable {

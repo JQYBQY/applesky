@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- AppleSky has no analytics, no ad SDKs and no third-party dependencies. Everything
-	     it sends goes to the AT Protocol host the user signed in to. -->
+	<!-- AppleSky has no analytics, no ad SDKs and no third-party dependencies. Guest discovery also reads
+	     a public catalog from GitHub without account credentials. -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>

@@ -242,11 +242,11 @@ struct SearchScreen: View {
         } else {
             // Guests: curated artist accounts double as suggestions.
             let t = session.transport
-            var people: [ProfileViewBasic] = []
-            for (handle, _) in GuestFeed.accounts.prefix(10) {
-                if let p = try? await BskyAPI.profile(t, actor: handle) { people.append(p.basic) }
-            }
-            suggestedPeople = people
+            let catalog = await DiscoveryService.shared.catalog()
+            let artists = catalog?.artists ?? DiscoveryCatalog.bundledArtists
+            let people = try? await BskyAPI.profiles(t, actors: Array(artists.prefix(10)))
+            guard !Task.isCancelled, !session.isLoggedIn else { return }
+            suggestedPeople = people ?? []
         }
     }
 }

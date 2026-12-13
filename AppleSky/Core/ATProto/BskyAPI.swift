@@ -149,6 +149,14 @@ enum BskyAPI {
 
     // MARK: Profiles & graph
 
+    static func profiles(_ t: XRPCTransport, actors: [String]) async throws -> [ProfileViewBasic] {
+        struct Response: Decodable { let profiles: [ProfileViewBasic] }
+        guard !actors.isEmpty else { return [] }
+        let result: Response = try await t.getWithRepeatedParam("app.bsky.actor.getProfiles",
+                                                               name: "actors", values: actors)
+        return actors.compactMap { did in result.profiles.first { $0.did == did } }
+    }
+
     static func profile(_ t: XRPCTransport, actor: String) async throws -> ProfileViewDetailed {
         try await t.get("app.bsky.actor.getProfile", params: ["actor": actor])
     }
