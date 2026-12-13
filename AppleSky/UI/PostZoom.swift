@@ -116,6 +116,7 @@ struct ZoomNavigationStack<Root: View>: View {
                         .postZoomIfNeeded(destination)
                 }
         }
+        .modifier(ProfileSlideLayer(path: path))
         .onAppear { anchors.sync(path: path) }
         .onChange(of: path) { _, new in anchors.sync(path: new) }
     }

@@ -12,6 +12,8 @@ struct PostCardView: View {
     var feedSource: FeedSource? = nil
     /// Home's grid dims posts you've scrolled past. Profiles and other grids don't.
     var tracksRead = false
+    /// A profile sliding into view must not take playback from the post under the finger.
+    var profilePreview = false
 
     @Environment(SessionStore.self) private var session
     @Environment(\.profileVideos) private var profileVideos
@@ -194,7 +196,7 @@ struct PostCardView: View {
             // double tap would hold the reveal tap back by a beat. One-column attaches
             // the gesture on text and media separately so a video tap isn't swallowed.
             .doubleTapToLike(post, enabled: !blurred && !usesListLayout)
-            .onAppear { interactions.matches.remember(post) }
+            .onAppear { if !profilePreview { interactions.matches.remember(post) } }
             if settings.cardView != .artOnly && item.reason?.isRepost != true {
                 EarlierPostLink(post: post, compact: true)
             }
@@ -257,7 +259,7 @@ struct PostCardView: View {
                     PostTextView(text: post.text, facets: post.record?.facets,
                                  lineLimit: media == nil ? 12 : 3, font: .footnote,
                                  sourcePost: post,
-                                 translationID: post.uri, translationLangs: post.record?.langs)
+                                 translationID: profilePreview ? nil : post.uri, translationLangs: post.record?.langs)
                         .padding(.horizontal, 8)
                         .padding(.top, media == nil ? 8 : 0)
                 }
@@ -370,7 +372,7 @@ struct PostCardView: View {
                         PostTextView(text: post.text, facets: post.record?.facets,
                                      font: .body, sourcePost: post,
                                      collapsedLineLimit: 8,
-                                     translationID: post.uri, translationLangs: post.record?.langs)
+                                     translationID: profilePreview ? nil : post.uri, translationLangs: post.record?.langs)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
@@ -526,7 +528,7 @@ struct PostCardView: View {
     private func listMediaItem(_ item: PostMedia.Item, index: Int, of count: Int,
                                width: CGFloat, height: CGFloat) -> some View {
         Group {
-            if item.isVideo {
+            if item.isVideo && !profilePreview {
                 FeedVideoView(item: item, width: width, blurred: blurred)
             } else {
                 CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: width)
@@ -544,7 +546,7 @@ struct PostCardView: View {
         VStack(spacing: Self.mediaSpacing) {
             ForEach(Array(media.items.enumerated()), id: \.offset) { i, item in
                 Group {
-                    if item.isVideo {
+                    if item.isVideo && !profilePreview {
                         FeedVideoView(item: item, width: width, blurred: blurred)
                     } else {
                         CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: width)

@@ -78,7 +78,7 @@ struct HomePager: View {
         // Past the last pane there's nowhere left for the scroll view to go, so a left swipe
         // on one-post mode is this gesture's alone: it opens the post's author.
         .interactiveProfilePush(
-            actor: current == .immersive && onePostAtLastImage && !onePostCommentsOpen ? onePostAuthor : nil)
+            post: current == .immersive && onePostAtLastImage && !onePostCommentsOpen ? onePost : nil)
         // Every pane brings its own header, so the stack's bar would only be in the way.
         .toolbar(.hidden, for: .navigationBar)
         // The comments panel runs to the bottom of the screen, where the tab bar would sit on it.
@@ -192,18 +192,17 @@ struct HomePager: View {
         }
     }
 
-    /// Author of the post one-post mode is showing.
-    private var onePostAuthor: String? {
-        guard let store = immersiveStore, let immersiveId else { return nil }
-        // Same list Flow renders — `items` still holds filtered-out posts.
-        return store.shownItems.first { $0.id == immersiveId }?.post.author.did
+    /// The same post that Flow currently displays.
+    private var onePost: PostView? {
+        guard let store = immersiveStore else { return nil }
+        let items = store.shownItems
+        return (items.first { $0.id == immersiveId } ?? items.first)?.post
     }
 
     /// True when the post one-post mode is showing has no more images to its right. Only then
     /// does a left swipe mean its author; before that it's the next image.
     private var onePostAtLastImage: Bool {
-        guard let store = immersiveStore, let immersiveId,
-              let post = store.shownItems.first(where: { $0.id == immersiveId })?.post else { return true }
+        guard let post = onePost else { return true }
         let count = PostMedia.from(post)?.items.count ?? 1
         return count <= 1 || OnePostImages.shared.position(for: post.uri) >= count - 1
     }

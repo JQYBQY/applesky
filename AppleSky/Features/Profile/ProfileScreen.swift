@@ -18,6 +18,10 @@ extension EnvironmentValues {
 /// Any user's profile: header, stats, and section tabs (Posts / Text / Replies / Reposts / Boards / Likes).
 struct ProfileScreen: View {
     let actor: String
+    var arrival: ProfileArrival? = nil
+    var previewBarHeight: CGFloat? = nil
+    @Environment(\.profileSlide) private var slide
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
@@ -48,7 +52,6 @@ struct ProfileScreen: View {
     @State private var liveBusy = false
     @State private var knownFollowers: BskyAPI.KnownFollowers?
     @State private var pinnedPost: PostView?
-    @State private var containerWidth: CGFloat = 390
     @State private var boards: [Artboard] = []
     @State private var boardCovers: [String: URL] = [:]
     @State private var boardsLoading = false
@@ -143,21 +146,89 @@ struct ProfileScreen: View {
         var loaded = false
     }
 
-    private var current: SectionFeed { sections[tab] ?? SectionFeed() }
+    @State private var openingFeed = true
 
-    private var isMe: Bool { profile?.did == session.activeDid }
+    private var opening: ProfileArrival? {
+        guard let arrival, arrival.viewer == session.active?.did, arrival.author.did == actor else { return nil }
+        return arrival
+    }
+
+    private var displayedProfile: ProfileViewDetailed? {
+        profile ?? opening?.details ?? opening?.author
+    }
+
+    private var current: SectionFeed {
+        if tab == .posts, openingFeed, let opening, sections[tab]?.loaded != true {
+            if displayedProfile?.viewer?.blockedBy == true || displayedProfile?.viewer?.blocking != nil {
+                return SectionFeed(loading: true)
+            }
+            let page = opening.page?.feed ?? [FeedViewPost(post: opening.post)]
+            let textInPosts = settings.mediaMode == .all
+            var seen = Set<String>()
+            let items = page.filter {
+                $0.post.author.did == actor && tab.matches($0, textInPosts: textInPosts) && seen.insert($0.id).inserted
+            }
+            return SectionFeed(items: items, loading: true)
+        }
+        return sections[tab] ?? SectionFeed()
+    }
+
+    private var isMe: Bool { session.isLoggedIn && displayedProfile?.did == session.activeDid }
 
     var body: some View {
+        GeometryReader { geometry in
+            if let previewBarHeight {
+                if let p = displayedProfile {
+                    preview(p, barHeight: previewBarHeight, width: geometry.size.width)
+                }
+            } else {
+                destination(width: geometry.size.width)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private var headerUpdate: Animation? {
+        reduceMotion ? nil : .easeOut(duration: 0.16)
+    }
+
+    private func preview(_ p: ProfileViewDetailed, barHeight: CGFloat, width: CGFloat) -> some View {
+        // A read-only first viewport. No nested stack, toolbar registration,
+        // paging recognizers or second profile task while the finger is down.
+        VStack(spacing: 0) {
+            Text(p.name).font(.headline).lineLimit(1).padding(.horizontal, 64)
+                .frame(maxWidth: .infinity).frame(height: barHeight)
+                .overlay(alignment: .leading) {
+                    Image(systemName: "chevron.left").font(.headline)
+                        .frame(width: 38, height: 38).background(.thinMaterial, in: Circle())
+                        .padding(.leading, 16)
+                }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    header(p)
+                    tabBar
+                    feedGrid(width: width)
+                }
+            }
+            .animation(headerUpdate, value: opening?.details != nil)
+            .scrollDisabled(true)
+        }
+    }
+
+    private func destination(width: CGFloat) -> some View {
         Group {
-            if let profile {
-                content(profile)
+            if let p = displayedProfile, profile != nil || error == nil {
+                content(p, width: width)
             } else if let error {
                 ErrorRetryView(message: error) { await loadProfile() }
             } else {
                 ProgressView()
             }
         }
-        .navigationTitle(profile?.name ?? "")
+        .navigationTitle(displayedProfile?.name ?? "")
+        .onAppear {
+            if let opening { slide?.appeared(opening) }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let profile {
@@ -191,22 +262,25 @@ struct ProfileScreen: View {
             if tab == .posts { Task { await loadFeed(.posts, reset: true) } }
         }
         .task(id: actor) {
+            let firstOpen = openingFeed ? opening : nil
             boards = []
             boardCovers = [:]
             boardsLoaded = false
             boardsError = nil
-            await loadProfile()
+            await loadProfile(initial: firstOpen)
+            guard !Task.isCancelled else { return }
             if tab == .boards {
                 await loadBoards(force: true)
             } else {
-                await loadFeed(tab, reset: true)
+                await loadFeed(tab, reset: true, initial: firstOpen)
             }
-            prefetchNeighbors()
+            guard !Task.isCancelled else { return }
+            prefetchNeighbors(initial: firstOpen)
             await loadKnownFollowers()
         }
     }
 
-    private func content(_ p: ProfileViewDetailed) -> some View {
+    private func content(_ p: ProfileViewDetailed, width: CGFloat) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -216,13 +290,14 @@ struct ProfileScreen: View {
                         if tab == .boards {
                             boardsSection
                         } else {
-                            feedGrid
+                            feedGrid(width: width)
                         }
                     } header: {
                         tabBar
                     }
                 }
             }
+            .animation(headerUpdate, value: opening?.details != nil)
             .scrollDismissesKeyboard(.interactively)
             .onScrollGeometryChange(for: CGFloat.self) { geo in
                 geo.contentOffset.y + geo.contentInsets.top
@@ -336,7 +411,7 @@ struct ProfileScreen: View {
                             .lineLimit(1)
                             .fixedSize()
                             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { labelWidths[t] = $0 }
-                            .frame(width: selected ? (labelWidths[t] ?? 0) : 0, alignment: .leading)
+                            .frame(width: selected ? labelWidths[t] : 0, alignment: .leading)
                             .clipped()
                             .padding(.leading, selected ? 5 : 0)
                     }
@@ -384,6 +459,15 @@ struct ProfileScreen: View {
                     .offset(x: 14, y: 38)
             }
             .padding(.bottom, 38)
+            // Fill the existing space beside the avatar when mutuals arrive.
+            // Inserting a new row below the bio shifted the whole grid.
+            .overlay(alignment: .bottomLeading) {
+                if let known = knownFollowers {
+                    knownFollowersRow(known)
+                        .padding(.leading, 102).padding(.trailing, 14)
+                        .frame(height: 38)
+                }
+            }
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -433,6 +517,13 @@ struct ProfileScreen: View {
 
                 if let desc = p.description, !desc.isEmpty {
                     PostTextView(text: desc, facets: nil, font: .subheadline)
+                } else if profile == nil, let opening, opening.details == nil {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Capsule().fill(.quaternary).frame(height: 10)
+                        Capsule().fill(.quaternary).frame(width: 150, height: 10)
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityHidden(true)
                 }
 
                 if let website = p.website, let url = URL(string: website) {
@@ -451,8 +542,6 @@ struct ProfileScreen: View {
                             .lineLimit(1)
                     }
                 }
-
-                if let known = knownFollowers { knownFollowersRow(known) }
             }
             .padding(.horizontal, 14)
         }
@@ -460,7 +549,7 @@ struct ProfileScreen: View {
 
     private func statText(_ n: Int?, _ label: String) -> some View {
         HStack(spacing: 4) {
-            Text(compactCount(n ?? 0)).font(.subheadline.weight(.semibold))
+            Text(n.map { compactCount($0) } ?? "–").font(.subheadline.weight(.semibold))
             Text(label).foregroundStyle(.secondary)
         }
     }
@@ -581,8 +670,7 @@ struct ProfileScreen: View {
         }
     }
 
-    /// "Followed by …" — the strongest signal on a stranger's profile, and the reason
-    /// Bluesky puts it directly under the bio.
+    /// Mutuals appear alongside the avatar without displacing the profile grid.
     private func loadKnownFollowers() async {
         guard session.isLoggedIn, actor != session.activeDid else { knownFollowers = nil; return }
         knownFollowers = try? await session.withAuthRetry { [actor] t in
@@ -634,7 +722,7 @@ struct ProfileScreen: View {
         router.push(.convo(id: convo.id, title: p.name))
     }
 
-    private var feedGrid: some View {
+    private func feedGrid(width containerWidth: CGFloat) -> some View {
         let visible = current.items.filter { item in
             guard !interactions.isHidden(item.post.uri) else { return false }
             // SFW hides flagged posts in every section; the post-type choice only in the
@@ -663,7 +751,7 @@ struct ProfileScreen: View {
                                    PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
                                },
                                onReachEnd: loadMoreIfPossible) { item, width in
-                    PostCardView(item: item, width: width)
+                    PostCardView(item: item, width: width, profilePreview: previewBarHeight != nil)
                 }
                 .padding(.vertical, 8)
             }
@@ -674,7 +762,6 @@ struct ProfileScreen: View {
         // Never shorter than the screen below the strip: a short section can't drag a
         // scrolled-away header back into view when you switch to it.
         .frame(maxWidth: .infinity, minHeight: max(visibleHeight - 44, 0), alignment: .top)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
     }
 
     private func nextVideo(after uri: String, in section: ProfileTab, viewer: String?) async -> PostView? {
@@ -697,7 +784,7 @@ struct ProfileScreen: View {
     }
 
     private func loadMoreIfPossible() {
-        guard current.cursor != nil, !current.items.isEmpty else { return }
+        guard previewBarHeight == nil, current.cursor != nil, !current.items.isEmpty else { return }
         Task { await loadFeed(tab, reset: false) }
     }
 
@@ -725,9 +812,15 @@ struct ProfileScreen: View {
 
     // MARK: Data
 
-    private func loadProfile() async {
+    private func loadProfile(initial: ProfileArrival? = nil) async {
         do {
-            profile = try await session.withAuthRetry { [actor] t in try await BskyAPI.profile(t, actor: actor) }
+            if let initial {
+                let result = try await initial.header()
+                guard !Task.isCancelled, opening === initial else { return }
+                profile = result
+            } else {
+                profile = try await session.withAuthRetry { [actor] t in try await BskyAPI.profile(t, actor: actor) }
+            }
             error = nil
         } catch {
             self.error = friendlyError(error)
@@ -736,19 +829,19 @@ struct ProfileScreen: View {
 
     /// Loads the sections either side of this one in the background, so a swipe usually lands
     /// on posts that are already there.
-    private func prefetchNeighbors() {
+    private func prefetchNeighbors(initial: ProfileArrival? = nil) {
         guard let index = availableTabs.firstIndex(of: tab) else { return }
         for neighbor in [index - 1, index + 1] where availableTabs.indices.contains(neighbor) {
             let section = availableTabs[neighbor]
             if section == .boards {
                 if !boardsLoaded { Task { await loadBoards() } }
             } else if sections[section] == nil {
-                Task { await loadFeed(section, reset: true) }
+                Task { await loadFeed(section, reset: true, initial: initial) }
             }
         }
     }
 
-    private func loadFeed(_ section: ProfileTab, reset: Bool) async {
+    private func loadFeed(_ section: ProfileTab, reset: Bool, initial: ProfileArrival? = nil) async {
         guard section != .boards else { return }
         var state = sections[section] ?? SectionFeed()
         guard !state.loading else { return }
@@ -775,9 +868,17 @@ struct ProfileScreen: View {
                 // section that has found nothing yet gets to look much further.
                 let pageBudget = state.items.isEmpty ? 12 : 5
                 let textInPosts = settings.mediaMode == .all
-                for _ in 0..<pageBudget where fresh.count < 12 {
-                    let page: BskyAPI.FeedPage = try await session.withAuthRetry { [actor, next] t in
-                        try await BskyAPI.authorFeed(t, actor: actor, filter: section.filter, cursor: next)
+                for pass in 0..<pageBudget where fresh.count < 12 {
+                    try Task.checkCancellation()
+                    let page: BskyAPI.FeedPage
+                    // Posts and Text split the same posts_no_replies page.
+                    if pass == 0, section.filter == ProfileTab.posts.filter, let initial {
+                        page = try await initial.posts()
+                        guard opening === initial else { throw CancellationError() }
+                    } else {
+                        page = try await session.withAuthRetry { [actor, next] t in
+                            try await BskyAPI.authorFeed(t, actor: actor, filter: section.filter, cursor: next)
+                        }
                     }
                     let matching = page.feed.filter { section.matches($0, textInPosts: textInPosts) && !seen.contains($0.id) }
                     matching.forEach { seen.insert($0.id) }
@@ -799,6 +900,7 @@ struct ProfileScreen: View {
         updated.cursor = failed ? nil : next
         updated.loading = false
         updated.loaded = true
+        if section == .posts { openingFeed = false }
         sections[section] = updated
     }
 

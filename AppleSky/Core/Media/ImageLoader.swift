@@ -13,8 +13,11 @@ actor ImageLoader {
 
     static let diskCapBytes = 64 * 1024 * 1024
 
-    private let memory: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>()
+    // NSCache synchronizes its lookups. Only decoded image hits are read
+    // synchronously so a new profile can draw the preview's images on frame one.
+    private final class DecodedImages: NSCache<NSString, UIImage>, @unchecked Sendable {}
+    private nonisolated let memory: DecodedImages = {
+        let c = DecodedImages()
         c.totalCostLimit = 48 * 1024 * 1024
         return c
     }()
@@ -42,11 +45,24 @@ actor ImageLoader {
         Task { _ = await image(for: url, targetWidth: targetWidth) }
     }
 
+    private nonisolated static func memoryKey(_ url: URL, pixels: Int) -> NSString {
+        "\(url.absoluteString)|\(pixels / 128)" as NSString
+    }
+
+    nonisolated func cached(_ url: URL, targetWidth: CGFloat) -> UIImage? {
+        let pixels = Int(targetWidth * 2)
+        if let hit = memory.object(forKey: Self.memoryKey(url, pixels: pixels)) { return hit }
+        // A small post avatar can stand in for the larger profile avatar
+        // while the full decode runs. Never put it in the larger bucket.
+        guard (128..<256).contains(pixels) else { return nil }
+        return memory.object(forKey: Self.memoryKey(url, pixels: 0))
+    }
+
     /// Fetch + decode an image at ~`targetWidth` points wide. Deduplicates concurrent requests.
     func image(for url: URL, targetWidth: CGFloat) async -> UIImage? {
         let scale = 2.0 // decode at 2x for crispness without paying 3x cost on Pro-display phones
         let pixelWidth = Int(targetWidth * scale)
-        let key = "\(url.absoluteString)|\(pixelWidth / 128)" as NSString // bucket widths so zoom levels share cache
+        let key = Self.memoryKey(url, pixels: pixelWidth)
         if let hit = memory.object(forKey: key) { return hit }
 
         let keyStr = key as String
@@ -137,7 +153,13 @@ struct CachedImage: View {
     /// while the full-size decode lands.
     var showsPlaceholder = true
 
-    @State private var image: UIImage?
+    @State private var loaded: (url: URL, image: UIImage)?
+
+    private var image: UIImage? {
+        guard let url else { return nil }
+        if let loaded, loaded.url == url { return loaded.image }
+        return ImageLoader.shared.cached(url, targetWidth: targetWidth)
+    }
 
     var body: some View {
         ZStack {
@@ -150,8 +172,10 @@ struct CachedImage: View {
             }
         }
         .task(id: url) {
-            guard let url else { return }
-            image = await ImageLoader.shared.image(for: url, targetWidth: targetWidth)
+            guard let url else { loaded = nil; return }
+            let found = await ImageLoader.shared.image(for: url, targetWidth: targetWidth)
+            guard !Task.isCancelled else { return }
+            loaded = found.map { (url, $0) }
         }
     }
 }

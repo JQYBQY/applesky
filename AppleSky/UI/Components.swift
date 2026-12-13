@@ -2,7 +2,7 @@ import SwiftUI
 import Network
 
 extension Color {
-    /// App page fill — soft pink in light mode instead of stark white, warm near-black in dark.
+    /// Neutral page fill shared with the launch screen.
     static let canvas = Color("Canvas")
 }
 

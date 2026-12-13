@@ -1,99 +1,152 @@
 import SwiftUI
 import UIKit
 
+/// The transition lives outside the stack. Both the post (including its
+/// toolbar and composer) and the entering page move in the same coordinate
+/// space. No second navigation stack or navigation delegate is installed.
+@MainActor @Observable
+final class ProfileSlide {
+    private(set) var arrival: ProfileArrival?
+    private(set) var progress: CGFloat = 0
+    private(set) var settling = false
+    private(set) var landed = false
+    private(set) var barHeight: CGFloat = 44
+    var width: CGFloat = 390
+
+    func begin(_ post: PostView, session: SessionStore, barHeight: CGFloat) {
+        guard arrival == nil else { return }
+        let entry = ProfileArrival(post: post, viewer: session.active?.did)
+        self.barHeight = barHeight > 0 ? barHeight : 44
+        arrival = entry
+        entry.start(using: session)
+    }
+
+    func track(_ fraction: CGFloat) {
+        guard arrival != nil, !settling else { return }
+        progress = fraction
+    }
+
+    func end(_ fraction: CGFloat, velocity: CGFloat, router: Router, reduceMotion: Bool,
+             cancelled: Bool = false) {
+        guard let entry = arrival, !settling else { return }
+        settling = true
+        let commit = !cancelled && ProfileSwipeMotion.commits(progress: fraction, velocity: velocity, width: width)
+        if !commit { entry.cancel() }
+        let target: CGFloat = commit ? 1 : 0
+        let remaining = abs(target - fraction)
+        let seconds = max(0.12, min(0.26, remaining * width / max(1000, abs(velocity))))
+        withAnimation(reduceMotion ? nil : .snappy(duration: seconds, extraBounce: 0),
+                      completionCriteria: .logicallyComplete) {
+            progress = target
+        } completion: { [weak self] in
+            guard let self, self.arrival === entry else { return }
+            guard commit else { self.reset(); return }
+            // Keep the final frame on top while the real destination mounts.
+            // A disabled push alone still has a layout pass with empty content.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                self.landed = true
+                router.push(.profile(actor: entry.author.did, arrival: entry))
+            }
+        }
+    }
+
+    func appeared(_ entry: ProfileArrival) {
+        guard landed, arrival === entry else { return }
+        withAnimation(.easeOut(duration: 0.1)) { reset() }
+    }
+
+    func abort() {
+        if !landed { arrival?.cancel() }
+        reset()
+    }
+
+    private func reset() {
+        arrival = nil
+        progress = 0
+        settling = false
+        landed = false
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var profileSlide: ProfileSlide? = nil
+}
+
+struct ProfileSlideLayer: ViewModifier {
+    let path: [Destination]
+    @State private var slide = ProfileSlide()
+    @Environment(SessionStore.self) private var session
+    @Environment(Router.self) private var router
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.profileSlide, slide)
+            .offset(x: slide.landed || reduceMotion ? 0 : -slide.progress * slide.width)
+            .overlay {
+                if let entry = slide.arrival {
+                    ProfileScreen(actor: entry.author.did, arrival: entry, previewBarHeight: slide.barHeight)
+                        .background {
+                            Color.canvas.ignoresSafeArea()
+                                .shadow(color: .black.opacity(0.13), radius: 6, x: -2)
+                        }
+                        .offset(x: reduceMotion ? 0 : (1 - slide.progress) * slide.width)
+                        .opacity(reduceMotion ? slide.progress : 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                if width > 0 { slide.width = width }
+            }
+            .onChange(of: session.active?.did) { slide.abort() }
+            .onChange(of: path) { _, newPath in
+                guard let entry = slide.arrival else { return }
+                if slide.landed, case .profile(_, let pushed) = newPath.last, pushed === entry { return }
+                slide.abort()
+            }
+            .onChange(of: router.tab) { slide.abort() }
+            .onDisappear { slide.abort() }
+    }
+}
+
 extension View {
-    /// Swipe left and the author's profile follows your finger in, the same way a right
-    /// swipe already slides the screen underneath back. `actor` nil means the gesture
-    /// never begins — there's nowhere to go.
-    ///
-    /// On a pushed screen, `reservingLeadingEdge` leaves the system's back swipe its strip.
-    func interactiveProfilePush(actor: String?, reservingLeadingEdge: Bool = false) -> some View {
-        modifier(InteractiveProfilePushModifier(actor: actor, reservingLeadingEdge: reservingLeadingEdge))
+    func interactiveProfilePush(post: PostView?, reservingLeadingEdge: Bool = false) -> some View {
+        modifier(InteractiveProfilePushModifier(post: post, reservingLeadingEdge: reservingLeadingEdge))
     }
 }
 
 private struct InteractiveProfilePushModifier: ViewModifier {
-    let actor: String?
+    let post: PostView?
     let reservingLeadingEdge: Bool
-
     @Environment(Router.self) private var router
-
-    @State private var progress: CGFloat = 0
-    @State private var dragging = false
-    @State private var width: CGFloat = 390
+    @Environment(SessionStore.self) private var session
+    @Environment(\.profileSlide) private var slide
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        content
-            // The screen under the finger slides left; a lightweight stand-in for the
-            // profile slides in from the right. A live ProfileScreen here used to crash —
-            // nested NavigationStack + network mid-gesture.
-            .offset(x: dragging ? -progress * width : 0)
-            .overlay(alignment: .leading) {
-                if dragging {
-                    ProfilePushPreview()
-                        .offset(x: (1 - progress) * width)
-                        .allowsHitTesting(false)
-                }
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .background(
-                ProfilePushInstaller(enabled: actor != nil,
+        content.background {
+            if let slide {
+                ProfilePushInstaller(enabled: post != nil && !slide.settling,
                                      reservingLeadingEdge: reservingLeadingEdge,
-                                     width: width,
-                                     onBegan: { dragging = true; progress = 0 },
-                                     onChanged: { progress = $0 },
-                                     onEnded: { p, velocity in finish(progress: p, velocity: velocity) },
-                                     onCancel: cancel)
+                                     width: slide.width,
+                                     onBegan: { height in
+                                         if let post { slide.begin(post, session: session, barHeight: height) }
+                                     },
+                                     onChanged: slide.track,
+                                     onEnded: { p, v in
+                                         slide.end(p, velocity: v, router: router, reduceMotion: reduceMotion)
+                                     },
+                                     onCancel: {
+                                         slide.end(slide.progress, velocity: 0, router: router,
+                                                   reduceMotion: reduceMotion, cancelled: true)
+                                     })
                     .frame(width: 0, height: 0)
-            )
-    }
-
-    private func finish(progress p: CGFloat, velocity: CGFloat) {
-        guard let actor else { cancel(); return }
-        let commit = p > 0.35 || velocity < -480
-        if commit {
-            // Push first, then drop the preview in the same frame — animating the preview
-            // to full and *then* pushing left a double-flash and a stuck hit-test window.
-            var t = Transaction()
-            t.disablesAnimations = true
-            withTransaction(t) {
-                router.push(.profile(actor: actor))
-                dragging = false
-                progress = 0
             }
-        } else {
-            cancel()
         }
-    }
-
-    private func cancel() {
-        withAnimation(.easeOut(duration: 0.2)) { progress = 0 }
-        // Hit testing must return immediately — holding `dragging` after a cancelled left
-        // swipe was what made the post feel stuck when you then tried to swipe back.
-        dragging = false
-    }
-}
-
-/// Cheap stand-in so the drag isn't a blank panel. Never a real ProfileScreen.
-private struct ProfilePushPreview: View {
-    var body: some View {
-        ZStack {
-            Color.canvas
-            VStack(spacing: 12) {
-                Circle()
-                    .fill(.quaternary)
-                    .frame(width: 72, height: 72)
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(.quaternary)
-                    .frame(width: 140, height: 14)
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(.quaternary.opacity(0.7))
-                    .frame(width: 100, height: 12)
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 120)
-        }
-        .ignoresSafeArea()
     }
 }
 
@@ -101,7 +154,7 @@ private struct ProfilePushInstaller: UIViewRepresentable {
     let enabled: Bool
     let reservingLeadingEdge: Bool
     let width: CGFloat
-    let onBegan: () -> Void
+    let onBegan: (CGFloat) -> Void
     let onChanged: (CGFloat) -> Void
     let onEnded: (CGFloat, CGFloat) -> Void
     let onCancel: () -> Void
@@ -146,7 +199,7 @@ final class ProfilePushCoordinator: NSObject, UIGestureRecognizerDelegate {
     var enabled = true
     var reservingLeadingEdge = false
     var width: CGFloat = 390
-    var onBegan: () -> Void
+    var onBegan: (CGFloat) -> Void
     var onChanged: (CGFloat) -> Void
     var onEnded: (CGFloat, CGFloat) -> Void
     var onCancel: () -> Void
@@ -159,10 +212,9 @@ final class ProfilePushCoordinator: NSObject, UIGestureRecognizerDelegate {
 
     static let dominance: CGFloat = 1.8
     static let backEdge: CGFloat = 24
-    /// Sideways travel before the overlay appears.
-    static let armDistance: CGFloat = 16
+    private weak var controller: UIViewController?
 
-    init(onBegan: @escaping () -> Void,
+    init(onBegan: @escaping (CGFloat) -> Void,
          onChanged: @escaping (CGFloat) -> Void,
          onEnded: @escaping (CGFloat, CGFloat) -> Void,
          onCancel: @escaping () -> Void) {
@@ -175,7 +227,9 @@ final class ProfilePushCoordinator: NSObject, UIGestureRecognizerDelegate {
     func install(from probe: UIView) {
         // Prefer the pushed controller — never the window. A window-level pan ate every
         // swipe in the app and fought the navigation stack's own back gesture.
-        guard pan == nil, probe.window != nil, let host = probe.pushedController?.view else { return }
+        guard pan == nil, probe.window != nil, let controller = probe.pushedController,
+              let host = controller.view else { return }
+        self.controller = controller
         let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan))
         recognizer.delegate = self
         recognizer.maximumNumberOfTouches = 1
@@ -201,34 +255,29 @@ final class ProfilePushCoordinator: NSObject, UIGestureRecognizerDelegate {
     }
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
-        guard let view = gesture.view else { return }
-        let translation = gesture.translation(in: view)
-        let span = max(width, view.bounds.width)
-        let p = min(1, max(0, -translation.x / span))
-
+        // The stack itself moves during the drag. Measure in the window so
+        // the recognizer never subtracts the movement it just produced.
+        let delta = gesture.translation(in: nil)
+        let p = ProfileSwipeMotion.progress(translation: delta.x, width: width)
         switch gesture.state {
         case .began:
-            armed = false
-        case .changed:
-            // Don't arm on a rightward or mostly-vertical drag.
-            if !armed {
-                guard translation.x < -Self.armDistance,
-                      abs(translation.x) > abs(translation.y) * Self.dominance else { return }
-                armed = true
-                for other in companions.allObjects {
-                    other.isEnabled = false
-                    other.isEnabled = true
-                }
-                companions.removeAllObjects()
-                onBegan()
+            // UIKit already crossed its pan threshold and checked direction.
+            // Waiting for an additional 16 points used to lose the first flick.
+            armed = true
+            for other in companions.allObjects where other is UIPanGestureRecognizer {
+                other.isEnabled = false
+                other.isEnabled = true
             }
-            guard armed else { return }
+            companions.removeAllObjects()
+            onBegan(controller?.navigationController?.navigationBar.bounds.height ?? 44)
             onChanged(p)
+        case .changed:
+            if armed { onChanged(p) }
         case .ended:
             if armed {
                 armed = false
                 companions.removeAllObjects()
-                onEnded(p, gesture.velocity(in: view).x)
+                onEnded(p, gesture.velocity(in: nil).x)
             }
         case .cancelled, .failed:
             if armed {
@@ -244,6 +293,8 @@ final class ProfilePushCoordinator: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         companions.removeAllObjects()
         guard enabled, let pan = gesture as? UIPanGestureRecognizer, let view = pan.view else { return false }
+        guard let controller, let nav = controller.navigationController,
+              nav.topViewController === controller, nav.transitionCoordinator == nil else { return false }
         let velocity = pan.velocity(in: view)
         return velocity.x < -40 && abs(velocity.x) > abs(velocity.y) * Self.dominance
     }

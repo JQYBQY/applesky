@@ -3,7 +3,7 @@ import SwiftUI
 /// Everything that can be pushed onto a navigation stack.
 enum Destination: Hashable {
     case post(uri: String, videos: ProfileVideoSource? = nil)
-    case profile(actor: String)
+    case profile(actor: String, arrival: ProfileArrival? = nil)
     case tag(String)
     /// Post search results (trending topic, typed query) with Top / Latest.
     case search(query: String)
@@ -179,7 +179,7 @@ struct DestinationView: View {
         case .post(let uri, let videos):
             PostDetailScreen(uri: uri, compactHeader: PostSeed.shared.post(for: uri))
                 .environment(\.profileVideos, videos)
-        case .profile(let actor): ProfileScreen(actor: actor)
+        case .profile(let actor, let arrival): ProfileScreen(actor: actor, arrival: arrival)
         case .tag(let tag): TagScreen(tag: tag)
         case .search(let query): SearchResultsScreen(query: query)
         case .board(let did, let rkey): BoardDetailScreen(did: did, rkey: rkey)

@@ -35,11 +35,6 @@ struct PostDetailScreen: View {
     @State private var quotesDisabled = false
     /// Next root-level reply to jump to via the floating chevron (Reddit-style).
     @State private var nextTopIndex = 0
-    /// The author of the main post, for the swipe-left shortcut to their profile.
-    private var threadAuthor: String? {
-        (thread?.post ?? compactHeader)?.author.did
-    }
-
     var body: some View {
         Group {
             if let thread {
@@ -100,9 +95,6 @@ struct PostDetailScreen: View {
         .sheet(isPresented: $showingGate) {
             ThreadGateSheet(gate: $gate, quotesDisabled: $quotesDisabled) { await saveGate() }
         }
-        // Swipe left and the author follows the finger in. Swiping right is the stack's
-        // own back swipe — on a post opened from a card that's the zoom back into it.
-        .interactiveProfilePush(actor: commentsOnly ? nil : threadAuthor, reservingLeadingEdge: true)
         .task(id: uri) {
             await load()
             await loadGate()
@@ -121,6 +113,8 @@ struct PostDetailScreen: View {
                     .padding(.bottom, commentsOnly ? 28 : 6)
             }
         }
+        .interactiveProfilePush(post: commentsOnly ? nil : (thread?.post ?? compactHeader),
+                                reservingLeadingEdge: true)
     }
 
     /// What sits in the tab bar band at the bottom of the screen: the comment composer for

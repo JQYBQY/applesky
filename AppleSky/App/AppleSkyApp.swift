@@ -19,12 +19,6 @@ struct AppleSkyApp: App {
         settings.accountDid = session.active?.did
         _session = State(initialValue: session)
         _settings = State(initialValue: settings)
-        // A focused text field creates its own scrolling editor. A global UIScrollView
-        // appearance would paint that editor pink over the form row, too.
-        if let canvas = UIColor(named: "Canvas") {
-            UITableView.appearance().backgroundColor = canvas
-            UICollectionView.appearance().backgroundColor = canvas
-        }
     }
 
     var body: some Scene {
