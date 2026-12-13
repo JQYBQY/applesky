@@ -4,11 +4,12 @@ import XCTest
 /// guest feed and the account panel. Network-dependent assertions are lenient (existence
 /// with generous timeouts) so the suite stays useful offline-ish but still catches crashes,
 /// broken navigation, and missing screens.
+@MainActor
 final class SmokeTests: XCTestCase {
 
     var app: XCUIApplication!
 
-    override func setUp() {
+    override func setUp() async throws {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = ["--uitest-reset"]
@@ -211,6 +212,25 @@ final class SmokeTests: XCTestCase {
                       "Options should melt back into the eye")
     }
 
+    func testHoldCancellationStationaryHoldAndLayoutPersistence() {
+        let eye = app.buttons["View settings"].firstMatch
+        XCTAssertTrue(eye.waitForExistence(timeout: 15))
+        let start = eye.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.55, thenDragTo: start.withOffset(CGVector(dx: -225, dy: -56)))
+        eye.press(forDuration: 0.65)
+        eye.tap()
+        XCTAssertTrue(app.buttons["Show read posts"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Cards: Full Cards"].firstMatch.waitForSelection(timeout: 5))
+        app.buttons["Cards: One Column"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Cards: One Column"].firstMatch.waitForSelection(timeout: 5))
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        XCTAssertTrue(eye.waitForExistence(timeout: 15))
+        eye.tap()
+        XCTAssertTrue(app.buttons["Cards: One Column"].firstMatch.waitForSelection(timeout: 5))
+    }
+
     func testHoldAndSlideSelectsCardLayout() {
         app.buttons["Home"].firstMatch.tap()
         let eye = app.buttons["View settings"].firstMatch
@@ -306,15 +326,13 @@ final class SmokeTests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.8)
         sleep(1)
 
-        // Whichever pane it chose, that pane's leading control sits at the leading edge —
-        // a pager stuck between two would have it pushed well across the screen.
+        // Home's eye is on the trailing edge. Flow's close button is on the leading edge.
         let eye = app.buttons["View settings"].firstMatch
         let close = app.buttons["Close Flow"].firstMatch
-        let landed = eye.exists ? eye : close
-        XCTAssertTrue(landed.exists, "Should be resting on the feed or on one-post mode")
-        XCTAssertGreaterThanOrEqual(landed.frame.minX, 0, "The pane should be fully on screen")
-        XCTAssertLessThan(landed.frame.minX, app.frame.width * 0.2,
-                          "The pane should have settled, not stopped between two")
+        let frame = app.frame
+        let onHome = eye.isHittable && frame.contains(eye.frame) && eye.frame.midX > frame.maxX - frame.width * 0.2
+        let onFlow = close.isHittable && frame.contains(close.frame) && close.frame.midX < frame.minX + frame.width * 0.2
+        XCTAssertTrue(onHome || onFlow, "The pager should settle fully on Home or Flow")
     }
 
     /// Swiping left on a post opens its author.

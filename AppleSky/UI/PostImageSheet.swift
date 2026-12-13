@@ -124,10 +124,28 @@ struct PostImageSheet: View {
     }
 
     private func render() {
+        let result = PostImageRenderer(post: post, avatar: avatar, photos: photos,
+                                       dark: dark, portrait: portrait).render()
+        preview = result?.image
+        png = result.map { PostPNG(data: $0.data) }
+    }
+}
+
+/// Rendering is synchronous and only uses already-loaded images, even when switching styles.
+@MainActor
+struct PostImageRenderer {
+    let post: PostView
+    let avatar: UIImage?
+    let photos: [UIImage]
+    let dark: Bool
+    let portrait: Bool
+
+    func render() -> (image: UIImage, data: Data)? {
+        guard PostImagePolicy.allows(post), photos.count == PostImagePolicy.media(post).count else { return nil }
         let renderer = ImageRenderer(content: card.environment(\.colorScheme, dark ? .dark : .light)
             .environment(\.dynamicTypeSize, .medium))
         renderer.scale = 3
-        guard let snapshot = renderer.uiImage else { preview = nil; png = nil; return }
+        guard let snapshot = renderer.uiImage else { return nil }
         let background = LinearGradient(colors: dark ? [Color.indigo, .black] : [Color(red: 0.66, green: 0.91, blue: 1), .indigo],
                                         startPoint: .topLeading, endPoint: .bottomTrailing)
         let art = Image(uiImage: snapshot).resizable().scaledToFit()
@@ -135,8 +153,8 @@ struct PostImageSheet: View {
             .padding(18).background(background)
         let output = ImageRenderer(content: art)
         output.scale = 3
-        preview = output.uiImage
-        png = preview?.pngData().map { PostPNG(data: $0) }
+        guard let image = output.uiImage, let data = image.pngData() else { return nil }
+        return (image, data)
     }
 
     private var card: some View {

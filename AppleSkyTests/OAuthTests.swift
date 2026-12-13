@@ -68,6 +68,7 @@ struct OAuthCryptoTests {
         #expect(store.nonce(for: bsky) == "abc")
         #expect(store.nonce(for: URL(string: "https://bsky.social/other")!) == "abc") // same origin
         #expect(store.nonce(for: pds) == nil) // different origin
+        #expect(store.nonce(for: URL(string: "https://bsky.social:8443/other")!) == nil)
     }
 
     @Test func accountKeychainRoundTripWithOAuthFields() throws {
@@ -94,6 +95,68 @@ struct OAuthCryptoTests {
     }
 
     @Test func callbackSchemeDerivedFromRedirectURI() {
-        #expect(ATOAuth.Config.production.callbackScheme == "io.github.x1nn1x")
+        let config = ATOAuth.Config.production
+        #expect(config.callbackScheme == "io.github.jqybqy")
+        #expect(config.redirectURI == "io.github.jqybqy:/oauth/callback")
+        #expect(config.clientId == "https://jqybqy.github.io/applesky/client-metadata.json")
+    }
+}
+
+struct OAuthValidationTests {
+    @Test func callbackIsBoundToRedirectStateAndIssuer() throws {
+        let issuer = URL(string: "https://issuer.example")!
+        let server = ATOAuth.AuthServer(issuer: issuer, authorizationEndpoint: issuer,
+                                        tokenEndpoint: issuer, parEndpoint: issuer)
+        let pending = ATOAuth.PendingAuth(authorizeURL: issuer, state: "s", pkceVerifier: "v", dpopKey: Data(),
+                                           server: server, expectedDid: nil, pdsURL: issuer)
+        func code(_ url: String) throws -> String {
+            try ATOAuth.callbackCode(config: .production, pending: pending, callback: URL(string: url)!)
+        }
+        let base = ATOAuth.Config.production.redirectURI
+        let valid = base + "?code=c&state=s&iss=https%3A%2F%2Fissuer.example"
+        #expect(try code(valid) == "c")
+        for invalid in [base + "?code=c&state=s", valid + "&state=s", valid + "&code=other",
+                        valid + "#extra", valid + "&error=access_denied",
+                        valid.replacingOccurrences(of: "state=s", with: "state=other"),
+                        valid.replacingOccurrences(of: "issuer.example", with: "other.example"),
+                        valid.replacingOccurrences(of: "/callback", with: "/wrong")] {
+            #expect(throws: ATOAuth.OAuthError.self) { try code(invalid) }
+        }
+    }
+
+    @Test func rejectWrongTokenBindingSubjectOrScope() throws {
+        var tokens = ATOAuth.TokenResponse(access_token: "access", refresh_token: "refresh",
+                                           token_type: "DPoP", scope: "atproto transition:generic", sub: "did:web:a.example")
+        try tokens.validate(expectedDid: "did:web:a.example")
+        #expect(throws: ATOAuth.OAuthError.self) { try tokens.validate(expectedDid: "did:web:b.example") }
+        tokens.token_type = "Bearer"
+        #expect(throws: ATOAuth.OAuthError.self) { try tokens.validate(expectedDid: nil) }
+        tokens.token_type = "DPoP"
+        tokens.scope = "other:atproto"
+        #expect(throws: ATOAuth.OAuthError.self) { try tokens.validate(expectedDid: nil) }
+    }
+
+    @Test func handleMustBeTheFirstValidAlias() {
+        let doc: JSONValue = .object(["alsoKnownAs": .array([
+            .string("https://ignored.example"), .string("at://bad.example/path"),
+            .string("at://ALICE.example"), .string("at://other.example")
+        ])])
+        #expect(BskyAPI.claimedHandle(doc) == "alice.example")
+    }
+
+    @Test func extensionRotationRequiresSameSession() {
+        let account = Account(did: "did:web:alice.example", handle: "alice.example",
+                              pds: URL(string: "https://pds.example")!, accessJwt: "a", refreshJwt: "r",
+                              authType: .oauth, dpopKey: Data([1]), refreshedAt: .now)
+        var rotated = account
+        rotated.refreshJwt = "r2"
+        rotated.refreshedAt = account.refreshedAt?.addingTimeInterval(1)
+        #expect(account.canAdoptRotation(from: rotated))
+        #expect(!rotated.canAdoptRotation(from: account))
+        rotated.dpopKey = Data([2])
+        #expect(!account.canAdoptRotation(from: rotated))
+        rotated.dpopKey = account.dpopKey
+        rotated.did = "did:web:bob.example"
+        #expect(!account.canAdoptRotation(from: rotated))
     }
 }

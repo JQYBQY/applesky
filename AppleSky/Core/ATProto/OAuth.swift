@@ -47,6 +47,14 @@ enum ATOAuth {
         var expires_in: Int?
         var scope: String?
         var sub: String?
+
+        func validate(expectedDid: String?) throws {
+            guard token_type.lowercased() == "dpop", !access_token.isEmpty,
+                  scope?.split(separator: " ").contains("atproto") == true else {
+                throw OAuthError.serverError("Invalid AT Protocol token response.")
+            }
+            if let expectedDid, sub != expectedDid { throw OAuthError.identityMismatch }
+        }
     }
 
     enum OAuthError: LocalizedError {
@@ -72,14 +80,30 @@ enum ATOAuth {
 
     // MARK: Discovery
 
+    /// Discovery must answer directly. Never forward PAR or token form bodies to a redirect.
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        static let shared = NoRedirects()
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
     /// PDS base URL → its authorization server metadata.
     static func discoverAuthServer(forPDS pds: URL) async throws -> AuthServer {
         // 1. Protected resource metadata names the authorization server(s).
         let prURL = pds.appending(path: "/.well-known/oauth-protected-resource")
-        struct PR: Decodable { var authorization_servers: [String] }
-        let (prData, prResp) = try await URLSession.shared.data(from: prURL)
-        guard (prResp as? HTTPURLResponse)?.statusCode == 200,
+        struct PR: Decodable {
+            var resource: String
+            var authorization_servers: [String]
+        }
+        let (prData, prResp) = try await URLSession.shared.data(from: prURL, delegate: NoRedirects.shared)
+        guard (prResp as? HTTPURLResponse)?.statusCode == 200, prResp.url == prURL,
+              prResp.mimeType == "application/json",
               let pr = try? JSONDecoder().decode(PR.self, from: prData),
+              let resource = URL(string: pr.resource), resource.scheme == "https", HTTPOrigin(resource) == HTTPOrigin(pds),
+              resource.user == nil, resource.password == nil, resource.path.isEmpty || resource.path == "/",
+              resource.query == nil, resource.fragment == nil, pr.authorization_servers.count == 1,
               let asURLString = pr.authorization_servers.first,
               let asURL = URL(string: asURLString), asURL.scheme == "https", asURL.host != nil,
               asURL.user == nil, asURL.password == nil, asURL.port != 443,
@@ -99,8 +123,8 @@ enum ATOAuth {
             var token_endpoint: String
             var pushed_authorization_request_endpoint: String
         }
-        let (asData, asResp) = try await URLSession.shared.data(from: asMetaURL)
-        guard (asResp as? HTTPURLResponse)?.statusCode == 200,
+        let (asData, asResp) = try await URLSession.shared.data(from: asMetaURL, delegate: NoRedirects.shared)
+        guard (asResp as? HTTPURLResponse)?.statusCode == 200, asResp.mimeType == "application/json",
               let meta = try? JSONDecoder().decode(ASMeta.self, from: asData),
               let issuer = URL(string: meta.issuer),
               let authz = URL(string: meta.authorization_endpoint),
@@ -122,20 +146,21 @@ enum ATOAuth {
     }
 
     /// Resolve a handle or DID to (did, pds).
-    static func resolveIdentity(_ input: String) async throws -> (did: String, pds: URL) {
-        let id = input.trimmingCharacters(in: .whitespaces)
-            .replacingOccurrences(of: "@", with: "")
+    private static func resolveIdentity(_ id: String) async throws -> (did: String, pds: URL) {
         let did: String
         if id.hasPrefix("did:") {
             did = id
         } else {
             do {
                 did = try await BskyAPI.resolveHandle(XRPCTransport(service: publicAppView), handle: id)
+            } catch let error as XRPCError where error.status == 429 || error.status >= 500 {
+                throw error
             } catch {
+                try Task.checkCancellation()
                 throw OAuthError.handleNotFound(id)
             }
         }
-        let pds = try await BskyAPI.pdsForDid(did)
+        let pds = try await BskyAPI.pdsForDid(did, verifying: id.hasPrefix("did:") ? nil : id)
         return (did, pds)
     }
 
@@ -144,8 +169,10 @@ enum ATOAuth {
     /// Start the flow: resolve identity (optional), discover the AS, push the authorization
     /// request (PAR, DPoP-signed), and return the browser URL + state to finish later.
     static func begin(config: Config, identifier: String?) async throws -> PendingAuth {
+        var identifier = identifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if identifier.hasPrefix("@") { identifier.removeFirst() }
         let (did, pds): (String?, URL)
-        if let identifier, !identifier.isEmpty {
+        if !identifier.isEmpty {
             let r = try await resolveIdentity(identifier)
             (did, pds) = (r.did, r.pds)
         } else {
@@ -171,7 +198,7 @@ enum ATOAuth {
             "code_challenge": DPoP.pkceChallenge(for: verifier),
             "code_challenge_method": "S256",
         ]
-        if let identifier, !identifier.isEmpty { form["login_hint"] = identifier.replacingOccurrences(of: "@", with: "") }
+        if !identifier.isEmpty { form["login_hint"] = identifier }
 
         struct PARResponse: Decodable { var request_uri: String }
         let par: PARResponse = try await postForm(url: server.parEndpoint, form: form, dpopKey: key)
@@ -188,21 +215,29 @@ enum ATOAuth {
 
     // MARK: Callback + token exchange
 
+    static func callbackCode(config: Config, pending: PendingAuth, callback: URL) throws -> String {
+        guard var components = URLComponents(url: callback, resolvingAgainstBaseURL: false) else {
+            throw OAuthError.badCallback("invalid redirect")
+        }
+        let items = components.queryItems ?? []
+        components.query = nil
+        guard components.string == config.redirectURI else { throw OAuthError.badCallback("redirect mismatch") }
+        func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+        for field in ["code", "state", "iss", "error"] where items.filter({ $0.name == field }).count > 1 {
+            throw OAuthError.badCallback("duplicate parameter")
+        }
+        guard value("state") == pending.state else { throw OAuthError.badCallback("state mismatch") }
+        guard value("iss") == pending.server.issuer.absoluteString else { throw OAuthError.badCallback("issuer mismatch") }
+        if let error = value("error") {
+            throw OAuthError.serverError(value("error_description") ?? error)
+        }
+        guard let code = value("code"), !code.isEmpty else { throw OAuthError.badCallback("missing code") }
+        return code
+    }
+
     /// Finish the flow with the redirect URL from ASWebAuthenticationSession.
-    /// Returns a fully verified account (tokens DPoP-bound to `pending.dpopKey`).
     static func complete(config: Config, pending: PendingAuth, callback: URL) async throws -> Account {
-        let comps = URLComponents(url: callback, resolvingAgainstBaseURL: false)
-        func q(_ name: String) -> String? { comps?.queryItems?.first { $0.name == name }?.value }
-
-        if let err = q("error") {
-            throw OAuthError.serverError(q("error_description") ?? err)
-        }
-        guard let code = q("code") else { throw OAuthError.badCallback("missing code") }
-        guard q("state") == pending.state else { throw OAuthError.badCallback("state mismatch") }
-        if let iss = q("iss"), iss != pending.server.issuer.absoluteString {
-            throw OAuthError.badCallback("issuer mismatch")
-        }
-
+        let code = try callbackCode(config: config, pending: pending, callback: callback)
         let key = try P256.Signing.PrivateKey(rawRepresentation: pending.dpopKey)
         let form: [String: String] = [
             "grant_type": "authorization_code",
@@ -212,13 +247,13 @@ enum ATOAuth {
             "code_verifier": pending.pkceVerifier,
         ]
         let tokens: TokenResponse = try await postForm(url: pending.server.tokenEndpoint, form: form, dpopKey: key)
-        guard let sub = tokens.sub, let refresh = tokens.refresh_token else {
+        try tokens.validate(expectedDid: pending.expectedDid)
+        guard let sub = tokens.sub, let refresh = tokens.refresh_token, !refresh.isEmpty else {
             throw OAuthError.serverError("token response missing sub/refresh_token")
         }
 
         // Identity verification: the DID we got tokens for must live on a PDS whose
         // authorization server is the issuer we talked to (and match the login handle's DID).
-        if let expected = pending.expectedDid, expected != sub { throw OAuthError.identityMismatch }
         let subPds = try await BskyAPI.pdsForDid(sub)
         let subServer = try await discoverAuthServer(forPDS: subPds)
         guard subServer.issuer == pending.server.issuer else { throw OAuthError.identityMismatch }
@@ -227,7 +262,7 @@ enum ATOAuth {
         var handle = sub
         struct Repo: Decodable { var handleIsCorrect: Bool?; var handle: String? }
         if let r: Repo = try? await XRPCTransport(service: subPds)
-            .get("com.atproto.repo.describeRepo", params: ["repo": sub]), let h = r.handle {
+            .get("com.atproto.repo.describeRepo", params: ["repo": sub]), r.handleIsCorrect == true, let h = r.handle {
             handle = h
         }
 
@@ -250,6 +285,7 @@ enum ATOAuth {
             "client_id": config.clientId,
         ]
         let tokens: TokenResponse = try await postForm(url: tokenEndpoint, form: form, dpopKey: key)
+        try tokens.validate(expectedDid: account.did)
         var updated = account
         updated.accessJwt = tokens.access_token
         if let r = tokens.refresh_token { updated.refreshJwt = r }
@@ -272,14 +308,14 @@ enum ATOAuth {
             req.setValue(DPoP.proof(key: dpopKey, htm: "POST", htu: url,
                                     nonce: DPoPNonceStore.shared.nonce(for: url)),
                          forHTTPHeaderField: "DPoP")
-            let out = try await URLSession.shared.data(for: req)
+            let out = try await URLSession.shared.data(for: req, delegate: NoRedirects.shared)
             DPoPNonceStore.shared.update(from: out.1, url: url)
             return out
         }
 
         var (data, resp) = try await attempt()
         var status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if !(200..<300).contains(status),
+        if status == 400 || status == 401,
            (try? JSONDecoder().decode(WireErr.self, from: data))?.error == "use_dpop_nonce" {
             (data, resp) = try await attempt()   // retry once with the fresh nonce
             status = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -287,7 +323,7 @@ enum ATOAuth {
         guard (200..<300).contains(status) else {
             let e = try? JSONDecoder().decode(WireErr.self, from: data)
             let message = e?.error_description ?? e?.error ?? "OAuth request failed (\(status))"
-            if e?.error == "invalid_grant" { throw OAuthError.invalidGrant(message) }
+            if status == 400 && e?.error == "invalid_grant" { throw OAuthError.invalidGrant(message) }
             throw OAuthError.serverError(message)
         }
         return try JSONDecoder().decode(Out.self, from: data)

@@ -228,6 +228,7 @@ struct ImmersiveFeedPane: View {
         .overlay {
             if items.isEmpty {
                 ContentUnavailableView("Nothing to show", systemImage: "rectangle.portrait")
+                    .allowsHitTesting(false) // Let the underlying pager receive pull-to-refresh.
             }
         }
     }

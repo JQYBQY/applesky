@@ -24,6 +24,15 @@ struct Account: Codable, Identifiable, Hashable, Sendable {
 
     var isOAuth: Bool { authType == .oauth }
 
+    /// A different login on the same DID can have a different DPoP key or PDS.
+    /// Never combine its tokens with this account's credentials.
+    func canAdoptRotation(from other: Account) -> Bool {
+        guard let mine = refreshedAt, let theirs = other.refreshedAt else { return false }
+        return did == other.did && pds == other.pds && isOAuth == other.isOAuth &&
+            issuer == other.issuer && tokenEndpoint == other.tokenEndpoint && dpopKey == other.dpopKey &&
+            theirs > mine && refreshJwt != other.refreshJwt
+    }
+
     var transportAuth: XRPCTransport.Auth {
         if isOAuth, let dpopKey { return .dpop(token: accessJwt, keyData: dpopKey) }
         return .bearer(accessJwt)
@@ -527,6 +536,7 @@ final class SessionStore {
             } else {
                 let t = XRPCTransport(service: a.pds, accessToken: a.refreshJwt)
                 let res: SessionResponse = try await t.post("com.atproto.server.refreshSession")
+                guard res.did == did else { throw ATOAuth.OAuthError.identityMismatch }
                 var next = a
                 next.accessJwt = res.accessJwt
                 next.refreshJwt = res.refreshJwt
@@ -534,10 +544,13 @@ final class SessionStore {
                 updated = next
             }
         } catch where Self.sessionIsGone(error) {
-            try await recover(did: did)
+            // A new login or an extension refresh may have completed during the exchange.
+            guard accounts.contains(where: { $0.did == did && $0.refreshJwt == a.refreshJwt }),
+                  !adoptNewerSharedTokens(for: a) else { return }
+            try await recover(account: a)
             return
         }
-        guard let i = accounts.firstIndex(where: { $0.did == did }) else { return }
+        guard let i = accounts.firstIndex(where: { $0.did == did && $0.refreshJwt == a.refreshJwt }) else { return }
         var saved = updated
         saved.avatar = accounts[i].avatar
         saved.refreshedAt = Date()
@@ -550,14 +563,13 @@ final class SessionStore {
     /// it rotated the tokens after the app last did, the app's refresh token is already spent and
     /// replaying it would end the session — so take the extension's newer copy instead.
     private func adoptNewerSharedTokens(for account: Account) -> Bool {
-        guard !KeychainStore.readFromSharedGroup, let mine = account.refreshedAt,
-              let shared = KeychainStore.loadShared().first(where: { $0.did == account.did }),
-              let theirs = shared.refreshedAt, theirs > mine, shared.refreshJwt != account.refreshJwt,
+        guard let shared = KeychainStore.loadShared().first(where: { $0.did == account.did }),
+              account.canAdoptRotation(from: shared),
               let i = accounts.firstIndex(where: { $0.did == account.did }) else { return false }
         accounts[i].accessJwt = shared.accessJwt
         accounts[i].refreshJwt = shared.refreshJwt
-        accounts[i].refreshedAt = theirs
-        KeychainStore.save(accounts)
+        accounts[i].refreshedAt = shared.refreshedAt
+        if !KeychainStore.readFromSharedGroup { KeychainStore.save(accounts) }
         generation += 1
         return true
     }
@@ -567,16 +579,21 @@ final class SessionStore {
     private static func sessionIsGone(_ error: Error) -> Bool {
         if let e = error as? ATOAuth.OAuthError, case .invalidGrant = e { return true }
         guard let e = error as? XRPCError else { return false }
-        return e.status == 401 || ["ExpiredToken", "InvalidToken", "AuthenticationRequired"].contains(e.code ?? "")
+        return e.status == 401 || (e.status == 400 && ["ExpiredToken", "InvalidToken", "AuthenticationRequired"].contains(e.code ?? ""))
     }
 
     /// A session the server won't renew. An account that kept its app password signs straight
     /// back in, and you never notice. Otherwise it steps aside and sign-in opens, offering to
     /// continue as it.
-    private func recover(did: String) async throws {
+    private func recover(account: Account) async throws {
+        let did = account.did
+        func stillCurrent() -> Bool {
+            accounts.contains { $0.did == did && $0.refreshJwt == account.refreshJwt }
+        }
         if let login = savedLogins.first(where: { $0.did == did }), let password = login.appPassword {
             do {
                 var fresh = try await openSession(identifier: did, password: password, service: login.service)
+                guard stillCurrent() else { return }
                 if fresh.did == did, let i = accounts.firstIndex(where: { $0.did == did }) {
                     fresh.avatar = accounts[i].avatar
                     accounts[i] = fresh
@@ -585,6 +602,7 @@ final class SessionStore {
                     return
                 }
             } catch let e as XRPCError where e.status == 401 {
+                guard stillCurrent() else { return }
                 // The app password itself was revoked. Stop trying it.
                 forgetPassword(did: did)
             } catch let e as XRPCError where e.status == 400 {
@@ -595,6 +613,7 @@ final class SessionStore {
                 throw error
             }
         }
+        guard stillCurrent() else { return }
         let login = savedLogins.first { $0.did == did }
             ?? accounts.first { $0.did == did }.map(SavedLogin.init(account:))
         accounts.removeAll { $0.did == did }

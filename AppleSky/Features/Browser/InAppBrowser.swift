@@ -101,8 +101,8 @@ struct WebView: UIViewRepresentable {
                 },
                 // The page's own scroll view is what decides whether the docked post
                 // minimizes — reading the page and keeping the post a thumb-pull away.
-                web.scrollView.observe(\.contentOffset, options: [.new]) { [model] scrollView, _ in
-                    let y = scrollView.contentOffset.y
+                web.scrollView.observe(\.contentOffset, options: [.new]) { [model] _, change in
+                    guard let y = change.newValue?.y else { return }
                     Task { @MainActor in model.scrolled(toOffset: y) }
                 },
             ]

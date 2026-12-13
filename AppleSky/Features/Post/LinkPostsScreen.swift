@@ -70,6 +70,7 @@ struct LinkPostsScreen: View {
                 ContentUnavailableView("No posts with this link yet",
                                        systemImage: "link",
                                        description: Text("Bluesky search may still be catching up."))
+                    .scrollablePlaceholder()
             }
         }
         .task { if posts.isEmpty { await reload() } }

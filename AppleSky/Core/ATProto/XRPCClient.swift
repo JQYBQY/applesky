@@ -5,11 +5,11 @@ struct XRPCError: Error, LocalizedError, Sendable {
     var status: Int
     var code: String?      // e.g. "ExpiredToken", "RateLimitExceeded"
     var message: String?
-    /// `Retry-After` in milliseconds, when the server sent one (429 / 503).
+    /// `Retry-After` in milliseconds. Int.max marks an unusable header and disables automatic retries.
     var retryAfterMs: Int? = nil
 
     var errorDescription: String? { message ?? code ?? "Request failed (\(status))" }
-    var isExpiredToken: Bool { code == "ExpiredToken" }
+    var isExpiredToken: Bool { (status == 400 || status == 401) && code == "ExpiredToken" }
 }
 
 /// Which failures are worth another attempt. Blips — a dropped connection, a timeout, a
@@ -32,6 +32,7 @@ enum XRPCRetryPolicy {
     }
 
     static func isRetryableStatus(_ error: XRPCError) -> Bool {
+        if error.code == "ServiceCooldown" { return false }
         if let delay = error.retryAfterMs, !(0...retryAfterCapMs).contains(delay) { return false }
         if [500, 502, 503, 504].contains(error.status) { return true }
         // Rate limits only get retried when the server said how long to wait — hammering
@@ -44,6 +45,67 @@ enum XRPCRetryPolicy {
         if let after = error.retryAfterMs { return after }
         let base = 500 * (1 << UInt(attempt))
         return base + Int.random(in: 0...250)
+    }
+}
+
+/// Origin only. Never key shared state by token, request path or query.
+struct HTTPOrigin: Hashable, Sendable {
+    let scheme: String
+    let host: String
+    let port: Int
+
+    init(_ url: URL) {
+        scheme = url.scheme?.lowercased() ?? "https"
+        host = url.host?.lowercased() ?? ""
+        port = url.port ?? (scheme == "https" ? 443 : 80)
+    }
+}
+
+/// Share service delays across screens in this process. Fail new work immediately
+/// instead of accumulating a queue of stale reads or deferred writes.
+actor XRPCBackoff {
+    static let shared = XRPCBackoff()
+    private var deadlines: [HTTPOrigin: (until: ContinuousClock.Instant, status: Int)] = [:]
+
+    func check(_ service: URL, now: ContinuousClock.Instant = .now) throws {
+        try Task.checkCancellation()
+        guard let entry = deadlines[HTTPOrigin(service)], now < entry.until else { return }
+        throw XRPCError(status: entry.status, code: "ServiceCooldown",
+                        message: "The service asked us to pause. Please try again later.")
+    }
+
+    func record(_ error: XRPCError, for service: URL, now: ContinuousClock.Instant = .now) {
+        guard error.status == 429 || error.status == 503 else { return }
+        // With no usable hint, briefly suppress bursts. A malformed header still
+        // disables this request's automatic retry without disabling the host forever.
+        let fallback = error.status == 429 ? 1_000 : 500
+        let delay = error.retryAfterMs.flatMap { $0 == Int.max ? nil : $0 } ?? fallback
+        let until = now.advanced(by: .milliseconds(delay))
+        let origin = HTTPOrigin(service)
+        deadlines = deadlines.filter { $0.value.until > now }
+        if until > (deadlines[origin]?.until ?? now) {
+            deadlines[origin] = (until, error.status)
+        }
+    }
+
+    static func retryAfterMs(from response: HTTPURLResponse, now: Date = Date()) -> Int? {
+        guard response.statusCode == 429 || (500...599).contains(response.statusCode),
+              let raw = response.value(forHTTPHeaderField: "Retry-After") else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespaces)
+        if let seconds = Double(value) {
+            let ms = (seconds * 1_000).rounded(.up)
+            guard ms.isFinite, seconds >= 0, ms < Double(Int.max) else { return Int.max }
+            return Int(ms)
+        }
+
+        // HTTP-date. Prefer the server's own clock so device skew can't shorten the wait.
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(secondsFromGMT: 0)
+        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        guard let date = format.date(from: value) else { return Int.max }
+        let base = response.value(forHTTPHeaderField: "Date").flatMap(format.date(from:)) ?? now
+        return max(0, Int((date.timeIntervalSince(base) * 1_000).rounded(.up)))
     }
 }
 
@@ -74,7 +136,8 @@ struct XRPCTransport: Sendable {
         self.init(service: service, auth: accessToken.map { .bearer($0) } ?? .none, headers: headers)
     }
 
-    private static let session: URLSession = {
+    var session: URLSession = XRPCTransport.defaultSession
+    private static let defaultSession: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
@@ -90,9 +153,7 @@ struct XRPCTransport: Sendable {
         var comps = URLComponents(url: service.appending(path: "/xrpc/\(nsid)"), resolvingAgainstBaseURL: false)!
         let items = params.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }
         if !items.isEmpty { comps.queryItems = items }
-        var req = URLRequest(url: comps.url!)
-        apply(&req)
-        return try await run(req, idempotent: true)
+        return try await run(URLRequest(url: comps.url!), idempotent: true)
     }
 
     func getWithRepeatedParam<Out: Decodable>(_ nsid: String, name: String, values: [String], params: [String: String?] = [:]) async throws -> Out {
@@ -100,9 +161,7 @@ struct XRPCTransport: Sendable {
         var items = values.map { URLQueryItem(name: name, value: $0) }
         items += params.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }
         comps.queryItems = items
-        var req = URLRequest(url: comps.url!)
-        apply(&req)
-        return try await run(req, idempotent: true)
+        return try await run(URLRequest(url: comps.url!), idempotent: true)
     }
 
     func post<In: Encodable, Out: Decodable>(_ nsid: String, input: In, as type: Out.Type = Out.self) async throws -> Out {
@@ -110,7 +169,6 @@ struct XRPCTransport: Sendable {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try Self.encoder.encode(input)
-        apply(&req)
         return try await run(req)
     }
 
@@ -118,7 +176,6 @@ struct XRPCTransport: Sendable {
     func post<Out: Decodable>(_ nsid: String, as type: Out.Type = Out.self) async throws -> Out {
         var req = URLRequest(url: service.appending(path: "/xrpc/\(nsid)"))
         req.httpMethod = "POST"
-        apply(&req)
         return try await run(req)
     }
 
@@ -128,7 +185,6 @@ struct XRPCTransport: Sendable {
         req.httpMethod = "POST"
         req.setValue(mimeType, forHTTPHeaderField: "Content-Type")
         req.httpBody = data
-        apply(&req)
         return try await run(req)
     }
 
@@ -141,12 +197,12 @@ struct XRPCTransport: Sendable {
         var req = URLRequest(url: comps.url!)
         req.httpMethod = "POST"
         req.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+        try await XRPCBackoff.shared.check(service)
         apply(&req)
-        let (data, resp) = try await Self.session.upload(for: req, fromFile: fileURL)
+        let (data, resp) = try await session.upload(for: req, fromFile: fileURL)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let e = try? Self.decoder.decode(WireError.self, from: data)
-            throw XRPCError(status: status, code: e?.error, message: e?.message)
+            throw await failure(resp, data: data)
         }
         return try Self.decoder.decode(Out.self, from: data)
     }
@@ -157,12 +213,13 @@ struct XRPCTransport: Sendable {
         let items = params.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }
         if !items.isEmpty { comps.queryItems = items }
         var req = URLRequest(url: comps.url!)
+        try await XRPCBackoff.shared.check(service)
         apply(&req)
-        let (temp, resp) = try await Self.session.download(for: req)
+        let (temp, resp) = try await session.download(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             try? FileManager.default.removeItem(at: temp)
-            throw XRPCError(status: status, code: nil, message: "Download failed")
+            throw await failure(resp, data: nil)
         }
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: temp, to: destination)
@@ -190,8 +247,9 @@ struct XRPCTransport: Sendable {
     /// One send, including the DPoP nonce rotation retry. Throws whatever came back.
     private func attempt<Out: Decodable>(_ base: URLRequest) async throws -> Out {
         var req = base
+        try await XRPCBackoff.shared.check(service)
         apply(&req)
-        var (data, resp) = try await Self.session.data(for: req)
+        var (data, resp) = try await session.data(for: req)
         if case .dpop = auth, let url = req.url { DPoPNonceStore.shared.update(from: resp, url: url) }
         var status = (resp as? HTTPURLResponse)?.statusCode ?? 0
 
@@ -199,16 +257,15 @@ struct XRPCTransport: Sendable {
         if case .dpop = auth, status == 401 || status == 400,
            (try? Self.decoder.decode(WireError.self, from: data))?.error == "use_dpop_nonce" {
             var retry = base
+            try await XRPCBackoff.shared.check(service)
             apply(&retry)
-            (data, resp) = try await Self.session.data(for: retry)
+            (data, resp) = try await session.data(for: retry)
             if let url = retry.url { DPoPNonceStore.shared.update(from: resp, url: url) }
             status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         }
 
         guard (200..<300).contains(status) else {
-            let e = try? Self.decoder.decode(WireError.self, from: data)
-            throw XRPCError(status: status, code: e?.error, message: e?.message,
-                            retryAfterMs: Self.retryAfterMs(from: resp, status: status))
+            throw await failure(resp, data: data)
         }
         if Out.self == EmptyResponse.self, data.isEmpty { return EmptyResponse() as! Out }
         do {
@@ -219,13 +276,14 @@ struct XRPCTransport: Sendable {
         }
     }
 
-    private static func retryAfterMs(from resp: URLResponse, status: Int) -> Int? {
-        guard status == 429 || status == 503,
-              let raw = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After") else { return nil }
-        // A long or unrecognized delay disables automatic retry instead of shortening the wait.
-        guard let seconds = Double(raw), seconds.isFinite, seconds >= 0,
-              seconds <= Double(XRPCRetryPolicy.retryAfterCapMs) / 1000 else { return Int.max }
-        return Int((seconds * 1000).rounded(.up))
+    private func failure(_ response: URLResponse, data: Data?) async -> XRPCError {
+        let http = response as? HTTPURLResponse
+        let wire = data.flatMap { try? Self.decoder.decode(WireError.self, from: $0) }
+        let error = XRPCError(status: http?.statusCode ?? 0, code: wire?.error,
+                              message: data == nil ? "Download failed" : wire?.message,
+                              retryAfterMs: http.flatMap { XRPCBackoff.retryAfterMs(from: $0) })
+        await XRPCBackoff.shared.record(error, for: service)
+        return error
     }
 
     /// Sends the request, retrying transient failures when the request is safe to repeat.

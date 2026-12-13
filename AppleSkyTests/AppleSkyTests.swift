@@ -337,6 +337,57 @@ struct PostExportAndDiscoveryTests {
         #expect(!PostImagePolicy.allows(post))
     }
 
+    @Test func quoteVisibilityAndMedia() {
+        let author = ProfileViewBasic(did: "did:web:example.com", handle: "example.com")
+        var post = PostView(uri: "at://test", cid: "c", author: author, record: PostRecord(text: "hello"))
+        post.embed = EmbedView(playlist: "stream", thumbnail: "poster")
+        #expect(PostImagePolicy.media(post) == ["poster"])
+        let quote = EmbedRecordView(type: "app.bsky.embed.record#viewRecord", author: author,
+                                    value: PostRecord(text: "||hidden||"))
+        post.embed = EmbedView(record: quote, media: EmbedMediaBox(thumbnail: "poster"))
+        #expect(PostImagePolicy.media(post) == ["poster"])
+        #expect(PostImagePolicy.allows(post))
+        post.embed?.record?.author?.labels = [ATLabel(val: "!no-unauthenticated")]
+        #expect(!PostImagePolicy.allows(post))
+        post.embed?.record = quote
+        post.embed?.record?.embeds = [EmbedView(external: EmbedExternalView(labels: [ATLabel(val: "!hide")], uri: "https://example.com"))]
+        #expect(!PostImagePolicy.allows(post))
+        post.embed?.record = quote
+        for kind in ["viewBlocked", "viewDetached", "viewNotFound"] {
+            post.embed?.record?.type = "app.bsky.embed.record#" + kind
+            #expect(!PostImagePolicy.allows(post))
+        }
+        post.embed = nil
+        post.author.viewer = ViewerState(muted: true)
+        #expect(!PostImagePolicy.allows(post))
+    }
+
+    @MainActor @Test func rendersMultilingualCardAndStoryPNGs() throws {
+        let author = ProfileViewBasic(did: "did:web:example.com", handle: "example.com")
+        let text = String(repeating: "雪 🌍 مرحبا café ||secret|| ", count: 11)
+        let quote = EmbedRecordView(type: "app.bsky.embed.record#viewRecord", author: author,
+                                    value: PostRecord(text: "こんにちは ||secret||"))
+        let media = EmbedMediaBox(images: (1...4).map { EmbedImageView(thumb: "https://example.com/\($0)") })
+        let post = PostView(uri: "at://test", cid: "c", author: author, record: PostRecord(text: text),
+                            embed: EmbedView(record: quote, media: media))
+        #expect(!PostImagePolicy.text(text).contains("secret"))
+        #expect(PostImagePolicy.media(post).count == 4)
+        let photo = try #require(UIImage(systemName: "photo"))
+        for portrait in [false, true] {
+            var day: Data?
+            for dark in [false, true] {
+                let renderer = PostImageRenderer(post: post, avatar: nil, photos: Array(repeating: photo, count: 4),
+                                                 dark: dark, portrait: portrait)
+                let output = try #require(renderer.render())
+                #expect(output.data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
+                let decoded = try #require(UIImage(data: output.data)?.cgImage)
+                #expect(decoded.width == 1080)
+                if portrait { #expect(decoded.height == 1920) }
+                if dark { #expect(day != output.data) } else { day = output.data }
+            }
+        }
+    }
+
     @Test func resolvesWebIdentitySeparatelyFromHosting() throws {
         let did = "did:web:alice.example.com"
         let document = try BskyAPI.documentURL(did)
@@ -348,5 +399,19 @@ struct PostExportAndDiscoveryTests {
         ])])])
         #expect(BskyAPI.pdsEndpoint(doc, did: did)?.host == "pds.example.net")
         #expect(BskyAPI.pdsEndpoint(doc, did: "did:web:bob.example.com") == nil)
+    }
+}
+
+struct CardScrubTests {
+    @Test func followsTheFingerInBothDirectionsAndCancelsOutside() {
+        let menu = CGRect(x: 100, y: 300, width: 152, height: 134)
+        let path = [409, 367, 325, 367, 409].map {
+            CardScrubLayout.mode(at: CGPoint(x: 225, y: $0), in: menu)
+        }
+        #expect(path == [.artOnly, .oneColumn, .full, .oneColumn, .artOnly])
+        for point in [CGPoint(x: 0, y: 367), CGPoint(x: 300, y: 367),
+                      CGPoint(x: 225, y: 302), CGPoint(x: 225, y: 450)] {
+            #expect(CardScrubLayout.mode(at: point, in: menu) == nil)
+        }
     }
 }

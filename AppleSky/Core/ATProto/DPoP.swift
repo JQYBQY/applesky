@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 /// DPoP (RFC 9449) for AT Protocol OAuth: ES256 proof JWTs bound to a per-account
-/// P-256 key that never leaves the device (stored only inside the Keychain account record).
+/// P-256 key stored with the account (including its file-protected recovery copy).
 enum DPoP {
 
     static func privateKey(_ raw: Data) throws -> P256.Signing.PrivateKey {
@@ -94,21 +94,17 @@ enum DPoP {
 final class DPoPNonceStore: @unchecked Sendable {
     static let shared = DPoPNonceStore()
     private let lock = NSLock()
-    private var nonces: [String: String] = [:]
-
-    private func origin(of url: URL) -> String {
-        "\(url.scheme ?? "https")://\(url.host() ?? "")"
-    }
+    private var nonces: [HTTPOrigin: String] = [:]
 
     func nonce(for url: URL) -> String? {
         lock.lock(); defer { lock.unlock() }
-        return nonces[origin(of: url)]
+        return nonces[HTTPOrigin(url)]
     }
 
     func update(from response: URLResponse?, url: URL) {
         guard let http = response as? HTTPURLResponse,
               let nonce = http.value(forHTTPHeaderField: "DPoP-Nonce") else { return }
         lock.lock(); defer { lock.unlock() }
-        nonces[origin(of: url)] = nonce
+        nonces[HTTPOrigin(url)] = nonce
     }
 }

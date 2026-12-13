@@ -477,11 +477,25 @@ enum BskyAPI {
         return did
     }
 
+    private static func validHost(_ host: String) -> Bool {
+        host.utf8.count <= 253 &&
+        host.range(of: #"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"#, options: .regularExpression) != nil
+    }
+
+    /// Only the first syntactically valid at:// handle is authoritative.
+    static func claimedHandle(_ doc: JSONValue) -> String? {
+        for alias in doc["alsoKnownAs"]?.arrayValue ?? [] {
+            guard let uri = alias.stringValue, uri.hasPrefix("at://") else { continue }
+            let host = String(uri.dropFirst(5))
+            if validHost(host) { return host.lowercased() }
+        }
+        return nil
+    }
+
     static func documentURL(_ did: String) throws -> URL {
         if did.hasPrefix("did:web:") {
             let host = String(did.dropFirst(8))
-            if host.utf8.count <= 253,
-               host.range(of: #"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"#, options: .regularExpression) != nil,
+            if validHost(host),
                let url = URL(string: "https://\(host)/.well-known/did.json") { return url }
         } else if did.range(of: #"^did:plc:[a-z2-7]{24}$"#, options: .regularExpression) != nil,
                   let url = URL(string: "https://plc.directory/\(did)") { return url }
@@ -501,12 +515,16 @@ enum BskyAPI {
         return nil
     }
 
-    static func pdsForDid(_ did: String) async throws -> URL {
+    static func pdsForDid(_ did: String, verifying handle: String? = nil) async throws -> URL {
         let url = try documentURL(did)
         let (data, response) = try await URLSession.shared.data(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https",
-              let endpoint = pdsEndpoint(try JSONDecoder().decode(JSONValue.self, from: data), did: did) else {
+              let doc = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let endpoint = pdsEndpoint(doc, did: did) else {
             throw XRPCError(status: 0, code: "NoPds", message: "No PDS found for \(did)")
+        }
+        if let handle, claimedHandle(doc) != handle.lowercased() {
+            throw XRPCError(status: 0, code: "HandleMismatch", message: "The account no longer confirms this handle.")
         }
         return endpoint
     }

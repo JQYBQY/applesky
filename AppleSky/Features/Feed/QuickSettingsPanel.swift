@@ -8,6 +8,20 @@ struct ReadPostsControl {
     var setHiding: (Bool) -> Void
 }
 
+/// Hit-test the actual menu so releasing to either side cancels, including in RTL.
+enum CardScrubLayout {
+    static let modes: [CardViewMode] = [.full, .oneColumn, .artOnly]
+    static let rowHeight: CGFloat = 42
+    static let padding: CGFloat = 4
+
+    static func mode(at point: CGPoint, in frame: CGRect) -> CardViewMode? {
+        let rows = frame.insetBy(dx: padding, dy: padding)
+        guard !rows.isEmpty, rows.contains(point) else { return nil }
+        let index = Int((point.y - rows.minY) / rowHeight)
+        return modes.indices.contains(index) ? modes[index] : nil
+    }
+}
+
 /// Feed view settings, iOS 26 style: an eye button in the bottom-right corner that morphs open
 /// into a Liquid Glass panel. Every choice for each setting is laid out at once with the current
 /// one lit, so you go straight to the one you want instead of tapping through a cycle.
@@ -26,16 +40,14 @@ struct QuickSettingsPanel: View {
     @State private var toastTask: Task<Void, Never>?
     @GestureState private var cardScrub: CardScrub?
 
+    @State private var menuFrame = CGRect.zero
+    @State private var movedDuringHold = false
+
     private enum ScrubAnchor: Equatable { case eye, cards }
     private struct CardScrub {
         let anchor: ScrubAnchor
-        let mode: CardViewMode?
+        let location: CGPoint?
     }
-
-    private static let cardModes: [CardViewMode] = [.full, .oneColumn, .artOnly]
-    private static let scrubRowHeight: CGFloat = 42
-    private static let scrubPadding: CGFloat = 4
-    private static let scrubGap: CGFloat = 8
 
     var body: some View {
         // Glass pieces closer than the container's spacing melt together. The gaps below clear
@@ -67,6 +79,12 @@ struct QuickSettingsPanel: View {
         // swallowing the first scroll after dismiss.
         .animation(.snappy(duration: 0.18), value: isOpen)
         .animation(.snappy(duration: 0.18), value: toast)
+        .onChange(of: cardScrub?.anchor) { _, current in
+            if current == nil {
+                movedDuringHold = false
+                menuFrame = .zero
+            }
+        }
     }
 
     // MARK: Panel
@@ -74,7 +92,7 @@ struct QuickSettingsPanel: View {
     private var panel: some View {
         VStack(alignment: .leading, spacing: 10) {
             scrubCards(from: .cards) {
-                choices("Cards", options: Self.cardModes, selected: settings.cardView,
+                choices("Cards", options: CardScrubLayout.modes, selected: settings.cardView,
                         label: { $0.label }, short: { $0.shortLabel }, icon: { $0.icon }) {
                     settings.cardView = $0
                 }
@@ -171,19 +189,25 @@ struct QuickSettingsPanel: View {
         trigger()
             .highPriorityGesture(
                 LongPressGesture(minimumDuration: 0.4, maximumDistance: 12)
-                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
                     .updating($cardScrub) { value, state, _ in
                         guard case .second(true, let drag) = value else { return }
-                        state = CardScrub(anchor: anchor, mode: drag.flatMap { scrubMode(at: $0.location.y) })
+                        state = CardScrub(anchor: anchor, location: drag?.location)
+                    }
+                    .onChanged { value in
+                        guard case .second(true, let drag?) = value else { return }
+                        if abs(drag.translation.width) >= 12 || abs(drag.translation.height) >= 12 {
+                            movedDuringHold = true
+                        }
                     }
                     .onEnded { value in
                         guard case .second(true, let drag) = value else { return }
-                        if let mode = drag.flatMap({ scrubMode(at: $0.location.y) }) {
+                        if let mode = drag.flatMap({ CardScrubLayout.mode(at: $0.location, in: menuFrame) }) {
                             if settings.cardView != mode {
                                 settings.cardView = mode
                                 UISelectionFeedbackGenerator().selectionChanged()
                             }
-                        } else if anchor == .eye,
+                        } else if anchor == .eye, !movedDuringHold,
                                   abs(drag?.translation.width ?? 0) < 12,
                                   abs(drag?.translation.height ?? 0) < 12 {
                             holdEye()
@@ -192,39 +216,34 @@ struct QuickSettingsPanel: View {
             )
             .overlay(alignment: .topTrailing) {
                 if let cardScrub, cardScrub.anchor == anchor {
-                    cardScrubMenu(highlighted: cardScrub.mode)
-                        .offset(y: -(Self.scrubRowHeight * CGFloat(Self.cardModes.count)
-                                     + 2 * Self.scrubPadding + Self.scrubGap))
+                    cardScrubMenu(from: anchor, highlighted: cardScrub.location.flatMap {
+                        CardScrubLayout.mode(at: $0, in: menuFrame)
+                    })
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { menuFrame = $0 }
+                        .offset(y: -(CardScrubLayout.rowHeight * CGFloat(CardScrubLayout.modes.count)
+                                     + 2 * CardScrubLayout.padding + 8))
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
             }
     }
 
-    /// A held finger moves up from the trigger into the bottom row first.
-    private func scrubMode(at y: CGFloat) -> CardViewMode? {
-        let distance = -y - Self.scrubGap - Self.scrubPadding
-        guard distance >= 0, distance < Self.scrubRowHeight * CGFloat(Self.cardModes.count) else { return nil }
-        let rowFromBottom = Int(distance / Self.scrubRowHeight)
-        return Self.cardModes[Self.cardModes.count - 1 - rowFromBottom]
-    }
-
-    private func cardScrubMenu(highlighted: CardViewMode?) -> some View {
+    private func cardScrubMenu(from anchor: ScrubAnchor, highlighted: CardViewMode?) -> some View {
         VStack(spacing: 0) {
-            ForEach(Self.cardModes, id: \.self) { mode in
-                let focused = mode == (highlighted ?? settings.cardView)
+            ForEach(CardScrubLayout.modes, id: \.self) { mode in
+                let focused = mode == highlighted
                 Label(mode.label, systemImage: mode.icon)
                     .font(.footnote.weight(.semibold))
                     .lineLimit(1)
                     .padding(.horizontal, 12)
-                    .frame(minWidth: 136, alignment: .leading)
-                    .frame(height: Self.scrubRowHeight)
+                    .frame(minWidth: anchor == .cards ? 176 : 136, alignment: .leading)
+                    .frame(height: CardScrubLayout.rowHeight)
                     .foregroundStyle(focused ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
                     .background(focused ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.clear),
                                 in: RoundedRectangle(cornerRadius: 12))
             }
         }
-        .padding(Self.scrubPadding)
+        .padding(CardScrubLayout.padding)
         .fixedSize()
         .glassEffect(.regular, in: .rect(cornerRadius: 16))
     }
@@ -248,8 +267,12 @@ struct QuickSettingsPanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(isOpen ? "Hide view settings" : "View settings")
+        .accessibilityValue(settings.cardView.label)
         .accessibilityAddTraits(.isButton)
         .accessibilityActions {
+            ForEach(CardScrubLayout.modes, id: \.self) { mode in
+                Button(mode.label) { settings.cardView = mode }
+            }
             if let readPosts {
                 Button(readPosts.hiding ? "Show read posts" : "Hide read posts") { holdEye() }
             }
