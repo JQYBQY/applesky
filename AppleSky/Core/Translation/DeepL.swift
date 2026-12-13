@@ -115,7 +115,46 @@ enum DeepL {
     private static let service = "art.purplesky.applesky.translation"
     private static let account = "deepl"
 
-    private static var keyQuery: [String: Any] {
+    /// The Keychain is the key's primary home; this file stands behind it for the re-sign
+    /// case. A sideloaded update re-signed by a different team can't read the old team's
+    /// Keychain items, but files in the app container travel with an update install — the
+    /// same role `SessionBackup` plays for accounts. The key is a reader's own credential,
+    /// tied to no account, so it must outlive sign-outs, account switches and re-signs.
+    private static var backupURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appending(path: "deepl-key.json")
+    }
+
+    private struct KeyFile: Codable { var key: String? }
+
+    static func loadKey() -> String? {
+        if let fromKeychain = readKeychain() { return fromKeychain }
+        // Keychain empty — a new signing can't see the old items. The backup file survives
+        // update installs, so restore from it and re-home it in the now-readable Keychain.
+        guard let url = backupURL, let data = try? Data(contentsOf: url),
+              let stored = try? JSONDecoder().decode(KeyFile.self, from: data),
+              let key = stored.key, !key.isEmpty else { return nil }
+        writeKeychain(key)
+        return key
+    }
+
+    static func saveKey(_ key: String?) {
+        guard let key, !key.isEmpty else {
+            SecItemDelete(keychainQuery as CFDictionary)
+            if let url = backupURL { try? FileManager.default.removeItem(at: url) }
+            return
+        }
+        writeKeychain(key)
+        guard var url = backupURL else { return }
+        if let data = try? JSONEncoder().encode(KeyFile(key: key)) {
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? url.setResourceValues(values)
+        }
+    }
+
+    private static var keychainQuery: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -123,8 +162,8 @@ enum DeepL {
         ]
     }
 
-    static func loadKey() -> String? {
-        var query = keyQuery
+    private static func readKeychain() -> String? {
+        var query = keychainQuery
         query[kSecReturnData as String] = true
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
@@ -133,19 +172,20 @@ enum DeepL {
         return key
     }
 
-    static func saveKey(_ key: String?) {
-        guard let key, !key.isEmpty else {
-            SecItemDelete(keyQuery as CFDictionary)
-            return
-        }
+    private static func writeKeychain(_ key: String) {
         let data = Data(key.utf8)
-        let status = SecItemUpdate(keyQuery as CFDictionary,
+        let status = SecItemUpdate(keychainQuery as CFDictionary,
                                    [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
-            var add = keyQuery
+            var add = keychainQuery
             add[kSecValueData as String] = data
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
             SecItemAdd(add as CFDictionary, nil)
         }
+    }
+
+    /// Tests simulate a re-signed install (whose Keychain copy is unreadable) with this.
+    static func loseKeychainCopyForTesting() {
+        SecItemDelete(keychainQuery as CFDictionary)
     }
 }

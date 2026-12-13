@@ -1,7 +1,7 @@
 import SwiftUI
 import PhotosUI
 
-/// Any user's profile: header, stats, tabs (Posts / Media / Videos / Likes), boards link.
+/// Any user's profile: header, stats, and section tabs (Posts / Text / Replies / Reposts / Boards / Likes).
 struct ProfileScreen: View {
     let actor: String
 
@@ -29,14 +29,21 @@ struct ProfileScreen: View {
     @State private var showingViewSettings = false
     @State private var interactions = InteractionStore.shared
     @State private var showingEdit = false
+    @State private var showingGoLive = false
     @State private var addingToList = false
+    @State private var liveBusy = false
     @State private var knownFollowers: BskyAPI.KnownFollowers?
     @State private var pinnedPost: PostView?
     @State private var containerWidth: CGFloat = 390
+    @State private var boards: [Artboard] = []
+    @State private var boardCovers: [String: URL] = [:]
+    @State private var boardsLoading = false
+    @State private var boardsLoaded = false
+    @State private var boardsError: String?
     @Namespace private var tabUnderline
 
     enum ProfileTab: Hashable, CaseIterable {
-        case posts, text, replies, reposts, likes
+        case posts, text, replies, reposts, boards, likes
 
         var label: String {
             switch self {
@@ -44,6 +51,7 @@ struct ProfileScreen: View {
             case .text: "Text"
             case .replies: "Replies"
             case .reposts: "Reposts"
+            case .boards: "Boards"
             case .likes: "Likes"
             }
         }
@@ -54,6 +62,7 @@ struct ProfileScreen: View {
             case .text: "text.alignleft"
             case .replies: "bubble.left"
             case .reposts: "arrow.2.squarepath"
+            case .boards: "rectangle.stack"
             case .likes: "heart"
             }
         }
@@ -65,6 +74,7 @@ struct ProfileScreen: View {
             case .text: "No text posts"
             case .replies: "No replies"
             case .reposts: "No reposts"
+            case .boards: "No boards yet"
             case .likes: "No likes yet"
             }
         }
@@ -75,9 +85,13 @@ struct ProfileScreen: View {
         var followsPostTypeSetting: Bool {
             switch self {
             case .posts, .reposts, .likes: true
-            case .text, .replies: false
+            case .text, .replies, .boards: false
             }
         }
+
+        /// Text and Replies read as a list, one post per row the way X shows them. The rest lead
+        /// with pictures and stay in the grid.
+        var isSingleColumn: Bool { self == .text || self == .replies }
 
         /// The author-feed filter each page is pulled with, before the section takes its own
         /// slice. Posts and Text start from `posts_no_replies`, which the AppView has already
@@ -85,22 +99,22 @@ struct ProfileScreen: View {
         var filter: String? {
             switch self {
             case .posts, .text: "posts_no_replies"
-            case .replies, .reposts, .likes: nil
+            case .replies, .reposts, .likes, .boards: nil
             }
         }
 
-        /// Posts is everything with a picture, a video or a GIF; Text is everything without.
-        /// Between them that's all of someone's own posts, replies aside — which is why there's
-        /// no separate Media or Videos section any more.
-        func matches(_ item: FeedViewPost) -> Bool {
+        /// Posts is everything with a picture, a video or a GIF — and, with the eye button on All
+        /// Posts, the text posts too. Text is everything without media. Replies stay out of both.
+        func matches(_ item: FeedViewPost, textInPosts: Bool = false) -> Bool {
             // A pinned post is still their own post; a repost isn't.
             let ownPost = item.reason == nil || item.reason?.isPin == true
             let isReply = item.post.record?.reply != nil
             switch self {
-            case .posts: return ownPost && !isReply && PostMedia.from(item.post) != nil
+            case .posts: return ownPost && !isReply && (textInPosts || PostMedia.from(item.post) != nil)
             case .text: return ownPost && !isReply && PostMedia.from(item.post) == nil
             case .replies: return item.reason == nil && isReply
             case .reposts: return item.reason?.isRepost == true && item.reason?.isPin != true
+            case .boards: return false
             case .likes: return true
             }
         }
@@ -145,15 +159,34 @@ struct ProfileScreen: View {
         .sheet(isPresented: $showingEdit) {
             if let profile { EditProfileSheet(profile: profile) { updated in self.profile = updated } }
         }
+        .sheet(isPresented: $showingGoLive) {
+            GoLiveSheet(initialURL: profile?.status?.liveURL?.absoluteString) {
+                Task { await loadProfile() }
+            }
+        }
         .sheet(isPresented: $addingToList) {
             if let profile { AddToListSheet(actor: profile.basic) }
         }
         // Sideways swipes move between sections, one per swipe, the way X and Instagram
         // profiles page through their tabs. Right from the first section goes back.
         .pagerSwipe(reservingLeadingEdge: true, canStep: canStepSection, onStep: stepSection)
+        // All Posts puts text posts in Posts too; the other choices take them back out. Posts is
+        // gathered with that choice baked in, so it starts over when it changes.
+        .onChange(of: settings.mediaMode == .all) {
+            sections[.posts] = nil
+            if tab == .posts { Task { await loadFeed(.posts, reset: true) } }
+        }
         .task(id: actor) {
+            boards = []
+            boardCovers = [:]
+            boardsLoaded = false
+            boardsError = nil
             await loadProfile()
-            await loadFeed(tab, reset: true)
+            if tab == .boards {
+                await loadBoards(force: true)
+            } else {
+                await loadFeed(tab, reset: true)
+            }
             prefetchNeighbors()
             await loadKnownFollowers()
         }
@@ -166,16 +199,29 @@ struct ProfileScreen: View {
                     header(p)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                     Section {
-                        feedGrid
+                        if tab == .boards {
+                            boardsSection
+                        } else {
+                            feedGrid
+                        }
                     } header: {
                         tabBar
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .onScrollGeometryChange(for: CGFloat.self) { geo in
                 geo.contentOffset.y + geo.contentInsets.top
             } action: { _, offset in
                 headerScrolledAway = headerHeight > 0 && offset >= headerHeight - 1
+            }
+            // Scrolling puts the view settings away, as it does on Home.
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting, showingViewSettings {
+                    withAnimation(.snappy(duration: 0.18)) {
+                        showingViewSettings = false
+                    }
+                }
             }
             .onScrollGeometryChange(for: CGFloat.self) { geo in
                 geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom
@@ -186,7 +232,12 @@ struct ProfileScreen: View {
                 await loadProfile()
                 feedGeneration += 1
                 sections = [:]
-                await loadFeed(tab, reset: true)
+                if tab == .boards {
+                    boardsLoaded = false
+                    await loadBoards(force: true)
+                } else {
+                    await loadFeed(tab, reset: true)
+                }
                 prefetchNeighbors()
             }
             .onChange(of: tab) {
@@ -198,13 +249,17 @@ struct ProfileScreen: View {
                     jump.disablesAnimations = true
                     withTransaction(jump) { proxy.scrollTo("profile-tabs", anchor: .top) }
                 }
-                if sections[tab] == nil { Task { await loadFeed(tab, reset: true) } }
+                if tab == .boards {
+                    if !boardsLoaded { Task { await loadBoards() } }
+                } else if sections[tab] == nil {
+                    Task { await loadFeed(tab, reset: true) }
+                }
                 prefetchNeighbors()
             }
-            // The same eye button as Home, with the same choices.
-            .overlay(alignment: .bottomLeading) {
+            // No full-screen scrim — the profile stays scrollable; a scroll closes the panel.
+            .overlay(alignment: .bottomTrailing) {
                 QuickSettingsPanel(isOpen: showingViewSettings) {
-                    withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                    withAnimation(.snappy(duration: 0.18)) {
                         showingViewSettings.toggle()
                     }
                 }
@@ -221,13 +276,14 @@ struct ProfileScreen: View {
     /// Not a spring, same as the Home panes: the underline lands on its tab and stops.
     private static let sectionChange = Animation.easeOut(duration: 0.24)
 
-    /// Whether a sideways swipe goes anywhere: the next section over, or — swiping right on
-    /// the first section — back to wherever this profile was opened from.
+    /// Whether a sideways swipe goes to another section. Swiping right on the first section is
+    /// left well alone: that's the navigation stack's own back swipe, which follows your finger
+    /// and slides the screen underneath back in as you drag.
     private func canStepSection(_ step: PagerStep) -> Bool {
         guard profile != nil, let index = availableTabs.firstIndex(of: tab) else { return false }
         switch step {
         case .next: return index + 1 < availableTabs.count
-        case .previous: return index > 0 || isPresented
+        case .previous: return index > 0
         }
     }
 
@@ -238,11 +294,8 @@ struct ProfileScreen: View {
             guard index + 1 < availableTabs.count else { return }
             tab = availableTabs[index + 1]
         case .previous:
-            if index > 0 {
-                tab = availableTabs[index - 1]
-            } else if isPresented {
-                dismiss()
-            }
+            guard index > 0 else { return }
+            tab = availableTabs[index - 1]
         }
     }
 
@@ -297,7 +350,7 @@ struct ProfileScreen: View {
         .animation(Self.sectionChange, value: tab)
         // A strip this tight can't grow with the very largest text sizes without overlapping.
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .background(.background)
+        .background(Color.canvas)
         .overlay(alignment: .bottom) { Divider() }
         .id("profile-tabs")
     }
@@ -324,6 +377,7 @@ struct ProfileScreen: View {
                         HStack(spacing: 5) {
                             Text(p.name).font(.title3.weight(.bold))
                             VerifiedBadge(verification: p.verification, size: 17)
+                            if p.status?.isLive == true { LiveBadge() }
                         }
                         HStack(spacing: 6) {
                             Text("@\(p.handle)").font(.subheadline).foregroundStyle(.secondary)
@@ -375,15 +429,16 @@ struct ProfileScreen: View {
                     }
                 }
 
-                if let known = knownFollowers { knownFollowersRow(known) }
-
-                Button {
-                    router.push(.boardsOf(actor: p.did))
-                } label: {
-                    Label("View boards", systemImage: "rectangle.stack")
-                        .font(.subheadline)
+                if p.status?.isLive == true, let liveURL = p.status?.liveURL {
+                    Link(destination: liveURL) {
+                        Label(liveURL.host() ?? "Watch live", systemImage: "dot.radiowaves.left.and.right")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.red)
+                            .lineLimit(1)
+                    }
                 }
-                .buttonStyle(.glass)
+
+                if let known = knownFollowers { knownFollowersRow(known) }
             }
             .padding(.horizontal, 14)
         }
@@ -407,10 +462,42 @@ struct ProfileScreen: View {
 
     @ViewBuilder
     private func profileMenu(_ p: ProfileViewDetailed) -> some View {
+        if session.isLoggedIn && !isMe {
+            let following = interactions.followUri(for: p.basic) != nil
+            Button {
+                Task { await interactions.toggleFollow(profile: p.basic, session: session) }
+            } label: {
+                Label(following ? "Following" : "Follow",
+                      systemImage: following ? "person.fill.checkmark" : "person.badge.plus")
+            }
+            Divider()
+        }
         if let url = bskyAppUrl(forProfile: p.handle) {
             ShareLink(item: url) { Label("Share profile", systemImage: "square.and.arrow.up") }
             Button { UIPasteboard.general.url = url } label: { Label("Copy link", systemImage: "link") }
             Link(destination: url) { Label("Open in Bluesky", systemImage: "safari") }
+        }
+        if isMe {
+            Divider()
+            if p.status?.isLive == true {
+                Button(role: .destructive) {
+                    Task { await endLive() }
+                } label: {
+                    Label(liveBusy ? "Ending…" : "End live", systemImage: "dot.radiowaves.left.and.right")
+                }
+                .disabled(liveBusy)
+                Button {
+                    showingGoLive = true
+                } label: {
+                    Label("Update live link", systemImage: "pencil")
+                }
+            } else {
+                Button {
+                    showingGoLive = true
+                } label: {
+                    Label("Go live…", systemImage: "dot.radiowaves.left.and.right")
+                }
+            }
         }
         if session.isLoggedIn && !isMe {
             Divider()
@@ -459,6 +546,22 @@ struct ProfileScreen: View {
             } label: {
                 Label(p.viewer?.blocking != nil ? "Unblock account" : "Block account", systemImage: "hand.raised")
             }
+        }
+    }
+
+    private func endLive() async {
+        guard let did = session.activeDid else { return }
+        liveBusy = true
+        defer { liveBusy = false }
+        do {
+            try await session.withAuthRetry { t in try await BskyAPI.clearLiveStatus(t, did: did) }
+            if var p = profile {
+                p.status = nil
+                profile = p
+            }
+        } catch {
+            // Menu has nowhere to show an error; refresh so the badge stays honest.
+            await loadProfile()
         }
     }
 
@@ -526,16 +629,24 @@ struct ProfileScreen: View {
         return Group {
             if visible.isEmpty {
                 sectionPlaceholder
+            } else if tab.isSingleColumn {
+                LazyVStack(spacing: 0) {
+                    ForEach(visible) { item in
+                        ProfilePostRow(item: item)
+                        Divider()
+                    }
+                    Color.clear
+                        .frame(height: 1)
+                        .onAppear { loadMoreIfPossible() }
+                }
+                .padding(.bottom, 8)
             } else {
                 MasonryColumns(items: visible,
                                containerWidth: containerWidth,
                                estimatedHeight: { item, w in
                                    PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
                                },
-                               onReachEnd: {
-                                   guard current.cursor != nil, !current.items.isEmpty else { return }
-                                   Task { await loadFeed(tab, reset: false) }
-                               }) { item, width in
+                               onReachEnd: loadMoreIfPossible) { item, width in
                     PostCardView(item: item, width: width)
                 }
                 .padding(.vertical, 8)
@@ -547,6 +658,11 @@ struct ProfileScreen: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
     }
 
+    private func loadMoreIfPossible() {
+        guard current.cursor != nil, !current.items.isEmpty else { return }
+        Task { await loadFeed(tab, reset: false) }
+    }
+
     /// An empty section is never just blank: it's still looking, it can look further back, or
     /// there's nothing there.
     @ViewBuilder
@@ -555,7 +671,8 @@ struct ProfileScreen: View {
             if current.loading || !current.loaded {
                 ProgressView()
             } else if current.cursor == nil {
-                ContentUnavailableView(tab.emptyTitle, systemImage: tab.icon)
+                ContentUnavailableView(tab == .posts && settings.mediaMode == .all ? "No posts" : tab.emptyTitle,
+                                       systemImage: tab.icon)
             }
             if !current.loading, current.loaded, current.cursor != nil {
                 Button("Look further back") {
@@ -585,11 +702,16 @@ struct ProfileScreen: View {
         guard let index = availableTabs.firstIndex(of: tab) else { return }
         for neighbor in [index - 1, index + 1] where availableTabs.indices.contains(neighbor) {
             let section = availableTabs[neighbor]
-            if sections[section] == nil { Task { await loadFeed(section, reset: true) } }
+            if section == .boards {
+                if !boardsLoaded { Task { await loadBoards() } }
+            } else if sections[section] == nil {
+                Task { await loadFeed(section, reset: true) }
+            }
         }
     }
 
     private func loadFeed(_ section: ProfileTab, reset: Bool) async {
+        guard section != .boards else { return }
         var state = sections[section] ?? SectionFeed()
         guard !state.loading else { return }
         if reset { state = SectionFeed() }
@@ -614,11 +736,12 @@ struct ProfileScreen: View {
                 // hundred. Keep pulling until it has a real page, or the feed runs out; a
                 // section that has found nothing yet gets to look much further.
                 let pageBudget = state.items.isEmpty ? 12 : 5
+                let textInPosts = settings.mediaMode == .all
                 for _ in 0..<pageBudget where fresh.count < 12 {
                     let page: BskyAPI.FeedPage = try await session.withAuthRetry { [actor, next] t in
                         try await BskyAPI.authorFeed(t, actor: actor, filter: section.filter, cursor: next)
                     }
-                    let matching = page.feed.filter { section.matches($0) && !seen.contains($0.id) }
+                    let matching = page.feed.filter { section.matches($0, textInPosts: textInPosts) && !seen.contains($0.id) }
                     matching.forEach { seen.insert($0.id) }
                     fresh += matching
                     next = page.cursor
@@ -639,6 +762,111 @@ struct ProfileScreen: View {
         updated.loading = false
         updated.loaded = true
         sections[section] = updated
+    }
+
+    private func loadBoards(force: Bool = false) async {
+        if !force && boardsLoaded { return }
+        guard !boardsLoading else { return }
+        boardsLoading = true
+        defer { boardsLoading = false }
+        do {
+            if isMe {
+                let store = BoardsStore.shared
+                if force { await store.load(session: session) } else { await store.loadIfNeeded(session: session) }
+                boards = store.boards
+                boardsError = store.error
+            } else {
+                let did: String
+                if let known = profile?.did {
+                    did = known
+                } else if actor.hasPrefix("did:") {
+                    did = actor
+                } else {
+                    did = try await BskyAPI.resolveHandle(session.transport, handle: actor)
+                }
+                boards = try await ArtboardAPI.list(forDid: did, viewerDid: session.activeDid)
+                boardsError = nil
+            }
+            boardsLoaded = true
+            await loadBoardCovers()
+        } catch {
+            boardsError = friendlyError(error)
+            boardsLoaded = true
+        }
+    }
+
+    /// First saved post's thumbnail as the board cover.
+    private func loadBoardCovers() async {
+        let firsts = boards.compactMap { b in b.items.first.map { (b.uri, $0) } }
+        let missing = firsts.filter { boardCovers[$0.0] == nil }
+        guard !missing.isEmpty else { return }
+        let posts = (try? await BskyAPI.posts(session.transport, uris: missing.map(\.1))) ?? []
+        let byUri = Dictionary(uniqueKeysWithValues: posts.map { ($0.uri, $0) })
+        for (boardUri, postUri) in missing {
+            if let post = byUri[postUri], let url = PostMedia.from(post)?.items.first?.thumbURL {
+                boardCovers[boardUri] = url
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var boardsSection: some View {
+        Group {
+            if boards.isEmpty {
+                boardsPlaceholder
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 12)], spacing: 12) {
+                    ForEach(boards) { board in
+                        Button {
+                            router.push(.board(did: board.did, rkey: board.rkey))
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ZStack {
+                                    if let cover = boardCovers[board.uri] {
+                                        CachedImage(url: cover, targetWidth: 200)
+                                    } else {
+                                        Rectangle().fill(.quaternary)
+                                            .overlay(Image(systemName: "rectangle.stack")
+                                                .font(.title2).foregroundStyle(.secondary))
+                                    }
+                                }
+                                .frame(height: 120)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                HStack(spacing: 4) {
+                                    if board.isPrivate { Image(systemName: "lock.fill").font(.caption2) }
+                                    Text(board.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                                }
+                                Text("\(board.items.count) posts")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: max(visibleHeight - 44, 0), alignment: .top)
+    }
+
+    @ViewBuilder
+    private var boardsPlaceholder: some View {
+        VStack(spacing: 14) {
+            if boardsLoading || !boardsLoaded {
+                ProgressView()
+            } else if let boardsError {
+                ContentUnavailableView("Couldn't load boards", systemImage: "exclamationmark.triangle",
+                                       description: Text(boardsError))
+            } else {
+                ContentUnavailableView(tab.emptyTitle, systemImage: tab.icon,
+                                       description: Text(isMe
+                                        ? "Save a post from the feed to create your first board."
+                                        : "This user has no public boards."))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
     }
 }
 
@@ -761,6 +989,110 @@ struct EditProfileSheet: View {
         let encoded = await UploadEncoder.encodedImage(from: data, maxSide: 1500)?.data ?? data
         return try await session.withAuthRetry { t in
             try await BskyAPI.uploadBlob(t, data: encoded, mimeType: "image/jpeg")
+        }
+    }
+}
+
+/// Go Live: write `app.bsky.actor.status` with a duration and a stream link. Bluesky's app only
+/// shows the LIVE badge when the link's host is on their allow-list, so we require one of those.
+private struct GoLiveSheet: View {
+    var initialURL: String? = nil
+    var onDone: () -> Void
+
+    @Environment(SessionStore.self) private var session
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var urlText = ""
+    @State private var durationMinutes = 60
+    @State private var busy = false
+    @State private var error: String?
+
+    private static let durations: [(label: String, minutes: Int)] = [
+        ("15 minutes", 15),
+        ("30 minutes", 30),
+        ("1 hour", 60),
+        ("2 hours", 120),
+        ("4 hours", 240),
+    ]
+
+    private var parsedURL: URL? {
+        let trimmed = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let url = URL(string: trimmed), url.scheme != nil { return url }
+        return URL(string: "https://\(trimmed)")
+    }
+
+    private var hostOK: Bool {
+        guard let url = parsedURL else { return false }
+        return BskyAPI.isAllowedLiveHost(url)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("https://twitch.tv/…", text: $urlText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                } header: {
+                    Text("Stream link")
+                } footer: {
+                    Text("Required so Bluesky and other clients show you as live. Twitch, YouTube, Streamplace, Bluecast, Substack, and Beehiiv work.")
+                }
+
+                Section("How long") {
+                    Picker("Duration", selection: $durationMinutes) {
+                        ForEach(Self.durations, id: \.minutes) { item in
+                            Text(item.label).tag(item.minutes)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+
+                if let error {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                }
+            }
+            .navigationTitle("Go live")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(busy ? "Starting…" : "Go live") { Task { await goLive() } }
+                        .disabled(busy || !hostOK)
+                }
+            }
+            .onAppear {
+                if urlText.isEmpty, let initialURL { urlText = initialURL }
+            }
+        }
+    }
+
+    private func goLive() async {
+        guard let did = session.activeDid, let url = parsedURL, hostOK else { return }
+        busy = true
+        defer { busy = false }
+        error = nil
+        do {
+            let card = await LinkCardFetcher.card(for: url)
+                ?? LinkCard(uri: url.absoluteString,
+                            title: url.host() ?? "Live",
+                            description: "")
+            try await session.withAuthRetry { t in
+                try await BskyAPI.setLiveStatus(
+                    t, did: did, durationMinutes: durationMinutes,
+                    linkURI: card.uri, linkTitle: card.title,
+                    linkDescription: card.description, linkThumb: card.thumbData)
+            }
+            onDone()
+            dismiss()
+        } catch {
+            self.error = friendlyError(error)
         }
     }
 }

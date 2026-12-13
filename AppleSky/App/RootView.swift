@@ -13,6 +13,8 @@ struct RootView: View {
     @State private var sidebar: SidebarItem? = .home
     /// Badge on the Notifications tab.
     @State private var unreadNotifications = 0
+    /// The signed-in account's picture, cut to a circle for the Profile tab.
+    @State private var profileTabAvatar: UIImage?
 
     var body: some View {
         @Bindable var router = router
@@ -21,11 +23,24 @@ struct RootView: View {
         }
         .environment(\.openURL, OpenURLAction { url in router.handle(url: url) })
         .sheet(isPresented: $router.showingLogin) { LoginScreen() }
+        // A session the server ended opens sign-in by itself, with that account first in line.
+        .onChange(of: session.endedSession) { _, ended in
+            if ended != nil { router.showingLogin = true }
+        }
         .sheet(item: $router.composeRequest) { request in
             ComposeScreen(request: request)
         }
-        .sheet(isPresented: $router.showingChat) { ChatListScreen() }
         .sheet(isPresented: $router.showingAccountPanel) { AccountPanel() }
+        .sheet(isPresented: $router.showingAccountSwitcher) {
+            AccountSwitcherSheet()
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $router.postInfoRequest) { post in
+            PostInfoScreen(uri: post.uri)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationContentInteraction(.scrolls)
+        }
         .fullScreenCover(item: $router.browserRequest) { InAppBrowser(request: $0) }
         .overlay(alignment: .top) { OfflineBanner() }
         .task(id: router.pendingLink) { await openPendingLink() }
@@ -116,10 +131,7 @@ struct RootView: View {
                 }
             }
         } detail: {
-            NavigationStack(path: $router.homePath) {
-                sidebarRoot
-                    .navigationDestination(for: Destination.self) { DestinationView(destination: $0) }
-            }
+            ZoomNavigationStack(path: $router.homePath) { sidebarRoot }
         }
         .onChange(of: sidebar) {
             // Keep the tab in step so `router.push` targets the stack that's on screen.
@@ -162,23 +174,67 @@ struct RootView: View {
                 stack($router.notificationsPath) { NotificationsScreen() }
             }
             .badge(unreadNotifications)
-            Tab("Profile", systemImage: "person.crop.circle", value: AppTab.profile) {
+            Tab(value: AppTab.profile) {
                 stack($router.profilePath) { profileRoot }
+            } label: {
+                Label {
+                    Text("Profile")
+                } icon: {
+                    // Your own picture once there's one to show.
+                    if let profileTabAvatar {
+                        Image(uiImage: profileTabAvatar)
+                    } else {
+                        Image(systemName: "person.crop.circle")
+                    }
+                }
             }
         }
         // A bar that shrinks while you scroll swallows the first tap on it.
         .tabBarMinimizeBehavior(.never)
+        // Double tap Profile to jump back to your last account; press and hold for all of them.
+        .background(ProfileTabGestures(onDoubleTap: switchToPreviousAccount,
+                                       onLongPress: { router.showingAccountSwitcher = true }))
+        .task(id: session.active?.avatar) {
+            profileTabAvatar = await Self.tabAvatar(from: session.active?.avatar)
+        }
         .task(id: session.generation) { await refreshUnread() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await refreshUnread() } }
         }
     }
 
+    /// Double tap on Profile: straight back to the account you were on before. With nothing to go
+    /// back to, the account list opens instead, so there's somewhere to add one.
+    private func switchToPreviousAccount() {
+        guard let previous = session.previousAccount else {
+            router.showingAccountSwitcher = true
+            return
+        }
+        session.switchAccount(to: previous.did)
+        router.tab = .profile
+    }
+
+    /// A small circle of the account's picture, drawn as-is — a tab icon is otherwise tinted
+    /// like a symbol.
+    private static func tabAvatar(from string: String?) async -> UIImage? {
+        guard let string, let url = URL(string: string),
+              let image = await ImageLoader.shared.image(for: url, targetWidth: 84),
+              image.size.width > 0, image.size.height > 0 else { return nil }
+        let side: CGFloat = 28
+        let circle = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+            UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: side, height: side)).addClip()
+            let scale = max(side / image.size.width, side / image.size.height)
+            let width = image.size.width * scale, height = image.size.height * scale
+            image.draw(in: CGRect(x: (side - width) / 2, y: (side - height) / 2, width: width, height: height))
+        }
+        return circle.withRenderingMode(.alwaysOriginal)
+    }
+
     private func stack<Root: View>(_ path: Binding<[Destination]>,
                                    @ViewBuilder root: () -> Root) -> some View {
-        let content = root()
-        return NavigationStack(path: path) {
-            content.navigationDestination(for: Destination.self) { DestinationView(destination: $0) }
+        ZoomNavigationStack(path: path) {
+            root()
+                .background(Color.canvas.ignoresSafeArea())
         }
     }
 

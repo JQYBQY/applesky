@@ -14,10 +14,10 @@ enum HomePane: Hashable {
 /// tab bar stays put.
 ///
 /// Saved threads sit on the left (swipe right to reach them), the masonry feed in the middle,
-/// one post at a time on the right (swipe left). Swiping left once more, on a post in one-post
-/// mode, opens that post's author — the same shortcut a post screen has. The feed and one-post
-/// mode share one `FeedStore`, so the right pane is the same feed you were just scrolling —
-/// same filters, same pagination.
+/// Flow on the right (swipe left) — one post at a time, full screen. Swiping left once more,
+/// on a post in Flow, slides that post's author in under your finger — the same shortcut a
+/// post screen has. The feed and Flow share one `FeedStore`, so the right pane is the same
+/// feed you were just scrolling — same filters, same pagination.
 struct HomePager: View {
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
@@ -25,6 +25,9 @@ struct HomePager: View {
     @State private var interactions = InteractionStore.shared
 
     @State private var store: FeedStore?
+    /// One-post mode reads Home's feed until you give it feeds of its own; then it gets this,
+    /// with its own place in the feed and its own pagination.
+    @State private var onePostStore: FeedStore?
     @State private var visible = VisibleCards()
     @State private var pane: HomePane? = .feed
     /// Which post one-post mode is on; re-synced to the feed each time you head there.
@@ -35,6 +38,11 @@ struct HomePager: View {
     @State private var onePostCommentsOpen = false
 
     private var current: HomePane { pane ?? .feed }
+
+    /// Whichever feed one-post mode is reading right now.
+    private var immersiveStore: FeedStore? {
+        settings.onePostHasOwnFeeds ? (onePostStore ?? store) : store
+    }
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -69,8 +77,8 @@ struct HomePager: View {
         .scrollDisabled(onePostCommentsOpen)
         // Past the last pane there's nowhere left for the scroll view to go, so a left swipe
         // on one-post mode is this gesture's alone: it opens the post's author.
-        .pagerSwipe(canStep: { $0 == .next && current == .immersive && onePostAuthor != nil && onePostAtLastImage && !onePostCommentsOpen },
-                    onStep: { _ in openOnePostAuthor() })
+        .interactiveProfilePush(
+            actor: current == .immersive && onePostAtLastImage && !onePostCommentsOpen ? onePostAuthor : nil)
         // Every pane brings its own header, so the stack's bar would only be in the way.
         .toolbar(.hidden, for: .navigationBar)
         // The comments panel runs to the bottom of the screen, where the tab bar would sit on it.
@@ -78,14 +86,24 @@ struct HomePager: View {
         .ignoresSafeArea(edges: .horizontal)
         .onChange(of: pane) { _, new in
             if new == .threads { threadsReached = true }
+            if router.showingQuickSettings {
+                withAnimation(.snappy(duration: 0.18)) {
+                    router.showingQuickSettings = false
+                }
+            }
         }
         .onScrollPhaseChange { _, phase in
             guard phase != .idle else { return }
             // Everything the side panes need happens as the swipe *begins*, while they're
-            // still off screen: one-post mode re-points at the card you were looking at, so
+            // still off screen: Flow re-points at the card you were looking at, so
             // it's already on that post when it comes into view instead of scrolling there.
             syncOnePost()
             threadsReached = true
+            if router.showingQuickSettings {
+                withAnimation(.snappy(duration: 0.18)) {
+                    router.showingQuickSettings = false
+                }
+            }
         }
         // Tapping Home again: out of any pushed screen, back to the feed pane. The feed
         // itself scrolls to the top.
@@ -97,6 +115,7 @@ struct HomePager: View {
             let s = store ?? FeedStore(session: session, settings: settings)
             if store == nil { store = s }
             if s.items.isEmpty { await s.refresh() }
+            if settings.onePostHasOwnFeeds, onePostStore == nil { reloadOnePostFeed() }
         }
     }
 
@@ -105,9 +124,7 @@ struct HomePager: View {
     @ViewBuilder
     private var feedPane: some View {
         if let store {
-            FeedScreen(store: store, visible: visible,
-                       showOnePost: { move(to: .immersive) },
-                       showThreads: { move(to: .threads) })
+            FeedScreen(store: store, visible: visible)
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -115,12 +132,14 @@ struct HomePager: View {
 
     @ViewBuilder
     private var immersivePane: some View {
-        if let store {
+        if let immersiveStore {
             // Only active while it's the pane showing *and* nothing is pushed over it — a
             // profile opened from a post shouldn't have the video playing underneath.
-            ImmersiveFeedPane(store: store, currentId: $immersiveId,
+            ImmersiveFeedPane(store: immersiveStore, currentId: $immersiveId,
                               isActive: current == .immersive && router.homePath.isEmpty,
-                              commentsOpen: $onePostCommentsOpen) { move(to: .feed) }
+                              commentsOpen: $onePostCommentsOpen,
+                              close: { move(to: .feed) },
+                              onFeedChange: reloadOnePostFeed)
         } else {
             Color.black
         }
@@ -142,30 +161,45 @@ struct HomePager: View {
         withAnimation(.smooth(duration: 0.3)) { pane = target }
     }
 
+    /// One-post mode's feeds changed: it gets its own store, or goes back to Home's.
+    private func reloadOnePostFeed() {
+        guard settings.onePostHasOwnFeeds else {
+            onePostStore = nil
+            syncOnePost()
+            return
+        }
+        let s = FeedStore(session: session, settings: settings, channel: .onePost)
+        onePostStore = s
+        Task {
+            await s.refresh()
+            // The post you were on belongs to the feed you just left.
+            immersiveId = s.shownItems.first?.id
+        }
+    }
+
     /// Author of the post one-post mode is showing.
     private var onePostAuthor: String? {
-        guard let store, let immersiveId else { return nil }
-        return store.items.first { $0.id == immersiveId }?.post.author.did
+        guard let store = immersiveStore, let immersiveId else { return nil }
+        // Same list Flow renders — `items` still holds filtered-out posts.
+        return store.shownItems.first { $0.id == immersiveId }?.post.author.did
     }
 
     /// True when the post one-post mode is showing has no more images to its right. Only then
     /// does a left swipe mean its author; before that it's the next image.
     private var onePostAtLastImage: Bool {
-        guard let store, let immersiveId,
-              let post = store.items.first(where: { $0.id == immersiveId })?.post else { return true }
+        guard let store = immersiveStore, let immersiveId,
+              let post = store.shownItems.first(where: { $0.id == immersiveId })?.post else { return true }
         let count = PostMedia.from(post)?.items.count ?? 1
         return count <= 1 || OnePostImages.shared.position(for: post.uri) >= count - 1
-    }
-
-    private func openOnePostAuthor() {
-        if let author = onePostAuthor { router.push(.profile(actor: author)) }
     }
 
     /// Puts one-post mode on the topmost card you can actually see in the feed. Only while
     /// you're on the feed — once you're in one-post mode, paging there is what moves it.
     private func syncOnePost() {
-        guard current != .immersive, let store else { return }
-        let items = store.items.filter { !interactions.isHidden($0.post.uri) }
+        // Only while one-post mode is reading the same feed; with feeds of its own it keeps
+        // its own place.
+        guard !settings.onePostHasOwnFeeds, current != .immersive, let store else { return }
+        let items = store.shownItems
         guard let id = items.first(where: { visible.uris.contains($0.post.uri) })?.id ?? items.first?.id
         else { return }
         immersiveId = id

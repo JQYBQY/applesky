@@ -1,10 +1,12 @@
 import SwiftUI
+import UIKit
 
 @main
 struct AppleSkyApp: App {
     @State private var session: SessionStore
     @State private var settings: AppSettings
     @State private var router = Router()
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         // UI tests launch with clean preferences so persisted state can't leak between runs.
@@ -14,6 +16,12 @@ struct AppleSkyApp: App {
         }
         _session = State(initialValue: SessionStore())
         _settings = State(initialValue: AppSettings())
+        // Lists, collections and scroll views pick up the pink canvas instead of system white.
+        if let canvas = UIColor(named: "Canvas") {
+            UITableView.appearance().backgroundColor = canvas
+            UICollectionView.appearance().backgroundColor = canvas
+            UIScrollView.appearance().backgroundColor = canvas
+        }
     }
 
     var body: some Scene {
@@ -22,13 +30,23 @@ struct AppleSkyApp: App {
                 .environment(session)
                 .environment(settings)
                 .environment(router)
+                .scrollBounceBehavior(.always, axes: .vertical)
                 .preferredColorScheme(settings.theme.colorScheme)
+                .background(Color.canvas.ignoresSafeArea())
                 .task(priority: .background) {
                     settings.accountDid = session.activeDid
+                    InteractionStore.shared.activate(did: session.activeDid)
+                    session.syncVault()
                     await ImageLoader.shared.trimDisk()
                 }
                 .onChange(of: session.activeDid) { _, did in
                     settings.accountDid = did
+                    InteractionStore.shared.activate(did: did)
+                }
+                // Going to the background is the last dependable moment to refresh the
+                // session backup file — it's what a re-signed update installs restores from.
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .background { session.syncVault() }
                 }
                 // applesky:// and at:// links from other apps, and anything the system
                 // hands us that we know how to show natively.

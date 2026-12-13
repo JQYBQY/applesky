@@ -58,11 +58,55 @@ enum BskyAPI {
         try await t.get("app.bsky.feed.getQuotes", params: ["uri": uri, "limit": "30", "cursor": cursor])
     }
 
+    struct LikesResponse: Decodable, Sendable {
+        var cursor: String?
+        var likes: [Like]
+        struct Like: Decodable, Sendable {
+            var actor: ProfileViewBasic
+            var createdAt: String?
+            var indexedAt: String?
+        }
+    }
+
+    /// Up to 100 most recent likes — used to find people you follow who liked a post.
+    static func likes(_ t: XRPCTransport, uri: String, limit: Int = 100) async throws -> LikesResponse {
+        try await t.get("app.bsky.feed.getLikes",
+                        params: ["uri": uri, "limit": String(min(100, max(1, limit)))])
+    }
+
+    struct RepostedByResponse: Decodable, Sendable {
+        var cursor: String?
+        var repostedBy: [ProfileViewBasic]
+    }
+
+    static func repostedBy(_ t: XRPCTransport, uri: String, limit: Int = 100) async throws -> RepostedByResponse {
+        try await t.get("app.bsky.feed.getRepostedBy",
+                        params: ["uri": uri, "limit": String(min(100, max(1, limit)))])
+    }
+
     struct GeneratorResponse: Decodable, Sendable { var view: GeneratorView }
 
     static func feedGenerator(_ t: XRPCTransport, uri: String) async throws -> GeneratorView {
         let r: GeneratorResponse = try await t.get("app.bsky.feed.getFeedGenerator", params: ["feed": uri])
         return r.view
+    }
+
+    struct GeneratorsResponse: Decodable, Sendable { var feeds: [GeneratorView] }
+
+    /// Several feed generators in one request.
+    static func feedGenerators(_ t: XRPCTransport, uris: [String]) async throws -> [GeneratorView] {
+        guard !uris.isEmpty else { return [] }
+        let r: GeneratorsResponse = try await t.getWithRepeatedParam("app.bsky.feed.getFeedGenerators",
+                                                                     name: "feeds", values: uris)
+        return r.feeds
+    }
+
+    /// Bluesky's feed directory: the popular feeds, or the ones matching a search.
+    static func popularFeeds(_ t: XRPCTransport, query: String? = nil, limit: Int = 25) async throws -> [GeneratorView] {
+        struct R: Decodable { var feeds: [GeneratorView] }
+        let r: R = try await t.get("app.bsky.unspecced.getPopularFeedGenerators",
+                                   params: ["query": query, "limit": String(limit)])
+        return r.feeds
     }
 
     struct SuggestedFeedsResponse: Decodable, Sendable { var feeds: [GeneratorView] }
@@ -96,9 +140,11 @@ enum BskyAPI {
     struct PostSearchResponse: Decodable, Sendable { var cursor: String?; var posts: [PostView] }
 
     static func searchPosts(_ t: XRPCTransport, q: String, tag: String? = nil, sort: String = "latest",
+                            url: String? = nil, domain: String? = nil,
                             limit: Int = 25, cursor: String? = nil) async throws -> PostSearchResponse {
         try await t.get("app.bsky.feed.searchPosts",
-                        params: ["q": q, "tag": tag, "sort": sort, "limit": String(limit), "cursor": cursor])
+                        params: ["q": q, "tag": tag, "sort": sort, "url": url, "domain": domain,
+                                 "limit": String(limit), "cursor": cursor])
     }
 
     // MARK: Profiles & graph
@@ -171,6 +217,13 @@ enum BskyAPI {
                                           rkey: rkey, validate: collection.hasPrefix("app.bsky") ? nil : false))
     }
 
+    struct RecordResponse: Decodable, Sendable { var uri: String; var cid: String?; var value: JSONValue }
+
+    static func record(_ t: XRPCTransport, repo: String, collection: String, rkey: String) async throws -> RecordResponse {
+        try await t.get("com.atproto.repo.getRecord",
+                        params: ["repo": repo, "collection": collection, "rkey": rkey])
+    }
+
     static func putRecord(_ t: XRPCTransport, repo: String, collection: String, rkey: String,
                           record: JSONValue) async throws -> CreateRecordResponse {
         struct In: Encodable {
@@ -241,6 +294,68 @@ enum BskyAPI {
         try await deleteRecord(t, repo: at.did, collection: at.collection, rkey: at.rkey)
     }
 
+    // MARK: Live status
+
+    /// Hosts Bluesky's Live Now feature accepts for the required stream link. Statuses without
+    /// an allowed-host embed are written fine, but bsky.app won't show them to anyone else.
+    static let liveAllowedHosts: Set<String> = [
+        "twitch.tv", "www.twitch.tv",
+        "youtube.com", "www.youtube.com", "youtu.be", "m.youtube.com",
+        "stream.place", "www.stream.place",
+        "bluecast.app", "www.bluecast.app",
+        "substack.com", "www.substack.com",
+        "beehiiv.com", "www.beehiiv.com",
+        "nba.com", "www.nba.com",
+        "espn.com", "www.espn.com",
+        "skylight.social", "www.skylight.social",
+    ]
+
+    /// Whether `url`'s host is one Bluesky will display as Live Now.
+    static func isAllowedLiveHost(_ url: URL) -> Bool {
+        guard let host = url.host()?.lowercased() else { return false }
+        if liveAllowedHosts.contains(host) { return true }
+        // Allow subdomains of the known roots (e.g. foo.substack.com).
+        return liveAllowedHosts.contains { root in
+            let bare = root.hasPrefix("www.") ? String(root.dropFirst(4)) : root
+            return host == bare || host.hasSuffix("." + bare)
+        }
+    }
+
+    /// Puts `app.bsky.actor.status` at rkey `self`. Optional link fields become the external
+    /// embed Bluesky viewers need to see the badge.
+    static func setLiveStatus(_ t: XRPCTransport, did: String, durationMinutes: Int,
+                              linkURI: String? = nil, linkTitle: String = "",
+                              linkDescription: String = "", linkThumb: Data? = nil) async throws {
+        var record: [String: JSONValue] = [
+            "$type": .string("app.bsky.actor.status"),
+            "status": .string("app.bsky.actor.status#live"),
+            "createdAt": .string(isoNow()),
+            "durationMinutes": .number(Double(max(1, durationMinutes))),
+        ]
+        if let linkURI {
+            var external: [String: JSONValue] = [
+                "uri": .string(linkURI),
+                "title": .string(linkTitle),
+                "description": .string(linkDescription),
+            ]
+            if let thumb = linkThumb,
+               let blob = try? await uploadBlob(t, data: thumb, mimeType: "image/jpeg") {
+                external["thumb"] = blob
+            }
+            record["embed"] = .object([
+                "$type": .string("app.bsky.embed.external"),
+                "external": .object(external),
+            ])
+        }
+        _ = try await putRecord(t, repo: did, collection: "app.bsky.actor.status", rkey: "self",
+                                record: .object(record))
+    }
+
+    /// Clears Live Now by deleting the singleton status record.
+    static func clearLiveStatus(_ t: XRPCTransport, did: String) async throws {
+        try await deleteRecord(t, repo: did, collection: "app.bsky.actor.status", rkey: "self")
+    }
+
     // MARK: Reporting
 
     static func reportPost(_ t: XRPCTransport, uri: String, cid: String, reasonType: String) async throws {
@@ -280,6 +395,37 @@ enum BskyAPI {
     static func putPreferences(_ t: XRPCTransport, preferences: [JSONValue]) async throws {
         struct In: Encodable { var preferences: [JSONValue] }
         _ = try await t.post("app.bsky.actor.putPreferences", input: In(preferences: preferences), as: EmptyResponse.self)
+    }
+
+    /// Adds a feed to the account's saved feeds, so every client you use has it. Preferences are
+    /// written back whole, and every other preference is passed through untouched.
+    static func saveFeed(_ t: XRPCTransport, uri: String) async throws {
+        let item: JSONValue = .object([
+            "type": .string("feed"),
+            "value": .string(uri),
+            "pinned": .bool(true),
+            "id": .string(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()),
+        ])
+        var preferences = try await preferences(t)
+        var saved = false
+        preferences = preferences.map { pref in
+            guard pref["$type"]?.stringValue == "app.bsky.actor.defs#savedFeedsPrefV2",
+                  var fields = pref.objectValue else { return pref }
+            saved = true
+            var items = pref["items"]?.arrayValue ?? []
+            // Already saved: leave the account's list exactly as it is.
+            guard !items.contains(where: { $0["value"]?.stringValue == uri }) else { return pref }
+            items.append(item)
+            fields["items"] = .array(items)
+            return .object(fields)
+        }
+        if !saved {
+            preferences.append(.object([
+                "$type": .string("app.bsky.actor.defs#savedFeedsPrefV2"),
+                "items": .array([item]),
+            ]))
+        }
+        try await putPreferences(t, preferences: preferences)
     }
 
     // MARK: Notifications
@@ -352,14 +498,40 @@ enum BskyAPI {
 
     struct ConvosResponse: Decodable, Sendable { var cursor: String?; var convos: [ConvoView] }
 
-    static func listConvos(_ t: XRPCTransport, cursor: String? = nil) async throws -> ConvosResponse {
-        try await t.get("chat.bsky.convo.listConvos", params: ["limit": "50", "cursor": cursor])
+    /// `status` narrows to "request" or "accepted"; `readState` to "unread", which is all the
+    /// messages badge needs.
+    static func listConvos(_ t: XRPCTransport, cursor: String? = nil, status: String? = nil,
+                           readState: String? = nil) async throws -> ConvosResponse {
+        try await t.get("chat.bsky.convo.listConvos",
+                        params: ["limit": "50", "cursor": cursor, "status": status, "readState": readState])
+    }
+
+    /// Who may start a conversation with you: "all", "following" or "none". Missing declaration
+    /// means the server default, which is people you follow.
+    static func chatAllowIncoming(_ t: XRPCTransport, did: String) async throws -> String {
+        let r = try await record(t, repo: did, collection: "chat.bsky.actor.declaration", rkey: "self")
+        return r.value["allowIncoming"]?.stringValue ?? "following"
+    }
+
+    static func setChatAllowIncoming(_ t: XRPCTransport, did: String, value: String) async throws {
+        let declaration: JSONValue = .object([
+            "$type": .string("chat.bsky.actor.declaration"),
+            "allowIncoming": .string(value),
+        ])
+        _ = try await putRecord(t, repo: did, collection: "chat.bsky.actor.declaration",
+                                rkey: "self", record: declaration)
     }
 
     struct MessagesResponse: Decodable, Sendable { var cursor: String?; var messages: [MessageView] }
 
     static func messages(_ t: XRPCTransport, convoId: String, cursor: String? = nil) async throws -> MessagesResponse {
         try await t.get("chat.bsky.convo.getMessages", params: ["convoId": convoId, "limit": "50", "cursor": cursor])
+    }
+
+    static func convo(_ t: XRPCTransport, convoId: String) async throws -> ConvoView {
+        struct R: Decodable { var convo: ConvoView }
+        let r: R = try await t.get("chat.bsky.convo.getConvo", params: ["convoId": convoId])
+        return r.convo
     }
 
     static func convoForMembers(_ t: XRPCTransport, members: [String]) async throws -> ConvoView {

@@ -29,9 +29,32 @@ struct LoginScreen: View {
     // Sign-up
     @State private var showingSignUp = false
 
+    /// The remembered account being signed back in.
+    @State private var continuing: String?
+
     var body: some View {
         NavigationStack {
             Form {
+                if let ended = session.endedSession {
+                    Section {
+                        Label("Your session for @\(ended.handle) ended. Tap the account below to pick up where you left off.",
+                              systemImage: "clock.arrow.circlepath")
+                            .font(.subheadline)
+                    }
+                }
+
+                if !rememberedLogins.isEmpty {
+                    Section {
+                        ForEach(rememberedLogins) { login in
+                            savedLoginRow(login)
+                        }
+                    } header: {
+                        Text("On this device")
+                    } footer: {
+                        Text("Swipe an account to remove it from this device.")
+                    }
+                }
+
                 Section {
                     HStack(spacing: 10) {
                         TextField("you.bsky.social", text: $identifier)
@@ -125,7 +148,89 @@ struct LoginScreen: View {
             }
             .sheet(isPresented: $showingSignUp) { SignUpScreen() }
             .onChange(of: identifier) { _, typed in suggest(typed) }
-            .onDisappear { lookup?.cancel() }
+            .onDisappear {
+                lookup?.cancel()
+                session.endedSession = nil
+            }
+        }
+    }
+
+    // MARK: Remembered accounts
+
+    /// Accounts remembered on this phone that aren't signed in right now, the one whose session
+    /// just ended first.
+    private var rememberedLogins: [SavedLogin] {
+        let signedIn = Set(session.accounts.map(\.did))
+        var logins = session.savedLogins.filter { !signedIn.contains($0.did) }
+        if let ended = session.endedSession, let i = logins.firstIndex(where: { $0.did == ended.did }) {
+            logins.insert(logins.remove(at: i), at: 0)
+        }
+        return logins
+    }
+
+    private func savedLoginRow(_ login: SavedLogin) -> some View {
+        Button {
+            Task { await continueAs(login) }
+        } label: {
+            HStack(spacing: 12) {
+                AvatarView(url: login.avatar, size: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("@\(login.handle)")
+                        .font(.body.weight(.semibold))
+                        .lineLimit(1)
+                    Text(login.appPassword != nil ? "Signs in instantly" : "Continue with your server's sign-in")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if continuing == login.did {
+                    ProgressView()
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .swipeActions {
+            Button("Remove", role: .destructive) { session.forgetLogin(did: login.did) }
+        }
+        .accessibilityLabel("Continue as @\(login.handle)")
+        .accessibilityIdentifier("saved-login")
+    }
+
+    /// One tap back in: straight in with a saved app password, otherwise the browser sign-in with
+    /// the account already filled in.
+    private func continueAs(_ login: SavedLogin) async {
+        error = nil
+        continuing = login.did
+        defer { continuing = nil }
+        if login.appPassword != nil {
+            busy = true
+            do {
+                let signedIn = try await session.signInSilently(login)
+                busy = false
+                if signedIn {
+                    finishLogin()
+                    return
+                }
+            } catch {
+                busy = false
+                self.error = friendlyError(error)
+                return
+            }
+        }
+        picked = login.handle
+        identifier = login.handle
+        if login.authType == .appPassword {
+            // Its password was turned down or never kept: ask for it again, everything else filled in.
+            service = login.service.absoluteString
+            showFallback = true
+        } else {
+            await signInOAuth()
         }
     }
 
@@ -199,6 +304,7 @@ struct LoginScreen: View {
     }
 
     private func finishLogin() {
+        session.endedSession = nil
         InteractionStore.shared.reset()
         BoardsStore.shared.reset()
         SavedThreadsStore.shared.reset()

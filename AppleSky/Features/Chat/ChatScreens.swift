@@ -1,59 +1,107 @@
 import SwiftUI
 
-/// DM conversation list with message requests (artsky ChatModal parity).
+/// The DM inbox: conversations, message requests waiting to be accepted, a way to start a new
+/// one, and the setting that decides who can send you a request in the first place.
 struct ChatListScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
-    @Environment(\.dismiss) private var dismiss
     @State private var convos: [ConvoView] = []
     @State private var loading = false
     @State private var error: String?
-    @State private var openConvo: ConvoView?
+    @State private var showingNewMessage = false
+    /// Picked in the new-message sheet; opened once that sheet is out of the way.
+    @State private var pendingConvo: ConvoView?
+    @State private var inbox: Inbox = .messages
+    @State private var allowIncoming: String?
+    /// Requests currently being accepted or deleted.
+    @State private var working: Set<String> = []
+
+    private enum Inbox: Hashable { case messages, requests }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if !session.isLoggedIn {
-                    SignInPrompt(feature: "Chat")
-                } else if let error, convos.isEmpty {
-                    ErrorRetryView(message: error) { await load() }
-                } else if convos.isEmpty && loading {
-                    ProgressView()
-                } else if convos.isEmpty {
-                    ContentUnavailableView("No conversations", systemImage: "bubble.left.and.bubble.right",
-                                           description: Text("Start a chat from someone's profile."))
-                } else {
-                    list
+        Group {
+            if !session.isLoggedIn {
+                SignInPrompt(feature: "Messages")
+            } else if let error, convos.isEmpty {
+                ErrorRetryView(message: error) { await load() }
+            } else if convos.isEmpty && loading {
+                ProgressView()
+            } else {
+                list
+            }
+        }
+        .navigationTitle("Messages")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if session.isLoggedIn {
+                ToolbarItem(placement: .topBarTrailing) { privacyMenu }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingNewMessage = true
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                    }
+                    .accessibilityLabel("New message")
                 }
             }
-            .navigationTitle("Chat")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-            }
-            .navigationDestination(item: $openConvo) { convo in
-                ConvoScreen(convoId: convo.id, title: peerName(convo))
-            }
-            .task { await load() }
         }
+        .sheet(isPresented: $showingNewMessage) {
+            // Pushing while the sheet is still on its way out drops the push.
+            if let pending = pendingConvo {
+                pendingConvo = nil
+                open(pending)
+            }
+        } content: {
+            NewMessageSheet { pendingConvo = $0 }
+        }
+        .task {
+            await load()
+            await loadPrivacy()
+        }
+    }
+
+    private func open(_ convo: ConvoView) {
+        router.push(.convo(id: convo.id, title: peerName(convo)))
     }
 
     private var requests: [ConvoView] { convos.filter { $0.status == "request" } }
     private var accepted: [ConvoView] { convos.filter { $0.status != "request" } }
+    private var shown: [ConvoView] { inbox == .requests ? requests : accepted }
 
     private var list: some View {
-        List {
+        VStack(spacing: 0) {
+            // Requests get their own side of the inbox the moment there are any, so they can't be
+            // missed among the conversations you already keep.
             if !requests.isEmpty {
-                Section("Message requests") {
-                    ForEach(requests) { convo in row(convo) }
+                Picker("Inbox", selection: $inbox) {
+                    Text("Messages").tag(Inbox.messages)
+                    Text("Requests (\(requests.count))").tag(Inbox.requests)
                 }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
             }
-            Section {
-                ForEach(accepted) { convo in row(convo) }
+            List {
+                if shown.isEmpty {
+                    emptyState
+                        .listRowSeparator(.hidden)
+                }
+                ForEach(shown) { convo in row(convo) }
             }
+            .listStyle(.plain)
+            .refreshable { await load() }
         }
-        .listStyle(.plain)
-        .refreshable { await load() }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if inbox == .requests {
+            ContentUnavailableView("No message requests", systemImage: "tray",
+                                   description: Text("Messages from people you don't follow wait here."))
+        } else {
+            ContentUnavailableView("No conversations", systemImage: "bubble.left.and.bubble.right",
+                                   description: Text("Tap the pencil to message someone, or start from their profile."))
+        }
     }
 
     private func peer(_ convo: ConvoView) -> ProfileViewBasic? {
@@ -65,43 +113,30 @@ struct ChatListScreen: View {
     }
 
     private func row(_ convo: ConvoView) -> some View {
-        Button {
-            openConvo = convo
-        } label: {
-            HStack(spacing: 10) {
-                AvatarView(url: peer(convo)?.avatar, size: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(peerName(convo)).font(.subheadline.weight(.medium)).lineLimit(1)
-                        if convo.muted == true {
-                            Image(systemName: "speaker.slash.fill").font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(relativeTime(convo.lastMessage?.sentAt)).font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Text(convo.lastMessage?.isDeleted == true ? "Message deleted" : (convo.lastMessage?.text ?? ""))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                open(convo)
+            } label: {
+                preview(convo)
+            }
+            .buttonStyle(.plain)
+
+            // A request is answered here rather than behind a swipe, the way it is on Instagram.
+            if convo.status == "request" {
+                HStack(spacing: 10) {
+                    Button("Accept") { Task { await accept(convo) } }
+                        .buttonStyle(.borderedProminent)
+                    Button("Delete") { Task { await leave(convo) } }
+                        .buttonStyle(.bordered)
+                    if working.contains(convo.id) { ProgressView() }
+                    Spacer(minLength: 0)
                 }
-                if let unread = convo.unreadCount, unread > 0 {
-                    Text("\(unread)")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.accentColor, in: Capsule())
-                        .foregroundStyle(.white)
-                }
+                .controlSize(.small)
+                .padding(.leading, 54)
             }
         }
-        .buttonStyle(.plain)
         .swipeActions {
-            Button("Leave", role: .destructive) {
-                Task {
-                    try? await session.withChatRetry { t in try await BskyAPI.leaveConvo(t, convoId: convo.id) }
-                    convos.removeAll { $0.id == convo.id }
-                }
-            }
+            Button("Delete", role: .destructive) { Task { await leave(convo) } }
             Button(convo.muted == true ? "Unmute" : "Mute") {
                 Task {
                     try? await session.withChatRetry { t in
@@ -111,15 +146,77 @@ struct ChatListScreen: View {
                 }
             }
             if convo.status == "request" {
-                Button("Accept") {
-                    Task {
-                        try? await session.withChatRetry { t in try await BskyAPI.acceptConvo(t, convoId: convo.id) }
-                        await load()
-                    }
-                }
-                .tint(.green)
+                Button("Accept") { Task { await accept(convo) } }
+                    .tint(.green)
             }
         }
+    }
+
+    private func preview(_ convo: ConvoView) -> some View {
+        HStack(spacing: 10) {
+            AvatarView(url: peer(convo)?.avatar, size: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(peerName(convo)).font(.subheadline.weight(.medium)).lineLimit(1)
+                    if convo.muted == true {
+                        Image(systemName: "speaker.slash.fill").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(relativeTime(convo.lastMessage?.sentAt)).font(.caption2).foregroundStyle(.secondary)
+                }
+                Text(convo.lastMessage?.isDeleted == true ? "Message deleted" : (convo.lastMessage?.text ?? ""))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            if let unread = convo.unreadCount, unread > 0 {
+                Text("\(unread)")
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor, in: Capsule())
+                    .foregroundStyle(.white)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    /// Who can start a conversation with you — what decides whether a message even becomes a
+    /// request. It lives on your account, so it follows you to any client.
+    private var privacyMenu: some View {
+        Menu {
+            Picker("Who can message you", selection: Binding(get: { allowIncoming ?? "following" },
+                                                             set: { setPrivacy($0) })) {
+                Text("Everyone").tag("all")
+                Text("People I follow").tag("following")
+                Text("No one").tag("none")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .accessibilityLabel("Who can message you")
+    }
+
+    // MARK: Actions
+
+    private func accept(_ convo: ConvoView) async {
+        working.insert(convo.id)
+        defer { working.remove(convo.id) }
+        do {
+            try await session.withChatRetry { t in try await BskyAPI.acceptConvo(t, convoId: convo.id) }
+            await load()
+            if requests.isEmpty { inbox = .messages }
+        } catch {
+            self.error = friendlyError(error)
+        }
+    }
+
+    private func leave(_ convo: ConvoView) async {
+        working.insert(convo.id)
+        defer { working.remove(convo.id) }
+        try? await session.withChatRetry { t in try await BskyAPI.leaveConvo(t, convoId: convo.id) }
+        convos.removeAll { $0.id == convo.id }
+        if requests.isEmpty { inbox = .messages }
     }
 
     private func load() async {
@@ -133,6 +230,121 @@ struct ChatListScreen: View {
             self.error = friendlyError(error)
         }
     }
+
+    private func loadPrivacy() async {
+        guard let did = session.activeDid else { return }
+        let stored = try? await session.withAuthRetry { t in try await BskyAPI.chatAllowIncoming(t, did: did) }
+        allowIncoming = stored ?? "following"
+    }
+
+    private func setPrivacy(_ value: String) {
+        let previous = allowIncoming
+        allowIncoming = value
+        Task {
+            guard let did = session.activeDid else { return }
+            do {
+                try await session.withAuthRetry { t in
+                    try await BskyAPI.setChatAllowIncoming(t, did: did, value: value)
+                }
+            } catch {
+                allowIncoming = previous
+                self.error = friendlyError(error)
+            }
+        }
+    }
+}
+
+/// Start a new conversation: the people you follow to begin with, anyone you search for after
+/// that. Someone whose settings don't allow it says so instead of failing quietly.
+struct NewMessageSheet: View {
+    let onOpen: (ConvoView) -> Void
+
+    @Environment(SessionStore.self) private var session
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var follows: [ProfileViewBasic] = []
+    @State private var results: [ProfileViewBasic] = []
+    @State private var lookup: Task<Void, Never>?
+    @State private var opening: String?
+    @State private var error: String?
+
+    private var trimmed: String { query.trimmingCharacters(in: .whitespaces) }
+    private var shown: [ProfileViewBasic] { trimmed.isEmpty ? follows : results }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+                ForEach(shown) { profile in
+                    Button {
+                        Task { await open(profile) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            AvatarView(url: profile.avatar, size: 40)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(profile.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                                Text("@\(profile.handle)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            if opening == profile.did { ProgressView() }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("new-message-person")
+                }
+                if shown.isEmpty, !trimmed.isEmpty {
+                    Text("No one found").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .listStyle(.plain)
+            .searchable(text: $query, prompt: "Search people")
+            .navigationTitle("New message")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+            .task { await loadFollows() }
+            .onChange(of: query) { _, typed in search(typed) }
+            .onDisappear { lookup?.cancel() }
+        }
+    }
+
+    private func loadFollows() async {
+        guard let did = session.activeDid else { return }
+        follows = (try? await session.withAuthRetry { t in try await BskyAPI.follows(t, actor: did) })?.follows ?? []
+    }
+
+    private func search(_ typed: String) {
+        lookup?.cancel()
+        let q = typed.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "@", with: "")
+        guard !q.isEmpty else { results = []; return }
+        lookup = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let found = (try? await BskyAPI.searchActorsTypeahead(session.transport, q: q, limit: 12)) ?? []
+            guard !Task.isCancelled else { return }
+            results = found.filter { $0.did != session.activeDid }
+        }
+    }
+
+    private func open(_ profile: ProfileViewBasic) async {
+        opening = profile.did
+        defer { opening = nil }
+        do {
+            let convo = try await session.withChatRetry { t in
+                try await BskyAPI.convoForMembers(t, members: [profile.did])
+            }
+            onOpen(convo)
+            dismiss()
+        } catch {
+            self.error = friendlyError(error)
+        }
+    }
 }
 
 /// One conversation: message history + composer, light polling while open.
@@ -141,6 +353,10 @@ struct ConvoScreen: View {
     let title: String
 
     @Environment(SessionStore.self) private var session
+    @Environment(Router.self) private var router
+    @Environment(\.scenePhase) private var scenePhase
+    /// Who you're talking to, for the header.
+    @State private var peer: ProfileViewBasic?
     @State private var messages: [MessageView] = []
     @State private var text = ""
     @State private var sending = false
@@ -170,16 +386,50 @@ struct ConvoScreen: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) { header }
+        }
         .safeAreaInset(edge: .bottom) { composer }
         .task {
+            await loadPeer()
             await load()
             try? await session.withChatRetry { t in try await BskyAPI.updateRead(t, convoId: convoId) }
-            // Poll for new messages while the conversation is open.
+            // Poll for new messages while the conversation is open. Quiet conversations
+            // and a backgrounded app back off — the convo catches up the moment you're back.
+            var quietPolls = 0
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(6))
+                try? await Task.sleep(for: .seconds(scenePhase == .active ? (quietPolls >= 3 ? 12 : 6) : 15))
+                guard scenePhase == .active else { continue }
+                let before = messages.count
                 await load()
+                quietPolls = messages.count > before ? 0 : quietPolls + 1
             }
         }
+    }
+
+    /// Their picture and name, in place of the plain title — tapping either opens their profile.
+    private var header: some View {
+        Button {
+            guard let did = peer?.did else { return }
+            router.push(.profile(actor: did))
+        } label: {
+            HStack(spacing: 8) {
+                AvatarView(url: peer?.avatar, size: 28)
+                Text(peer?.name ?? title)
+                    .font(.headline)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(peer == nil)
+        .accessibilityLabel(peer.map { "\($0.name), open profile" } ?? title)
+    }
+
+    private func loadPeer() async {
+        guard peer == nil else { return }
+        let convo = try? await session.withChatRetry { t in try await BskyAPI.convo(t, convoId: convoId) }
+        peer = convo?.members.first { $0.did != session.activeDid } ?? convo?.members.first
     }
 
     private func bubble(_ msg: MessageView) -> some View {

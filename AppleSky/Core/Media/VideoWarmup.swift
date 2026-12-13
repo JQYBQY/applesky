@@ -21,8 +21,8 @@ final class VideoWarmup {
     private var entries: [URL: Entry] = [:]
     /// Players pulling their stream head right now.
     private var warming = 0
-    private let maxWarming = 2
-    private let maxEntries = 4
+    private let maxWarming = 6
+    private let maxEntries = 12
 
     func warm(_ url: URL) {
         guard entries[url] == nil, warming < maxWarming else { return }
@@ -35,7 +35,7 @@ final class VideoWarmup {
         Task { [weak self, player, url] in
             // Long enough to fetch the playlist and first segments; short enough that a
             // burst of warms never stacks decode work.
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await Task.sleep(for: .milliseconds(550))
             guard let self else { return }
             // If the cell took the player while we slept, it's already live on screen and
             // the playback manager owns play/pause now — don't yank it back.
@@ -53,8 +53,11 @@ final class VideoWarmup {
     private func evict() {
         guard entries.count > maxEntries else { return }
         let excess = entries.count - maxEntries
-        for (url, _) in entries.sorted(by: { $0.value.warmedAt < $1.value.warmedAt }).prefix(excess) {
+        for (url, entry) in entries.sorted(by: { $0.value.warmedAt < $1.value.warmedAt }).prefix(excess) {
             entries.removeValue(forKey: url)
+            // Don't leave an orphaned decoder spinning after we drop the handle.
+            entry.player.pause()
+            entry.player.replaceCurrentItem(with: nil)
         }
     }
 }

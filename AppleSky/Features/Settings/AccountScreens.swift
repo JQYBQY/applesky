@@ -464,6 +464,7 @@ private struct DeleteAccountSheet: View {
                 try await BskyAPI.deleteAccount(t, did: did, password: password, token: token)
             }
             await session.logout(did: did)
+            session.forgetLogin(did: did)
             dismiss()
         } catch {
             self.error = friendlyError(error)

@@ -16,8 +16,8 @@ enum ATOAuth {
         var callbackScheme: String { String(redirectURI.prefix(while: { $0 != ":" })) }
 
         static let production = Config(
-            clientId: "https://x1nn1x.github.io/applesky/client-metadata.json",
-            redirectURI: "io.github.x1nn1x:/oauth/callback",
+            clientId: "https://jqybqy.github.io/applesky/client-metadata.json",
+            redirectURI: "io.github.jqybqy:/oauth/callback",
             scope: "atproto transition:generic transition:chat.bsky"
         )
     }
@@ -54,6 +54,8 @@ enum ATOAuth {
         case discoveryFailed(String)
         case badCallback(String)
         case serverError(String)
+        /// The token endpoint refused the grant: the refresh token is expired, revoked or replayed.
+        case invalidGrant(String)
         case identityMismatch
 
         var errorDescription: String? {
@@ -62,6 +64,7 @@ enum ATOAuth {
             case .discoveryFailed(let m): "OAuth discovery failed: \(m)"
             case .badCallback(let m): "Sign-in was interrupted: \(m)"
             case .serverError(let m): m
+            case .invalidGrant(let m): m
             case .identityMismatch: "Identity check failed — the server returned tokens for a different account."
             }
         }
@@ -265,7 +268,9 @@ enum ATOAuth {
         }
         guard (200..<300).contains(status) else {
             let e = try? JSONDecoder().decode(WireErr.self, from: data)
-            throw OAuthError.serverError(e?.error_description ?? e?.error ?? "OAuth request failed (\(status))")
+            let message = e?.error_description ?? e?.error ?? "OAuth request failed (\(status))"
+            if e?.error == "invalid_grant" { throw OAuthError.invalidGrant(message) }
+            throw OAuthError.serverError(message)
         }
         return try JSONDecoder().decode(Out.self, from: data)
     }

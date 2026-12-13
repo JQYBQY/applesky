@@ -29,7 +29,7 @@
 			<string>art.purplesky.applesky.oauth</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>io.github.x1nn1x</string>
+				<string>io.github.jqybqy</string>
 			</array>
 		</dict>
 		<dict>
@@ -56,7 +56,7 @@
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>
-		<string></string>
+		<string>Canvas</string>
 	</dict>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>

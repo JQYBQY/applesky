@@ -104,7 +104,7 @@ struct SettingsScreen: View {
                     Label(copiedVersion ? "Copied “\(AppVersion.full)”" : "Copy version info",
                           systemImage: copiedVersion ? "checkmark" : "doc.on.doc")
                 }
-                Link(destination: URL(string: "https://github.com/x1nn1x/applesky")!) {
+                Link(destination: URL(string: "https://github.com/JQYBQY/applesky")!) {
                     Label("AppleSky on GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
                 }
                 Link(destination: URL(string: "https://github.com/purpleskyart/artsky")!) {
@@ -143,7 +143,13 @@ struct SettingsScreen: View {
         for account in session.accounts {
             await session.logout(did: account.did)
         }
+        session.forgetAllLogins()
+        // Reset before wiping: reset flushes in-memory state to disk, which would
+        // otherwise resurrect the files deleteAllData just removed.
         InteractionStore.shared.reset()
+        InteractionStore.deleteAllData()
+        // The reader's own DeepL key is data too — "clear all data" means it.
+        DeepL.saveKey(nil)
         BoardsStore.shared.reset()
         SavedThreadsStore.shared.reset()
         diskBytes = ImageLoader.diskUsageBytes()
@@ -308,58 +314,66 @@ struct MutedWordsScreen: View {
     }
 }
 
-/// Saved feeds + percentage feed mix (artsky FeedSelector + FeedMix).
+/// Saved feeds + mix for Home and Flow. Adding uses the same popular/search directory as
+/// the feed switcher's "Add a feed" sheet.
 struct FeedManagerScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
-    @State private var addInput = ""
-    @State private var addError: String?
+    @State private var channel: FeedChannel = .home
     @State private var feeds: [FeedSource] = BuiltinFeeds.guestSources
+    @State private var query = ""
+    @State private var results: [GeneratorView] = []
+    @State private var popular: [GeneratorView] = []
+    @State private var lookup: Task<Void, Never>?
+    @State private var link = ""
+    @State private var adding: String?
+    @State private var loading = false
+    @State private var addError: String?
+
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
+    private var shown: [GeneratorView] { trimmedQuery.isEmpty ? popular : results }
 
     var body: some View {
         List {
             Section {
-                Toggle("Enable feed mix", isOn: Binding(get: { settings.feedMixEnabled }, set: { settings.feedMixEnabled = $0 }))
+                Picker("Section", selection: $channel) {
+                    Text("Home").tag(FeedChannel.home)
+                    Text("Flow").tag(FeedChannel.onePost)
+                }
+                .pickerStyle(.segmented)
             } footer: {
-                Text("Blend several feeds into one masonry. Every feed you add takes an even share — two feeds are 50/50 — until you nudge one up or down.")
+                Text(channel == .home
+                     ? "Home blends feeds into the masonry. Two feeds are 50/50 until you nudge one."
+                     : "Flow keeps its own feeds. Changes here stick across launches.")
             }
 
-            if settings.feedMixEnabled {
-                Section("Mix") {
-                    ForEach(settings.activeFeeds, id: \.source.id) { entry in
-                        let share = Binding(
-                            get: { settings.share(of: entry.source) },
-                            set: { settings.setShare($0, for: entry.source) }
-                        )
-                        Stepper(value: share, in: 0...AppSettings.maxShare) {
-                            HStack {
-                                Text(entry.source.label)
-                                Spacer()
-                                Text("\(settings.percent(of: entry.source))%")
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
+            Section("Mix") {
+                ForEach(settings.activeFeeds(for: channel), id: \.source.id) { entry in
+                    let share = Binding(
+                        get: { settings.share(of: entry.source, in: channel) },
+                        set: { settings.setShare($0, for: entry.source, in: channel) }
+                    )
+                    Stepper(value: share, in: 0...AppSettings.maxShare) {
+                        HStack {
+                            Text(entry.source.label)
+                            Spacer()
+                            Text("\(settings.percent(of: entry.source, in: channel))%")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
                         }
                     }
                 }
             }
 
-            Section(settings.feedMixEnabled ? "Add to mix" : "Feeds") {
+            Section("Your feeds") {
                 ForEach(feeds) { feed in
                     Button {
-                        if settings.feedMixEnabled {
-                            // Toggling: on at an even share, or off again.
-                            settings.setShare(settings.share(of: feed) > 0 ? 0 : 1, for: feed)
-                        } else {
-                            settings.selectedFeed = feed
-                        }
+                        settings.toggleFeed(feed, in: channel)
                     } label: {
                         HStack {
                             Text(feed.label)
                             Spacer()
-                            if settings.feedMixEnabled {
-                                if settings.share(of: feed) > 0 { Image(systemName: "checkmark") }
-                            } else if settings.selectedFeed == feed {
+                            if settings.share(of: feed, in: channel) > 0 {
                                 Image(systemName: "checkmark")
                             }
                         }
@@ -369,20 +383,104 @@ struct FeedManagerScreen: View {
             }
 
             Section {
-                TextField("bsky.app feed URL or at:// URI", text: $addInput)
+                TextField("bsky.app feed link or at:// URI", text: $link)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button("Add feed") { Task { await addFeed() } }
-                    .disabled(addInput.trimmingCharacters(in: .whitespaces).isEmpty)
-                if let addError { Text(addError).font(.caption).foregroundStyle(.red) }
+                    .keyboardType(.URL)
+                    .submitLabel(.go)
+                    .onSubmit { Task { await addLink() } }
+                Button("Add from link") { Task { await addLink() } }
+                    .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
+                if let addError {
+                    Text(addError).font(.caption).foregroundStyle(.red)
+                }
             } header: {
-                Text("Add a feed by URL")
+                Text("Paste a link")
+            } footer: {
+                Text(session.isLoggedIn
+                     ? "Feeds you add are saved to your Bluesky account and stay on after you quit the app."
+                     : "Sign in to keep feeds you add on your account.")
+            }
+
+            Section {
+                TextField("Search feeds", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+            } header: {
+                Text("Search feeds")
+            }
+
+            Section {
+                if loading && shown.isEmpty {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                }
+                ForEach(shown) { feed in
+                    discoveryRow(feed)
+                }
+                if !loading, shown.isEmpty, !trimmedQuery.isEmpty {
+                    Text("No feeds found").font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text(trimmedQuery.isEmpty ? "Popular feeds" : "Results")
             }
         }
         .navigationTitle("Feeds & mix")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await loadSaved() }
+        .task {
+            await loadSaved()
+            await loadPopular()
+        }
+        .onChange(of: query) { _, typed in search(typed) }
+        .onDisappear { lookup?.cancel() }
     }
+
+    private func discoveryRow(_ feed: GeneratorView) -> some View {
+        Button {
+            Task { await add(feed) }
+        } label: {
+            HStack(spacing: 10) {
+                CachedImage(url: feed.avatar.flatMap(URL.init(string:)), targetWidth: 80)
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(FeedSource.cleanLabel(feed.displayName))
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                    if let creator = feed.creator {
+                        Text("by @\(creator.handle)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if let description = feed.description, !description.isEmpty {
+                        Text(description)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 0)
+                if adding == feed.uri {
+                    ProgressView()
+                } else if feeds.contains(where: { $0.uri == feed.uri }) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Add \(FeedSource.cleanLabel(feed.displayName))")
+    }
+
+    // MARK: Loading
 
     private func loadSaved() async {
         guard session.isLoggedIn else { return }
@@ -395,21 +493,66 @@ struct FeedManagerScreen: View {
         }
         for uri in uris where !feeds.contains(where: { $0.uri == uri }) {
             if let gen = try? await session.withAuthRetry({ t in try await BskyAPI.feedGenerator(t, uri: uri) }) {
-                feeds.append(FeedSource(kind: .custom, label: gen.displayName ?? "Feed", uri: uri,
-                                        acceptsInteractions: gen.acceptsInteractions))
+                feeds.append(FeedSource.fromGenerator(gen))
             }
         }
     }
 
-    /// Accepts at:// URIs and https://bsky.app/profile/<actor>/feed/<slug> URLs (artsky parity).
-    private func addFeed() async {
+    private func loadPopular() async {
+        guard popular.isEmpty else { return }
+        loading = true
+        defer { loading = false }
+        popular = (try? await session.withAuthRetry { t in try await BskyAPI.popularFeeds(t) }) ?? []
+    }
+
+    private func search(_ typed: String) {
+        lookup?.cancel()
+        let q = typed.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { results = []; return }
+        lookup = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            loading = true
+            defer { loading = false }
+            let found = (try? await session.withAuthRetry { t in
+                try await BskyAPI.popularFeeds(t, query: q)
+            }) ?? []
+            guard !Task.isCancelled else { return }
+            results = found
+        }
+    }
+
+    // MARK: Adding
+
+    private func add(_ feed: GeneratorView) async {
+        adding = feed.uri
+        defer { adding = nil }
+        let source = FeedSource.fromGenerator(feed)
+        if session.isLoggedIn {
+            do {
+                try await session.withAuthRetry { [uri = feed.uri] t in try await BskyAPI.saveFeed(t, uri: uri) }
+            } catch {
+                addError = friendlyError(error)
+                return
+            }
+        }
+        if !feeds.contains(where: { $0.id == source.id }) {
+            feeds.append(source)
+        }
+        if settings.share(of: source, in: channel) == 0 {
+            settings.toggleFeed(source, in: channel)
+        }
         addError = nil
-        let input = addInput.trimmingCharacters(in: .whitespaces)
+    }
+
+    private func addLink() async {
+        addError = nil
+        let input = link.trimmingCharacters(in: .whitespaces)
+        guard !input.isEmpty else { return }
         do {
             var uri = input
             if !input.hasPrefix("at://") {
-                guard let url = URL(string: input),
-                      url.host()?.contains("bsky.app") == true else {
+                guard let url = URL(string: input), url.host()?.contains("bsky.app") == true else {
                     addError = "Enter an at:// URI or a bsky.app feed link"
                     return
                 }
@@ -422,12 +565,11 @@ struct FeedManagerScreen: View {
                     : try await BskyAPI.resolveHandle(session.transport, handle: parts[1])
                 uri = "at://\(did)/app.bsky.feed.generator/\(parts[3])"
             }
-            let gen = try await session.withAuthRetry { [uri] t in try await BskyAPI.feedGenerator(t, uri: uri) }
-            let source = FeedSource(kind: .custom, label: gen.displayName ?? "Feed", uri: uri,
-                                    acceptsInteractions: gen.acceptsInteractions)
-            if !feeds.contains(where: { $0.uri == uri }) { feeds.append(source) }
-            settings.selectedFeed = source
-            addInput = ""
+            let generator = try await session.withAuthRetry { [uri] t in
+                try await BskyAPI.feedGenerator(t, uri: uri)
+            }
+            link = ""
+            await add(generator)
         } catch {
             addError = friendlyError(error)
         }

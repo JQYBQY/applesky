@@ -1,6 +1,11 @@
 import SwiftUI
 import Network
 
+extension Color {
+    /// App page fill — soft pink in light mode instead of stark white, warm near-black in dark.
+    static let canvas = Color("Canvas")
+}
+
 struct AvatarView: View {
     let url: String?
     var size: CGFloat = 36
@@ -11,6 +16,33 @@ struct AvatarView: View {
             .clipShape(Circle())
             .overlay(Circle().strokeBorder(.separator.opacity(0.4), lineWidth: 0.5))
             .accessibilityHidden(true)
+    }
+}
+
+/// NSFW blur notice that stays readable on light art — white type on a dark capsule.
+struct BlurRevealLabel: View {
+    var compact = false
+    /// Flow / full-screen: slightly larger type and a “Tap to reveal” line.
+    var prominent = false
+
+    var body: some View {
+        VStack(spacing: prominent ? 4 : 2) {
+            Image(systemName: "eye.slash")
+                .font(prominent ? .title2 : (compact ? .body : .title3))
+            Text("Sensitive")
+                .font(prominent ? .footnote.weight(.semibold) : (compact ? .caption2.weight(.semibold) : .caption.weight(.semibold)))
+            if prominent {
+                Text("Tap to reveal")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, prominent ? 16 : (compact ? 10 : 12))
+        .padding(.vertical, prominent ? 12 : (compact ? 8 : 10))
+        .background(Color.black.opacity(0.62), in: Capsule())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(prominent ? "Sensitive content, tap to reveal" : "Sensitive content")
     }
 }
 
@@ -28,8 +60,14 @@ struct FollowableAvatar: View {
     private var showsBadge: Bool {
         session.isLoggedIn && author.did != session.activeDid && !following
     }
-    /// The badge keeps a workable hit area without eating the avatar's own tap.
-    private static let badgeHitArea: CGFloat = 26
+    /// The badge keeps a workable hit area without eating the avatar's own tap — held in
+    /// proportion, so a 22pt avatar in a feed card isn't swallowed by its own plus.
+    private var badgeHitArea: CGFloat { max(20, min(28, size * 0.7)) }
+    private var badgeSize: CGFloat { max(13, size * 0.4) }
+    /// The hit area is wider than the plus itself, and centring it in there parked the plus most
+    /// of the way into the picture. This pushes it back down into the corner, just proud of the
+    /// edge, so the face stays visible.
+    private var badgeOffset: CGFloat { (badgeHitArea - badgeSize) / 2 + badgeSize * 0.12 }
 
     var body: some View {
         AvatarView(url: author.avatar, size: size)
@@ -38,22 +76,22 @@ struct FollowableAvatar: View {
                     Button {
                         Task { await interactions.toggleFollow(profile: author, session: session) }
                     } label: {
-                        let badge = max(15, size * 0.45)
                         Image(systemName: "plus")
-                            .font(.system(size: badge * 0.58, weight: .bold))
+                            .font(.system(size: badgeSize * 0.58, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: Self.badgeHitArea, height: Self.badgeHitArea)
+                            .frame(width: badgeHitArea, height: badgeHitArea)
                             .background {
                                 Circle().fill(Color.accentColor)
-                                    .frame(width: badge, height: badge)
+                                    .frame(width: badgeSize, height: badgeSize)
                             }
                             .overlay {
                                 Circle().strokeBorder(.background, lineWidth: 1.5)
-                                    .frame(width: badge, height: badge)
+                                    .frame(width: badgeSize, height: badgeSize)
                             }
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .offset(x: badgeOffset, y: badgeOffset)
                     .transition(.scale.combined(with: .opacity))
                     .animation(.snappy(duration: 0.2), value: following)
                     .accessibilityLabel("Follow \(author.handle)")
@@ -103,20 +141,26 @@ struct OfflineBanner: View {
     }
 }
 
-/// An empty state you can still pull down on. `ContentUnavailableView` on its own does not
-/// scroll, so a section with nothing in it would be the one place refresh stopped working.
+extension View {
+    /// Keep a short page centred while letting it rubber-band at either edge.
+    func scrollablePlaceholder() -> some View {
+        GeometryReader { viewport in
+            ScrollView {
+                self.frame(maxWidth: .infinity, minHeight: viewport.size.height)
+            }
+            .scrollBounceBehavior(.always, axes: .vertical)
+        }
+    }
+}
+
+/// An empty state that also supports pull to refresh.
 struct RefreshablePlaceholder<Content: View>: View {
     let refresh: () async -> Void
     @ViewBuilder let content: Content
 
     var body: some View {
-        ScrollView {
-            content
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 420)
-        }
-        .scrollBounceBehavior(.always)
-        .refreshable { await refresh() }
+        content.scrollablePlaceholder()
+            .refreshable { await refresh() }
     }
 }
 
@@ -133,6 +177,7 @@ struct ErrorRetryView: View {
             Button("Retry") { Task { await retry() } }
                 .buttonStyle(.glassProminent)
         }
+        .scrollablePlaceholder()
     }
 }
 
@@ -150,6 +195,7 @@ struct SignInPrompt: View {
             Button("Sign in") { router.showingLogin = true }
                 .buttonStyle(.glassProminent)
         }
+        .scrollablePlaceholder()
     }
 }
 
@@ -203,5 +249,127 @@ struct LiveBadge: View {
             .padding(.vertical, 1)
             .background(.red, in: RoundedRectangle(cornerRadius: 3))
             .accessibilityLabel("Live now")
+    }
+}
+
+/// Posts a text reply to `post` (as a child of it, keeping the thread's root). Used by
+/// the thread composer and the one-column inline reply field.
+enum PostReply {
+    @MainActor
+    static func send(_ raw: String, to post: PostView, session: SessionStore) async throws {
+        guard let did = session.activeDid else { return }
+        let text = raw.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return }
+        let rootRef = post.record?.reply?.root ?? StrongRef(uri: post.uri, cid: post.cid)
+        let transport = session.transport
+        let facets = await RichText.detectFacets(in: text) { handle in
+            try? await BskyAPI.resolveHandle(transport, handle: handle)
+        }
+        var record: [String: JSONValue] = [
+            "$type": .string("app.bsky.feed.post"),
+            "text": .string(text),
+            "createdAt": .string(isoNow()),
+            "langs": .array(PostLanguages.current.map { .string($0) }),
+            "reply": .object([
+                "root": .object(["uri": .string(rootRef.uri), "cid": .string(rootRef.cid)]),
+                "parent": .object(["uri": .string(post.uri), "cid": .string(post.cid)]),
+            ]),
+        ]
+        if !facets.isEmpty, let data = try? JSONEncoder().encode(facets),
+           let json = try? JSONDecoder().decode(JSONValue.self, from: data) {
+            record["facets"] = json
+        }
+        _ = try await session.withAuthRetry { [record] t in
+            try await BskyAPI.createRecord(t, repo: did, collection: "app.bsky.feed.post",
+                                           record: .object(record))
+        }
+    }
+}
+
+/// A compact comment field that sits under a feed row. Send posts the reply; the photo
+/// button hands off to the full composer with whatever is already typed.
+struct QuickReplyBar: View {
+    let post: PostView
+    var onSent: () -> Void = {}
+
+    @Environment(SessionStore.self) private var session
+    @Environment(Router.self) private var router
+    @State private var text = ""
+    @State private var busy = false
+    @State private var error: String?
+    @FocusState private var focused: Bool
+
+    private var canSend: Bool {
+        !busy && !text.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 8) {
+                AvatarView(url: session.active?.avatar, size: 28)
+                HStack(spacing: 8) {
+                    TextField("Write a comment…", text: $text, axis: .vertical)
+                        .focused($focused)
+                        .lineLimit(1...4)
+                        .textFieldStyle(.plain)
+                    Button {
+                        router.compose(replyingTo: post, text: text)
+                    } label: {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Reply with media")
+                    Button {
+                        Task { await send() }
+                    } label: {
+                        Group {
+                            if busy {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.45))
+                            }
+                        }
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send comment")
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 4)
+                .padding(.vertical, 4)
+                .background(.quaternary.opacity(0.5), in: Capsule())
+            }
+            if let error {
+                Text(error)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+            }
+        }
+        .onAppear { focused = true }
+        .onChange(of: focused) { _, isFocused in
+            // Scroll-to-dismiss (and any other blur) collapses the inline reply bar.
+            if !isFocused { onSent() }
+        }
+    }
+
+    private func send() async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await PostReply.send(text, to: post, session: session)
+            text = ""
+            focused = false
+            onSent()
+        } catch {
+            self.error = friendlyError(error)
+        }
     }
 }

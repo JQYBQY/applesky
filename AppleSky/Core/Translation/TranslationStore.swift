@@ -288,7 +288,7 @@ enum AppleTranslator {
         switch await LanguageAvailability().status(from: src, to: dst) {
         case .installed:
             do {
-                let session = try await TranslationSession(installedSource: src, target: dst)
+                let session = TranslationSession(installedSource: src, target: dst)
                 let out = try await session.translate(text)
                 return .translated(TranslatedText(text: out.targetText, source: source, engine: .apple))
             } catch {

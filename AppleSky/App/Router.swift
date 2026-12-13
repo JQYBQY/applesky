@@ -5,13 +5,17 @@ enum Destination: Hashable {
     case post(uri: String)
     case profile(actor: String)
     case tag(String)
+    /// Post search results (trending topic, typed query) with Top / Latest.
+    case search(query: String)
     case board(did: String, rkey: String)
     case boards
     case boardsOf(actor: String)
     case quotes(uri: String)
+    case linkPosts(url: String)
     case followers(actor: String)
     case following(actor: String)
     case convo(id: String, title: String)
+    case messages
     case savedThreads
     case notifications
     case settings
@@ -52,13 +56,16 @@ final class Router {
     /// The composer is one screen for everything — new posts, replies, quotes, drafts and
     /// anything shared in from another app. Non-nil means it's up.
     var composeRequest: ComposeRequest? = nil
-    var showingChat = false
     /// Top-right avatar button: notifications + profile + accounts.
     var showingAccountPanel = false
+    /// Press and hold the Profile tab: every signed-in account, and a way to add one.
+    var showingAccountSwitcher = false
     /// Liquid Glass quick-settings rail floating over the feed.
     var showingQuickSettings = false
     /// Link opened in the in-app browser, with the post that shared it.
     var browserRequest: BrowserRequest? = nil
+    /// Post info drawer (same-link browse, reverse media search, Flow autoscroll).
+    var postInfoRequest: PostView? = nil
     /// Home tab re-tap: feed hides seen posts + scrolls to top (artsky Home-click parity).
     var homeRetapSignal = 0
     /// A bsky.app / at:// link waiting to be resolved into a screen. RootView owns the
@@ -84,13 +91,24 @@ final class Router {
 
     /// Open a web link inside the app, keeping the sharing post docked below it.
     func openBrowser(url: URL, post: PostView?) {
-        browserRequest = BrowserRequest(url: url, post: post)
+        let request = BrowserRequest(url: url, post: post)
+        // A sheet and a full-screen cover can't both come up from RootView in one turn.
+        guard postInfoRequest != nil else {
+            browserRequest = request
+            return
+        }
+        postInfoRequest = nil
+        Task { @MainActor in
+            await Task.yield()
+            browserRequest = request
+        }
     }
 
     func push(_ d: Destination) {
         showingQuickSettings = false
-        // Navigating away from a docked post leaves the browser behind.
+        // Navigating away from a docked post or the info drawer leaves them behind.
         browserRequest = nil
+        postInfoRequest = nil
         switch tab {
         case .home, .compose: homePath.append(d)
         case .search: searchPath.append(d)
@@ -99,10 +117,28 @@ final class Router {
         }
     }
 
+    /// Open a post we already hold: seed the screen, pin a zoom source that outlives the
+    /// lazy cell, then push on the next turn so the matched source is in the hierarchy
+    /// before the transition reads it.
+    func open(_ post: PostView) {
+        PostSeed.shared.store(post)
+        PostZoomAnchors.shared.pin(post.uri)
+        Task { @MainActor in
+            await Task.yield()
+            push(.post(uri: post.uri))
+        }
+    }
+
+    /// Post info drawer (same-link browse, reverse media search, Flow autoscroll).
+    func openInfo(_ post: PostView) {
+        PostSeed.shared.store(post)
+        showingQuickSettings = false
+        postInfoRequest = post
+    }
+
     /// Push from inside a sheet: close it first, then navigate on the visible stack.
     func pushDismissingSheets(_ d: Destination) {
         showingAccountPanel = false
-        showingChat = false
         push(d)
     }
 
@@ -133,24 +169,28 @@ struct DestinationView: View {
 
     var body: some View {
         switch destination {
-        case .post(let uri): PostDetailScreen(uri: uri)
+        case .post(let uri):
+            PostDetailScreen(uri: uri, compactHeader: PostSeed.shared.post(for: uri))
         case .profile(let actor): ProfileScreen(actor: actor)
         case .tag(let tag): TagScreen(tag: tag)
+        case .search(let query): SearchResultsScreen(query: query)
         case .board(let did, let rkey): BoardDetailScreen(did: did, rkey: rkey)
         case .boards: BoardsScreen(actor: nil)
         case .boardsOf(let actor): BoardsScreen(actor: actor)
         case .quotes(let uri): QuotesScreen(uri: uri)
+        case .linkPosts(let url): LinkPostsScreen(urlString: url)
         case .followers(let actor): FollowListScreen(actor: actor, mode: .followers)
         case .following(let actor): FollowListScreen(actor: actor, mode: .following)
         case .convo(let id, let title): ConvoScreen(convoId: id, title: title)
+        case .messages: ChatListScreen()
         case .savedThreads: SavedThreadsScreen()
         case .notifications: NotificationsScreen()
         case .settings: SettingsScreen()
         case .blockedAndMuted: BlockedAndMutedScreen()
         case .mutedWords: MutedWordsScreen()
+        case .translationSettings: TranslationSettingsScreen()
         case .feedManager: FeedManagerScreen()
         case .feed(let uri): FeedTimelineScreen(uri: uri)
-        case .translationSettings: TranslationSettingsScreen()
         case .list(let uri): ListScreen(uri: uri)
         case .lists(let actor): ListsScreen(actor: actor)
         case .starterPack(let uri): StarterPackScreen(uri: uri)

@@ -1,9 +1,9 @@
 import UIKit
 import SwiftUI
 import AVKit
+import CoreImage
 
-/// A UIView whose backing layer *is* an `AVPlayerLayer` — the surface the video draws on,
-/// and the thing Picture in Picture needs a handle to.
+/// A UIView whose backing layer *is* an `AVPlayerLayer` — the surface the video draws on.
 final class PlayerLayerView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
@@ -12,15 +12,15 @@ final class PlayerLayerView: UIView {
 struct PlayerSurface: UIViewRepresentable {
     let player: AVPlayer
     var gravity: AVLayerVideoGravity = .resizeAspect
-    /// Called once the layer exists so PiP can be wired to it.
-    var onLayer: (AVPlayerLayer) -> Void = { _ in }
+    /// Called once the surface exists so frame capture can hold onto it.
+    var onView: (PlayerLayerView) -> Void = { _ in }
 
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
         view.backgroundColor = .black
         view.playerLayer.player = player
         view.playerLayer.videoGravity = gravity
-        onLayer(view.playerLayer)
+        onView(view)
         return view
     }
 
@@ -43,7 +43,8 @@ final class VideoPlayback {
     /// Intent, *not* `timeControlStatus`. The button must not flip to "play" every time the
     /// player dips into `.waitingToPlayAtSpecifiedRate` mid-stream.
     private(set) var playing = false
-    private(set) var muted = true
+    private(set) var pausedByUser = false
+    private(set) var muted = VideoMute.shared.muted
     private(set) var speed: Float = 1
     /// True from the moment a finger lands on the scrub bar until it lifts.
     private(set) var scrubbing = false
@@ -55,15 +56,27 @@ final class VideoPlayback {
     /// full-screen drag-to-close stands down while this is set, so the downward drag that
     /// locks the speed in never turns into a dismissal.
     var boosting = false
+    /// The hold has been dragged far enough that 2× will stick when the finger lifts.
+    var boostLocked = false
+    /// When false, reaching the end calls `onEnded` instead of looping — Flow autoscroll.
+    var loops = true
+    /// Fired once when playback reaches the end and `loops` is false.
+    var onEnded: (() -> Void)?
 
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
-    private var pip: AVPictureInPictureController?
+    /// On-screen surface for frame capture. HLS playlists usually won't decode through
+    /// `AVAssetImageGenerator`, so we snapshot this view instead.
+    private weak var surfaceView: PlayerLayerView?
+    /// Pixel-buffer tap for frame capture when the layer snapshot comes up empty.
+    private var videoOutput: AVPlayerItemVideoOutput?
     private var resumeAfterScrub = false
     /// Latest requested scrub position plus how exact it has to be. Only one seek is ever in
     /// flight; the rest coalesce into this, which is what keeps dragging fluid (QA1820).
     private var pendingSeek: (time: CMTime, tolerance: CMTime)?
     private var seekInFlight = false
+    /// Free replay already used for a short clip when `loops` is false (Flow autoscroll).
+    private var shortClipReplayed = false
 
     /// Subtitle tracks the HLS playlist carries. Bluesky publishes uploaded WebVTT captions
     /// as renditions in the stream, so AVFoundation surfaces them and we don't parse anything.
@@ -71,7 +84,6 @@ final class VideoPlayback {
     private(set) var captionsOn = false
     var hasCaptions: Bool { !captionOptions.isEmpty }
 
-    var pipSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
     var fraction: Double { duration > 0 ? min(max(current / duration, 0), 1) : 0 }
     var remaining: Double { max(duration - current, 0) }
 
@@ -80,14 +92,17 @@ final class VideoPlayback {
             let item = AVPlayerItem(url: url)
             current = 0
             duration = 0
+            shortClipReplayed = false
             removeObservers()
             player.replaceCurrentItem(with: item)
+            muted = VideoMute.shared.muted
             player.isMuted = muted
             player.actionAtItemEnd = .none
             player.preventsDisplaySleepDuringVideoPlayback = true
 
             captionOptions = []
             captionsOn = false
+            attachVideoOutput(to: item)
 
             // The scrub bar and the time label need a duration before the first frame plays.
             Task { [weak self] in
@@ -132,18 +147,38 @@ final class VideoPlayback {
         }
     }
 
+    private func attachVideoOutput(to item: AVPlayerItem) {
+        if let existing = item.outputs.compactMap({ $0 as? AVPlayerItemVideoOutput }).first {
+            videoOutput = existing
+            return
+        }
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
+        ])
+        item.add(output)
+        videoOutput = output
+    }
+
     private func addObservers() {
         guard let item = player.currentItem else { return }
         if endObserver == nil {
             endObserver = NotificationCenter.default.addObserver(
                 forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated {
+                // Hop explicitly — `assumeIsolated` traps if the callback isn't on MainActor.
+                Task { @MainActor in
                     guard let self else { return }
-                    // Loop. `playing` is intent, so a video you paused at the end stays paused.
-                    self.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-                    self.current = 0
-                    if self.playing { self.player.playImmediately(atRate: self.speed) }
+                    if self.loops {
+                        // Loop. `playing` is intent, so a video you paused at the end stays paused.
+                        self.replayFromStart()
+                    } else if self.duration > 0, self.duration < 4, !self.shortClipReplayed {
+                        // Flow autoscroll: clips under 4s get one free replay before advancing.
+                        self.shortClipReplayed = true
+                        self.replayFromStart()
+                    } else {
+                        self.playing = false
+                        self.onEnded?()
+                    }
                 }
             }
         }
@@ -152,7 +187,7 @@ final class VideoPlayback {
             timeObserver = player.addPeriodicTimeObserver(
                 forInterval: CMTime(value: 1, timescale: 30), queue: .main
             ) { [weak self] time in
-                MainActor.assumeIsolated {
+                Task { @MainActor in
                     guard let self else { return }
                     if !self.scrubbing, time.seconds.isFinite { self.current = time.seconds }
                     if let d = self.player.currentItem?.duration.seconds, d.isFinite, d > 0 {
@@ -170,17 +205,22 @@ final class VideoPlayback {
         endObserver = nil
     }
 
-    func attachPictureInPicture(to layer: AVPlayerLayer) {
-        guard pipSupported, pip == nil else { return }
-        try? AVAudioSession.sharedInstance().setCategory(.playback)
-        pip = AVPictureInPictureController(playerLayer: layer)
-        pip?.canStartPictureInPictureAutomaticallyFromInline = false
+    /// Keep the live player view so "Save frame" can snapshot what is on screen.
+    func attachSurface(_ view: PlayerLayerView) {
+        surfaceView = view
+    }
+
+    private func replayFromStart() {
+        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+        current = 0
+        if playing { player.playImmediately(atRate: speed) }
     }
 
     func play() {
         VideoPlaybackManager.shared.makeCurrent(player)
         player.isMuted = muted
         playing = true
+        pausedByUser = false
         // Not `play()`: this starts on whatever is already buffered instead of waiting for
         // the player to decide it has enough.
         player.playImmediately(atRate: speed)
@@ -189,6 +229,7 @@ final class VideoPlayback {
     func pause() {
         player.pause()
         playing = false
+        pausedByUser = true
     }
 
     func togglePlayback() { playing ? pause() : play() }
@@ -255,8 +296,8 @@ final class VideoPlayback {
     }
 
     func toggleMuted() {
-        muted.toggle()
-        player.isMuted = muted
+        setMuted(!muted)
+        VideoMute.shared.muted = muted
         // Unmuting should be audible even with the ring switch off, like every video app.
         if !muted {
             try? AVAudioSession.sharedInstance().setCategory(.playback)
@@ -264,21 +305,127 @@ final class VideoPlayback {
         }
     }
 
-    func togglePictureInPicture() {
-        guard let pip else { return }
-        try? AVAudioSession.sharedInstance().setActive(true)
-        if pip.isPictureInPictureActive {
-            pip.stopPictureInPicture()
-        } else {
-            pip.startPictureInPicture()
+    /// Applies mute without writing the app-wide setting — used when another video flipped it.
+    func setMuted(_ value: Bool) {
+        muted = value
+        player.isMuted = value
+    }
+
+    /// The frame under the playhead, for "save this frame" in one-post mode.
+    /// Prefer a live snapshot — Bluesky video is HLS, and exact `AVAssetImageGenerator`
+    /// seeks usually fail on playlists.
+    func currentFrame() async -> UIImage? {
+        if let snap = snapshotSurface(), !isMostlyEmpty(snap) { return snap }
+        if let buffer = pixelBufferFrame() { return buffer }
+        return await generateFrameFromAsset()
+    }
+
+    private func snapshotSurface() -> UIImage? {
+        guard let view = surfaceView else { return nil }
+        let bounds = view.bounds
+        guard bounds.width > 1, bounds.height > 1 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = view.window?.screen.scale ?? view.traitCollection.displayScale
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+        let image = renderer.image { _ in
+            _ = view.drawHierarchy(in: bounds, afterScreenUpdates: true)
         }
+        return image.size.width > 1 ? image : nil
+    }
+
+    /// Reject all-black snapshots (common when `drawHierarchy` can't sample AVPlayerLayer).
+    private func isMostlyEmpty(_ image: UIImage) -> Bool {
+        guard let cg = image.cgImage else { return true }
+        let width = min(cg.width, 16)
+        let height = min(cg.height, 16)
+        guard width > 0, height > 0 else { return true }
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        guard let ctx = CGContext(data: &data, width: width, height: height, bitsPerComponent: 8,
+                                  bytesPerRow: width * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return false }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var lit = 0
+        for i in stride(from: 0, to: data.count, by: 4) {
+            if Int(data[i]) + Int(data[i + 1]) + Int(data[i + 2]) > 24 { lit += 1 }
+        }
+        return lit < max(2, (width * height) / 20)
+    }
+
+    private func pixelBufferFrame() -> UIImage? {
+        guard let item = player.currentItem else { return nil }
+        if videoOutput == nil { attachVideoOutput(to: item) }
+        guard let output = videoOutput else { return nil }
+        let time = item.currentTime()
+        // Host time: copy the buffer that is actually on screen right now.
+        let host = CACurrentMediaTime()
+        var display: CMTime = .zero
+        guard let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &display)
+                ?? output.copyPixelBuffer(forItemTime: output.itemTime(forHostTime: host),
+                                          itemTimeForDisplay: &display)
+        else { return nil }
+        let ci = CIImage(cvPixelBuffer: buffer)
+        let context = CIContext(options: nil)
+        guard let cg = context.createCGImage(ci, from: ci.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    private func generateFrameFromAsset() async -> UIImage? {
+        guard let item = player.currentItem else { return nil }
+        let time = item.currentTime()
+        guard time.isNumeric, !time.seconds.isNaN, time.seconds.isFinite else { return nil }
+        let generator = AVAssetImageGenerator(asset: item.asset)
+        generator.appliesPreferredTrackTransform = true
+        // HLS rarely supports exact timestamps; give the generator a window, then any time.
+        let slack = CMTime(seconds: 1, preferredTimescale: 600)
+        generator.requestedTimeToleranceBefore = slack
+        generator.requestedTimeToleranceAfter = slack
+        if let cg = try? await generator.image(at: time).image {
+            return UIImage(cgImage: cg)
+        }
+        generator.requestedTimeToleranceBefore = .positiveInfinity
+        generator.requestedTimeToleranceAfter = .positiveInfinity
+        guard let cg = try? await generator.image(at: time).image else { return nil }
+        return UIImage(cgImage: cg)
     }
 
     func teardown() {
         removeObservers()
         scrubbing = false
+        boosting = false
+        boostLocked = false
         pendingSeek = nil
+        shortClipReplayed = false
+        surfaceView = nil
+        videoOutput = nil
         VideoPlaybackManager.shared.deactivate(player)
+    }
+}
+
+/// The video the reader is looking at right now — one-post mode's menu uses this to save
+/// a frame or download without threading the player up through the page.
+@MainActor
+@Observable
+final class ActiveVideo {
+    static let shared = ActiveVideo()
+
+    private(set) var playback: VideoPlayback?
+    private(set) var url: URL?
+    private(set) var post: PostView?
+
+    func bind(_ playback: VideoPlayback, url: URL, post: PostView?) {
+        self.playback = playback
+        self.url = url
+        self.post = post
+    }
+
+    func unbind(_ playback: VideoPlayback) {
+        guard self.playback === playback else { return }
+        self.playback = nil
+        self.url = nil
+        self.post = nil
     }
 }
 
@@ -302,65 +449,68 @@ struct MinimalVideoPlayer: View {
     /// One-post mode hands the player the whole page and lets the picture letterbox inside
     /// it; inline uses just as much height as the aspect ratio asks for.
     var fillsHeight = false
+    /// How far down from the top of a full-height player the 2× chip should sit so it clears
+    /// chrome like the feed picker. Zero outside one-post mode.
+    var boostTopInset: CGFloat = 0
+    /// Full screen and Picture in Picture. Flow is already the whole screen, so there's
+    /// nothing for them to do there.
+    var showsStageControls = true
+
+    /// Flow already has like on the whole page, including under a small video; the
+    /// picture itself only keeps the single tap (pause) and the hold-to-speed zones.
+    var likesOnPicture = true
+    /// When false, the player fires `onEnded` at the end instead of looping (Flow autoscroll).
+    var loops = true
+    var onEnded: (() -> Void)? = nil
 
     static let barHeight: CGFloat = 52
 
     @State private var video = VideoPlayback()
     @State private var inlineLayer: AVPlayerLayer?
     @State private var fullScreen = false
-    /// Live downward drag on the full-screen stage; positive as it heads for dismissal.
-    @State private var fullScreenDrag: CGFloat = 0
 
     private var clampedAspect: Double { max(0.4, min(aspect, 2.5)) }
 
     var body: some View {
         VideoStage(video: video, aspect: clampedAspect, fillsHeight: fillsHeight,
                    bottomInset: bottomInset, isFullScreen: fullScreen,
-                   onFullScreen: { fullScreen.toggle() }, post: post,
-                   posterURL: posterURL) { layer in
+                   onFullScreen: { fullScreen.toggle() }, showsStageControls: showsStageControls,
+                   boostTopInset: boostTopInset, post: post, posterURL: posterURL,
+                   likesOnPicture: likesOnPicture) { layer in
             inlineLayer = layer
-            video.attachPictureInPicture(to: layer)
         }
         .task(id: url) { video.load(url: url, autoplay: autoplay) }
-        .onDisappear { video.teardown() }
+        .onAppear {
+            video.loops = loops
+            video.onEnded = onEnded
+            ActiveVideo.shared.bind(video, url: url, post: post)
+        }
+        .onDisappear {
+            ActiveVideo.shared.unbind(video)
+            video.onEnded = nil
+            video.teardown()
+        }
+        .onChange(of: loops) { _, value in
+            video.loops = value
+            video.onEnded = onEnded
+        }
         .onChange(of: autoplay) { _, canPlay in
             if canPlay { video.play() } else { video.pause() }
         }
+        .onChange(of: VideoMute.shared.muted) { _, muted in
+            video.setMuted(muted)
+        }
         .fullScreenCover(isPresented: $fullScreen) {
+            // Exit via the control-bar button — a homemade vertical drag fought hold-to-2×.
             ZStack {
                 Color.black.ignoresSafeArea()
                 VideoStage(video: video, aspect: clampedAspect, fillsHeight: true,
                            bottomInset: 0, isFullScreen: true,
                            onFullScreen: { fullScreen = false }, post: post,
-                           posterURL: posterURL)
-                    .offset(y: fullScreenDrag)
-                    .scaleEffect(1 - min(abs(fullScreenDrag) / 800, 1) * 0.16)
-                    // Drag up or down to close — the picture shrinks away with the finger. A
-                    // hold-to-speed drag is vertical too, so it gets priority: while a
-                    // boost is running this stands down entirely.
-                    .gesture(
-                        DragGesture(minimumDistance: 18)
-                            .onChanged { value in
-                                guard !video.boosting,
-                                      abs(value.translation.height) > abs(value.translation.width) else { return }
-                                fullScreenDrag = value.translation.height
-                            }
-                            .onEnded { value in
-                                guard !video.boosting else { return }
-                                let commit = abs(fullScreenDrag) > 120
-                                    || abs(value.predictedEndLocation.y - value.location.y) > 160
-                                if commit {
-                                    fullScreen = false
-                                    fullScreenDrag = 0
-                                } else {
-                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                                        fullScreenDrag = 0
-                                    }
-                                }
-                            }
-                    )
+                           posterURL: posterURL, likesOnPicture: likesOnPicture)
             }
             .environment(\.colorScheme, .dark)
+            .interactiveDismissDisabled()
         }
         .onChange(of: fullScreen) { _, on in
             // One AVPlayer only draws into one layer; hand it over and take it back.
@@ -380,10 +530,15 @@ private struct VideoStage: View {
     let bottomInset: CGFloat
     let isFullScreen: Bool
     let onFullScreen: () -> Void
+    /// False in one-post mode, which drops full screen from the bar.
+    var showsStageControls = true
+    /// Clears one-post top chrome (safe area + feed button) when the player fills the page.
+    var boostTopInset: CGFloat = 0
     /// The post this video belongs to, for double tap to like.
     var post: PostView? = nil
     /// Stands in over the picture until the player has drawn its first frame.
     var posterURL: URL? = nil
+    var likesOnPicture = true
     var onLayer: (AVPlayerLayer) -> Void = { _ in }
 
     @State private var frameReady = FrameReadiness()
@@ -397,28 +552,35 @@ private struct VideoStage: View {
             VStack(spacing: 0) {
                 picture
                 VideoControlBar(video: video, isFullScreen: isFullScreen,
-                                onFullScreen: onFullScreen)
+                                onFullScreen: onFullScreen,
+                                showsStageControls: showsStageControls)
                 if bottomInset > 0 { Color.black.frame(height: bottomInset) }
             }
             VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight)
                 .padding(.bottom, MinimalVideoPlayer.barHeight + bottomInset
                          - Self.scrubZoneHeight / 2)
         }
+        .overlay(alignment: .top) { boostChip }
     }
 
     @ViewBuilder
     private var picture: some View {
-        let surface = PlayerSurface(player: video.player) { layer in
-            frameReady.watch(layer)
-            onLayer(layer)
+        let surface = PlayerSurface(player: video.player) { view in
+            frameReady.watch(view.playerLayer)
+            video.attachSurface(view)
+            onLayer(view.playerLayer)
         }
             .aspectRatio(aspect, contentMode: .fit)
             .overlay(alignment: .bottom) { scrubTime }
-            .modifier(VideoTouchGestures(video: video, post: post))
+            .modifier(VideoTouchGestures(video: video, post: post, likesOnPicture: likesOnPicture))
             .overlay { poster }
+            .overlay { pauseChrome }
 
         if fillsHeight {
-            surface.frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Black behind letterboxing so a video shorter than the page never shows grey.
+            surface
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black)
         } else {
             surface
         }
@@ -435,6 +597,58 @@ private struct VideoStage: View {
                 .opacity(frameReady.ready ? 0 : 1)
                 .animation(.easeOut(duration: 0.12), value: frameReady.ready)
                 .allowsHitTesting(false)
+        }
+    }
+
+    /// Pause sits in the middle of the picture so it's obvious the video isn't running;
+    /// mute sits under it, not under the finger that just tapped.
+    @ViewBuilder
+    private var pauseChrome: some View {
+        if video.pausedByUser, !video.playing, !video.scrubbing {
+            VStack(spacing: 16) {
+                Image(systemName: "pause.fill")
+                    .font(.system(size: 52, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.45), radius: 10)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                Button {
+                    video.toggleMuted()
+                } label: {
+                    Image(systemName: video.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel(video.muted ? "Unmute" : "Mute")
+            }
+        }
+    }
+
+    /// Hold-to-speed badge. In one-post mode it sits under the feed picker so it never
+    /// hides behind it; elsewhere it hugs the top of the picture.
+    @ViewBuilder
+    private var boostChip: some View {
+        if video.boosting {
+            HStack(spacing: 3) {
+                Image(systemName: video.boostLocked ? "lock.fill" : "chevron.compact.down")
+                    .font(.system(size: 7, weight: .bold))
+                    .opacity(video.boostLocked ? 1 : 0.7)
+                Text("2×")
+                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background(.black.opacity(0.55), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(video.boostLocked ? 0.55 : 0.18), lineWidth: 0.75))
+            .padding(.top, fillsHeight ? max(boostTopInset, 56) : 10)
+            .animation(.snappy(duration: 0.16), value: video.boostLocked)
+            .transition(.opacity.combined(with: .scale(scale: 0.85)))
+            .allowsHitTesting(false)
         }
     }
 
@@ -501,12 +715,14 @@ private struct VideoScrubBar: View {
 }
 
 /// One black row under the picture: play/pause and time remaining on the left, speed / mute /
-/// full screen / PiP on the right. Everything fades back while you scrub so the picture and
+/// full screen on the right. Everything fades back while you scrub so the picture and
 /// the floating clock have the stage.
 private struct VideoControlBar: View {
     let video: VideoPlayback
     let isFullScreen: Bool
     let onFullScreen: () -> Void
+    /// Full screen; off where the video already has the whole screen.
+    var showsStageControls = true
 
     /// Every control on the right sits on this pitch, so the row never shifts under a
     /// finger when the speed label grows from "1x" to "1.25x".
@@ -555,14 +771,12 @@ private struct VideoControlBar: View {
             icon(video.muted ? "speaker.slash" : "speaker.wave.2",
                  label: video.muted ? "Unmute" : "Mute") { video.toggleMuted() }
 
-            if video.pipSupported {
-                icon("pip.enter", label: "Picture in Picture") { video.togglePictureInPicture() }
+            if showsStageControls {
+                // Full screen takes the right-hand corner, where a thumb finds it first.
+                icon(isFullScreen ? "arrow.up.right.and.arrow.down.left"
+                                  : "arrow.down.left.and.arrow.up.right",
+                     label: isFullScreen ? "Exit full screen" : "Full screen", action: onFullScreen)
             }
-
-            // Full screen takes the right-hand corner, where a thumb finds it first.
-            icon(isFullScreen ? "arrow.up.right.and.arrow.down.left"
-                              : "arrow.down.left.and.arrow.up.right",
-                 label: isFullScreen ? "Exit full screen" : "Full screen", action: onFullScreen)
         }
         .padding(.leading, 8)
         .padding(.trailing, 10)
@@ -597,22 +811,29 @@ private struct VideoControlBar: View {
 private struct VideoTouchGestures: ViewModifier {
     let video: VideoPlayback
     let post: PostView?
+    var likesOnPicture = true
 
     func body(content: Content) -> some View {
         content
             .overlay {
                 // Two side zones with a gap between them, so the middle of the picture
-                // keeps its taps free.
+                // keeps its taps free. They don't take hits themselves — the hold lives
+                // on the screen's controller — so a tap can still pause.
                 GeometryReader { geo in
                     HStack(spacing: geo.size.width * 0.2) {
-                        HoldSpeedZone(video: video, side: .leading)
+                        HoldSpeedZone(video: video)
                             .frame(width: geo.size.width * 0.4)
-                        HoldSpeedZone(video: video, side: .trailing)
+                        HoldSpeedZone(video: video)
                             .frame(width: geo.size.width * 0.4)
                     }
                 }
+                .allowsHitTesting(false)
             }
-            .doubleTapToLike(post, enabled: post != nil)
+            .doubleTapToLike(post, enabled: likesOnPicture && post != nil)
+            .onTapGesture {
+                guard !video.scrubbing, !video.boosting else { return }
+                video.togglePlayback()
+            }
     }
 }
 
@@ -621,7 +842,6 @@ private struct VideoTouchGestures: ViewModifier {
 /// without the drag and the video drops back to whatever speed it was at.
 private struct HoldSpeedZone: View {
     let video: VideoPlayback
-    let side: HorizontalEdge
 
     static let boost: Float = 2
     /// How far down the thumb has to travel while holding before the speed locks.
@@ -640,14 +860,16 @@ private struct HoldSpeedZone: View {
                 case .began:
                     begin()
                 case .changed:
-                    if active { locked = translation.height > Self.lockDistance }
+                    if active {
+                        locked = translation.height > Self.lockDistance
+                        video.boostLocked = locked
+                    }
                 case .ended, .cancelled, .failed:
                     end()
                 default:
                     break
                 }
             })
-            .overlay(alignment: side == .leading ? .leading : .trailing) { indicator }
             .accessibilityHidden(true)
     }
 
@@ -657,6 +879,7 @@ private struct HoldSpeedZone: View {
         locked = false
         active = true
         video.boosting = true
+        video.boostLocked = false
         video.setSpeed(Self.boost)
     }
 
@@ -664,32 +887,9 @@ private struct HoldSpeedZone: View {
         guard active else { return }
         active = false
         video.boosting = false
+        video.boostLocked = false
         video.setSpeed(locked ? Self.boost : previousSpeed)
         locked = false
-    }
-
-    /// The "2×" chip beside the held side, plus what a further drag down will do.
-    @ViewBuilder
-    private var indicator: some View {
-        if active {
-            VStack(spacing: 5) {
-                Image(systemName: locked ? "lock.fill" : "chevron.compact.down")
-                    .font(.system(size: 14, weight: .bold))
-                Text("2×")
-                    .font(.system(size: 17, weight: .heavy).monospacedDigit())
-            }
-            .foregroundStyle(.white)
-            .frame(width: 64, height: 64)
-            .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(.white.opacity(locked ? 0.9 : 0.35), lineWidth: 1.5)
-            )
-            .padding(18)
-            .animation(.snappy(duration: 0.18), value: locked)
-            .transition(.opacity.combined(with: .scale(scale: 0.8)))
-            .allowsHitTesting(false)
-        }
     }
 }
 

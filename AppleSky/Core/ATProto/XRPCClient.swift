@@ -5,9 +5,45 @@ struct XRPCError: Error, LocalizedError, Sendable {
     var status: Int
     var code: String?      // e.g. "ExpiredToken", "RateLimitExceeded"
     var message: String?
+    /// `Retry-After` in milliseconds, when the server sent one (429 / 503).
+    var retryAfterMs: Int? = nil
 
     var errorDescription: String? { message ?? code ?? "Request failed (\(status))" }
     var isExpiredToken: Bool { code == "ExpiredToken" }
+}
+
+/// Which failures are worth another attempt. Blips — a dropped connection, a timeout, a
+/// server restarting under load — usually clear up within a second or two; auth errors and
+/// real 4xx answers never do, and retrying writes risks duplicate records.
+enum XRPCRetryPolicy {
+    /// Attempts beyond the first (so 2 means three tries total).
+    static let maxRetries = 2
+    /// Never sleep longer than this waiting out a server's `Retry-After`.
+    static let retryAfterCapMs = 10_000
+
+    static func isTransient(_ error: URLError) -> Bool {
+        switch error.code {
+        case .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost,
+             .dnsLookupFailed, .notConnectedToInternet:
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func isRetryableStatus(_ error: XRPCError) -> Bool {
+        if [500, 502, 503, 504].contains(error.status) { return true }
+        // Rate limits only get retried when the server said how long to wait — hammering
+        // a 429 with nothing but hope just burns more of the budget.
+        return error.status == 429 && error.retryAfterMs != nil
+    }
+
+    /// Delay before attempt `attempt` (0-based), in milliseconds. Exponential with jitter.
+    static func delay(for error: XRPCError, attempt: Int) -> Int {
+        if let after = error.retryAfterMs { return min(after, retryAfterCapMs) }
+        let base = 500 * (1 << UInt(attempt))
+        return base + Int.random(in: 0...250)
+    }
 }
 
 /// Minimal AT Protocol XRPC transport: query (GET) and procedure (POST) against a service base URL.
@@ -54,7 +90,7 @@ struct XRPCTransport: Sendable {
         if !items.isEmpty { comps.queryItems = items }
         var req = URLRequest(url: comps.url!)
         apply(&req)
-        return try await run(req)
+        return try await run(req, idempotent: true)
     }
 
     func getWithRepeatedParam<Out: Decodable>(_ nsid: String, name: String, values: [String], params: [String: String?] = [:]) async throws -> Out {
@@ -64,7 +100,7 @@ struct XRPCTransport: Sendable {
         comps.queryItems = items
         var req = URLRequest(url: comps.url!)
         apply(&req)
-        return try await run(req)
+        return try await run(req, idempotent: true)
     }
 
     func post<In: Encodable, Out: Decodable>(_ nsid: String, input: In, as type: Out.Type = Out.self) async throws -> Out {
@@ -149,7 +185,8 @@ struct XRPCTransport: Sendable {
 
     private struct WireError: Decodable { var error: String?; var message: String? }
 
-    private func run<Out: Decodable>(_ base: URLRequest) async throws -> Out {
+    /// One send, including the DPoP nonce rotation retry. Throws whatever came back.
+    private func attempt<Out: Decodable>(_ base: URLRequest) async throws -> Out {
         var req = base
         apply(&req)
         var (data, resp) = try await Self.session.data(for: req)
@@ -168,7 +205,8 @@ struct XRPCTransport: Sendable {
 
         guard (200..<300).contains(status) else {
             let e = try? Self.decoder.decode(WireError.self, from: data)
-            throw XRPCError(status: status, code: e?.error, message: e?.message)
+            throw XRPCError(status: status, code: e?.error, message: e?.message,
+                            retryAfterMs: Self.retryAfterMs(from: resp, status: status))
         }
         if Out.self == EmptyResponse.self, data.isEmpty { return EmptyResponse() as! Out }
         do {
@@ -177,6 +215,35 @@ struct XRPCTransport: Sendable {
             if Out.self == EmptyResponse.self { return EmptyResponse() as! Out }
             throw error
         }
+    }
+
+    private static func retryAfterMs(from resp: URLResponse, status: Int) -> Int? {
+        guard status == 429 || status == 503,
+              let seconds = Double((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After") ?? "") else { return nil }
+        return Int(seconds * 1000)
+    }
+
+    /// Sends the request, retrying transient failures when the request is safe to repeat.
+    /// Only queries (GET) pass `idempotent` — a retried procedure could double-post.
+    private func run<Out: Decodable>(_ base: URLRequest, idempotent: Bool = false) async throws -> Out {
+        var lastError: Error?
+        for attemptIndex in 0...XRPCRetryPolicy.maxRetries {
+            do {
+                return try await attempt(base)
+            } catch let error as XRPCError {
+                guard idempotent, attemptIndex < XRPCRetryPolicy.maxRetries,
+                      XRPCRetryPolicy.isRetryableStatus(error) else { throw error }
+                lastError = error
+                try await Task.sleep(for: .milliseconds(XRPCRetryPolicy.delay(for: error, attempt: attemptIndex)))
+            } catch let error as URLError {
+                guard idempotent, attemptIndex < XRPCRetryPolicy.maxRetries,
+                      XRPCRetryPolicy.isTransient(error) else { throw error }
+                lastError = error
+                let e = XRPCError(status: 0, code: nil, message: nil)
+                try await Task.sleep(for: .milliseconds(XRPCRetryPolicy.delay(for: e, attempt: attemptIndex)))
+            }
+        }
+        throw lastError ?? XRPCError(status: 0, code: nil, message: "Request failed")
     }
 }
 

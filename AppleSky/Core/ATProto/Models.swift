@@ -28,6 +28,8 @@ struct ActorStatusView: Codable, Hashable, Sendable {
     var uri: String?
     var expiresAt: String?
     var isActive: Bool?
+    /// Stream link only — not the full post `EmbedView`, which would recurse through quotes.
+    var embed: StatusEmbed?
 
     var isLive: Bool {
         guard status?.hasSuffix("#live") == true else { return false }
@@ -35,6 +37,18 @@ struct ActorStatusView: Codable, Hashable, Sendable {
         if let expiresAt, let date = parseISODate(expiresAt), date < Date() { return false }
         return isActive != false
     }
+
+    /// HTTPS link from the status embed, if any.
+    var liveURL: URL? {
+        guard let uri = embed?.external?.uri else { return nil }
+        return URL(string: uri)
+    }
+}
+
+/// Status records only allow `app.bsky.embed.external` — keep a tiny decode shape so
+/// `ActorStatusView` doesn't pull in the recursive post-embed graph.
+struct StatusEmbed: Codable, Hashable, Sendable {
+    var external: EmbedExternalView?
 }
 
 struct ProfileAssociated: Codable, Hashable, Sendable {
@@ -279,10 +293,53 @@ struct PostRecord: Codable, Hashable, Sendable {
     var reply: ReplyRef?
     var langs: [String]?
     var labels: SelfLabels?
+    /// The embed as the author wrote it — only its kind and what it points at. The AppView's
+    /// hydrated `embed` view is what gets drawn; this is how a deeply nested quote, which the
+    /// AppView sends without its embeds, knows it had one.
+    var embed: RawEmbed?
 
     enum CodingKeys: String, CodingKey {
         case type = "$type"
-        case text, createdAt, facets, reply, langs, labels
+        case text, createdAt, facets, reply, langs, labels, embed
+    }
+}
+
+/// Just enough of a record's own embed to know what it was. Decoded leniently: an embed shape
+/// this doesn't expect must never cost the whole post.
+struct RawEmbed: Codable, Hashable, Sendable {
+    var type: String?
+    /// The quoted record's URI, for `embed.record` and `embed.recordWithMedia`.
+    var recordUri: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case type = "$type"
+        case record
+    }
+
+    private enum RecordKeys: String, CodingKey { case uri, record }
+
+    init(type: String? = nil, recordUri: String? = nil) {
+        self.type = type
+        self.recordUri = recordUri
+    }
+
+    init(from decoder: Decoder) throws {
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        type = (try? c.decodeIfPresent(String.self, forKey: .type)) ?? nil
+        guard let record = try? c.nestedContainer(keyedBy: RecordKeys.self, forKey: .record) else { return }
+        recordUri = (try? record.decodeIfPresent(String.self, forKey: .uri)) ?? nil
+        if recordUri == nil, let inner = try? record.nestedContainer(keyedBy: RecordKeys.self, forKey: .record) {
+            recordUri = (try? inner.decodeIfPresent(String.self, forKey: .uri)) ?? nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(type, forKey: .type)
+        if let recordUri {
+            var record = c.nestedContainer(keyedBy: RecordKeys.self, forKey: .record)
+            try record.encode(recordUri, forKey: .uri)
+        }
     }
 }
 
@@ -495,6 +552,13 @@ enum ContentLabels {
         if post.record?.labels?.values?.contains(where: { nsfw.contains($0.val) }) == true { return true }
         if post.author.labels?.contains(where: { nsfw.contains($0.val) }) == true { return true }
         return false
+    }
+
+    /// The same test for a quoted post, which arrives as a record view rather than a post view.
+    static func isNsfw(_ record: EmbedRecordView) -> Bool {
+        if record.labels?.contains(where: { nsfw.contains($0.val) }) == true { return true }
+        if record.value?.labels?.values?.contains(where: { nsfw.contains($0.val) }) == true { return true }
+        return record.author?.labels?.contains(where: { nsfw.contains($0.val) }) == true
     }
 }
 

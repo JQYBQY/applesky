@@ -3,28 +3,38 @@ import AVFoundation
 import Photos
 import AVKit
 
-/// Keeps at most one feed video playing (parity with artsky's videoPlaybackManager).
+/// Feed cells may play together; a focused player (post detail / Flow) still takes the stage.
 @MainActor
 final class VideoPlaybackManager {
     static let shared = VideoPlaybackManager()
-    private weak var current: AVPlayer?
 
-    /// Silences whatever was playing and takes the slot, without touching this player's own
-    /// volume or rate — the full player sets those itself.
+    /// Soft references to muted feed cells currently allowed to play.
+    private let feedPlayers = NSHashTable<AVPlayer>.weakObjects()
+    /// Full-screen / detail player — while set, feed cells stay paused.
+    private weak var exclusive: AVPlayer?
+
+    /// Focused player (post detail, Flow, lightbox). Pauses every feed cell.
     func makeCurrent(_ player: AVPlayer) {
-        if current !== player { current?.pause() }
-        current = player
+        for p in feedPlayers.allObjects where p !== player { p.pause() }
+        if exclusive !== player { exclusive?.pause() }
+        exclusive = player
     }
 
+    /// Feed cell: play alongside other feed videos. Stays paused while an exclusive player owns the stage.
     func activate(_ player: AVPlayer) {
-        makeCurrent(player)
+        feedPlayers.add(player)
         player.isMuted = true
-        player.play()
+        if exclusive == nil { player.play() }
     }
 
     func deactivate(_ player: AVPlayer) {
         player.pause()
-        if current === player { current = nil }
+        feedPlayers.remove(player)
+        if exclusive === player {
+            exclusive = nil
+            // Detail closed — let on-screen feed cells pick back up.
+            for p in feedPlayers.allObjects { p.play() }
+        }
     }
 }
 
@@ -34,6 +44,10 @@ final class VideoPlaybackManager {
 /// often buffered before the cell is on screen; and whatever the buffering state, the
 /// poster frame stays on top until the player layer has actually drawn its first frame —
 /// the layer never gets the chance to flash black.
+///
+/// Several feed videos may play at once. A play glyph sits on top whenever this one isn't
+/// actually playing — before the first start, while paused off-screen, or while a focused
+/// player (post detail / Flow) has the stage.
 struct FeedVideoView: View {
     let item: PostMedia.Item
     let width: CGFloat
@@ -42,12 +56,15 @@ struct FeedVideoView: View {
     @State private var player: AVPlayer?
     @State private var onScreen = false
     @State private var frameReady = FrameReadiness()
+    @State private var isPlaying = false
+    @State private var playObservation: NSKeyValueObservation?
+    @State private var endObserver: NSObjectProtocol?
 
     var body: some View {
         ZStack {
             if let player {
-                PlayerSurface(player: player) { layer in
-                    frameReady.watch(layer)
+                PlayerSurface(player: player) { view in
+                    frameReady.watch(view.playerLayer)
                 }
                 .allowsHitTesting(false)
                 // The poster stands in until the first real frame is on the layer. The
@@ -64,14 +81,19 @@ struct FeedVideoView: View {
             }
             Image(systemName: "play.circle.fill")
                 .font(.title)
-                .foregroundStyle(.white.opacity(player == nil ? 0.85 : 0))
+                .foregroundStyle(.white.opacity(0.85))
                 .shadow(radius: 4)
+                .opacity(isPlaying ? 0 : 1)
+                .animation(.easeOut(duration: 0.15), value: isPlaying)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .onAppear {
             // Instantiation is the earliest "this video is coming" signal there is.
             if let url = item.playlistURL { VideoWarmup.shared.warm(url) }
         }
-        .onScrollVisibilityChange(threshold: 0.7) { visible in
+        // Start as soon as a meaningful slice is on screen — warm already ran on appear.
+        .onScrollVisibilityChange(threshold: 0.25) { visible in
             onScreen = visible
             if visible && !blurred {
                 start()
@@ -89,8 +111,14 @@ struct FeedVideoView: View {
         }
         .onDisappear {
             if let player { VideoPlaybackManager.shared.deactivate(player) }
+            if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+            endObserver = nil
+            playObservation = nil
             player = nil
+            isPlaying = false
         }
+        // Playback is automatic; taps belong to the card (like / open / lightbox).
+        .allowsHitTesting(false)
         .accessibilityLabel(item.alt ?? "Video")
     }
 
@@ -99,14 +127,27 @@ struct FeedVideoView: View {
         if player == nil {
             let p = VideoWarmup.shared.takePlayer(for: url) ?? AVPlayer(url: url)
             p.actionAtItemEnd = .none
-            NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
-                                                   object: p.currentItem, queue: .main) { [weak p] _ in
+            if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+            endObserver = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification,
+                object: p.currentItem, queue: .main
+            ) { [weak p] _ in
                 p?.seek(to: .zero)
                 p?.play()
             }
             player = p
+            watchPlaying(p)
         }
         if let player { VideoPlaybackManager.shared.activate(player) }
+    }
+
+    /// `timeControlStatus` is the truth for "is there motion on screen" — pause, exclusive
+    /// takeover, and still-buffering before the first frame all keep the play glyph up.
+    private func watchPlaying(_ player: AVPlayer) {
+        playObservation = player.observe(\.timeControlStatus, options: [.new, .initial]) { p, _ in
+            let playing = p.timeControlStatus == .playing
+            Task { @MainActor in isPlaying = playing }
+        }
     }
 }
 
@@ -134,6 +175,8 @@ final class FrameReadiness {
 }
 
 /// Full-screen media pager with pinch-zoom images, video with controls, and save-to-Photos.
+/// Edge-to-edge — no nav/toolbar bars covering the picture. Swipe any direction to leave
+/// when the image isn't zoomed; while zoomed, drags pan the picture instead.
 struct MediaLightbox: View {
     let media: PostMedia
     var startIndex: Int = 0
@@ -142,95 +185,160 @@ struct MediaLightbox: View {
     @State private var saved = false
     @State private var savingVideo = false
     @State private var saveError: String?
-    /// Vertical travel of the swipe to close.
-    @State private var dismissDrag: CGFloat = 0
     /// A zoomed-in image keeps its drags for panning, not for closing.
     @State private var zoomed = false
+    /// Chrome (close / save) hides while zoomed so nothing covers the picture.
+    @State private var showChrome = true
+    /// Interactive dismiss: how far the page has been dragged away.
+    @State private var dragOffset: CGSize = .zero
+
+    private var dismissProgress: CGFloat {
+        let distance = hypot(dragOffset.width, dragOffset.height)
+        return min(1, distance / 280)
+    }
 
     var body: some View {
-        NavigationStack {
+        GeometryReader { geo in
             ZStack {
-                // The black thins out as you drag, so the post shows through on the way out.
                 Color.black
-                    .opacity(1 - min(abs(dismissDrag) / 500, 0.7))
+                    .opacity(1 - dismissProgress * 0.85)
                     .ignoresSafeArea()
 
                 TabView(selection: $index) {
                     ForEach(Array(media.items.enumerated()), id: \.offset) { i, item in
                         Group {
                             if item.isVideo, let url = item.playlistURL {
-                                // Same player as the post detail and one-post mode: scrub,
-                                // speed, mute, PiP, full screen — never the bare AVKit one.
                                 MinimalVideoPlayer(url: url, aspect: item.aspect,
                                                    autoplay: i == index,
                                                    posterURL: item.thumbURL)
                             } else {
-                                ZoomableImage(url: item.fullURL ?? item.thumbURL) { zoomed = $0 }
+                                ZoomableImage(url: item.fullURL ?? item.thumbURL,
+                                              containerSize: geo.size,
+                                              onZoomChange: { zooming in
+                                                  zoomed = zooming
+                                                  if !zooming {
+                                                      withAnimation(.snappy(duration: 0.2)) {
+                                                          showChrome = true
+                                                      }
+                                                  }
+                                              },
+                                              onTap: { withAnimation(.snappy(duration: 0.2)) {
+                                                  showChrome.toggle()
+                                              } })
                             }
                         }
                         .tag(i)
                     }
                 }
-                .tabViewStyle(.page)
-                .offset(y: dismissDrag)
-                .simultaneousGesture(dismissGesture)
-            }
-            .containerBackground(.clear, for: .navigation)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
+                .tabViewStyle(.page(indexDisplayMode: media.items.count > 1 ? .automatic : .never))
+                // Paging fights pinch-pan while zoomed.
+                .scrollDisabled(zoomed)
+                .offset(dragOffset)
+                .scaleEffect(1 - dismissProgress * 0.12)
+
+                if showChrome && !zoomed {
+                    chrome(safeTop: geo.safeAreaInsets.top,
+                           safeBottom: geo.safeAreaInsets.bottom)
+                        .transition(.opacity)
                 }
-                // Down at the bottom, under the thumb, rather than up in the corner.
-                ToolbarItem(placement: .bottomBar) {
-                    Button {
-                        Task { await saveCurrent() }
-                    } label: {
-                        if savingVideo {
-                            ProgressView()
-                        } else {
-                            Label(saved ? "Saved" : "Save",
-                                  systemImage: saved ? "checkmark" : "square.and.arrow.down")
-                                .labelStyle(.titleAndIcon)
-                        }
-                    }
-                    .disabled(saved || savingVideo)
-                }
-            }
-            .onAppear { index = startIndex }
-            .onChange(of: index) { saved = false; saveError = nil; zoomed = false }
-            .overlay(alignment: .bottom) {
+
                 if let saveError {
                     Text(saveError)
                         .font(.caption)
                         .foregroundStyle(.white)
                         .padding(10)
                         .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
-                        .padding(.bottom, 60)
+                        .padding(.bottom, geo.safeAreaInsets.bottom + 24)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
                 }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
-        // Clear, so dragging the media away reveals the post it came from.
-        .presentationBackground(.clear)
+        .ignoresSafeArea()
+        .statusBarHidden(!showChrome || zoomed)
+        .simultaneousGesture(dismissDrag)
+        .onAppear { index = startIndex }
+        .onChange(of: index) {
+            saved = false
+            saveError = nil
+            zoomed = false
+            dragOffset = .zero
+        }
         .preferredColorScheme(.dark)
     }
 
-    /// Swipe up or down to close, the way Photos does: the media follows the finger, and a
-    /// long enough drag — or a quick flick — lets it go. A zoomed-in image keeps its drags for
-    /// looking around.
-    private var dismissGesture: some Gesture {
-        DragGesture(minimumDistance: 24)
+    /// Close and Save float over the picture — never a solid bar that covers it.
+    private func chrome(safeTop: CGFloat, safeBottom: CGFloat) -> some View {
+        VStack {
+            HStack {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, safeTop + 8)
+
+            Spacer()
+
+            Button {
+                Task { await saveCurrent() }
+            } label: {
+                if savingVideo {
+                    ProgressView()
+                        .tint(.white)
+                        .frame(width: 36, height: 36)
+                } else {
+                    Label(saved ? "Saved" : "Save",
+                          systemImage: saved ? "checkmark" : "square.and.arrow.down")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(saved || savingVideo)
+            .padding(.bottom, safeBottom + 16)
+        }
+    }
+
+    /// Swipe to leave when not zoomed. One image: any direction. Several: keep horizontal
+    /// swipes for paging, and dismiss on a clearly vertical (or diagonal) flick.
+    private var dismissDrag: some Gesture {
+        DragGesture(minimumDistance: 12)
             .onChanged { value in
-                guard !zoomed, abs(value.translation.height) > abs(value.translation.width) else { return }
-                dismissDrag = value.translation.height
+                guard !zoomed else { return }
+                if media.items.count > 1,
+                   abs(value.translation.width) > abs(value.translation.height) + 8 {
+                    dragOffset = .zero
+                    return
+                }
+                dragOffset = value.translation
             }
             .onEnded { value in
-                guard dismissDrag != 0 else { return }
-                let fling = value.predictedEndLocation.y - value.location.y
-                if abs(dismissDrag) > 120 || abs(fling) > 220 {
+                guard !zoomed else { return }
+                if media.items.count > 1,
+                   abs(value.translation.width) > abs(value.translation.height) + 8 {
+                    dragOffset = .zero
+                    return
+                }
+                let distance = hypot(value.translation.width, value.translation.height)
+                let projected = hypot(value.predictedEndTranslation.width,
+                                      value.predictedEndTranslation.height)
+                if distance > 120 || projected > 220 {
                     dismiss()
                 } else {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { dismissDrag = 0 }
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                        dragOffset = .zero
+                    }
                 }
             }
     }
@@ -279,28 +387,109 @@ struct MediaLightbox: View {
     }
 }
 
+/// Pinch to zoom, drag to pan while zoomed, double-tap to toggle. The picture is laid out
+/// edge-to-edge in the container (aspect-fit, no letterbox chrome on top of it); zooming
+/// scales the image itself so it can spill past the screen and be panned.
 struct ZoomableImage: View {
     let url: URL?
-    /// Tells the lightbox when the image is zoomed, so it doesn't close on a pan.
+    let containerSize: CGSize
     var onZoomChange: (Bool) -> Void = { _ in }
+    var onTap: () -> Void = {}
+
     @State private var zoom: CGFloat = 1
     @State private var steadyZoom: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var steadyOffset: CGSize = .zero
+    /// True while a pinch is in progress, so a one-finger drag doesn't also pan.
+    @State private var pinching = false
+
+    private var isZoomed: Bool { zoom > 1.01 }
 
     var body: some View {
-        GeometryReader { geo in
-            CachedImage(url: url, targetWidth: geo.size.width * 2, contentMode: .fit)
-                .scaleEffect(zoom)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .gesture(
-                    MagnifyGesture()
-                        .onChanged { v in zoom = max(1, steadyZoom * v.magnification) }
-                        .onEnded { _ in steadyZoom = zoom }
-                )
-                .onTapGesture(count: 2) {
-                    withAnimation(.snappy) { zoom = zoom > 1 ? 1 : 2.5; steadyZoom = zoom }
-                }
-                .onChange(of: zoom > 1) { _, isZoomed in onZoomChange(isZoomed) }
+        let image = CachedImage(url: url, targetWidth: max(containerSize.width, containerSize.height) * 2,
+                    contentMode: .fit, showsPlaceholder: false)
+            .frame(width: containerSize.width, height: containerSize.height)
+            .scaleEffect(zoom)
+            .offset(offset)
+            .contentShape(Rectangle())
+            .gesture(magnifyGesture)
+            .onTapGesture(count: 2, perform: toggleZoom)
+            .onTapGesture(count: 1, perform: onTap)
+            .onChange(of: isZoomed) { _, zoomed in onZoomChange(zoomed) }
+            // Reset when the pager moves to another page (parent bumps identity via index).
+            .onChange(of: url?.absoluteString) {
+                zoom = 1
+                steadyZoom = 1
+                offset = .zero
+                steadyOffset = .zero
+            }
+
+        // Pan only while zoomed — otherwise the drag steals horizontal swipes from the pager.
+        if isZoomed {
+            image.simultaneousGesture(panGesture)
+        } else {
+            image
         }
+    }
+
+    private var magnifyGesture: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                pinching = true
+                zoom = min(4, max(1, steadyZoom * value.magnification))
+                offset = clamped(steadyOffset, zoom: zoom)
+            }
+            .onEnded { _ in
+                pinching = false
+                if zoom < 1.05 {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        zoom = 1
+                        offset = .zero
+                    }
+                    steadyZoom = 1
+                    steadyOffset = .zero
+                } else {
+                    steadyZoom = zoom
+                    steadyOffset = offset
+                }
+            }
+    }
+
+    private var panGesture: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                guard isZoomed, !pinching else { return }
+                offset = clamped(CGSize(width: steadyOffset.width + value.translation.width,
+                                        height: steadyOffset.height + value.translation.height),
+                                 zoom: zoom)
+            }
+            .onEnded { _ in
+                guard isZoomed else { return }
+                steadyOffset = offset
+            }
+    }
+
+    private func toggleZoom() {
+        withAnimation(.snappy(duration: 0.22)) {
+            if isZoomed {
+                zoom = 1
+                offset = .zero
+            } else {
+                zoom = 2.5
+                offset = .zero
+            }
+            steadyZoom = zoom
+            steadyOffset = offset
+        }
+    }
+
+    /// Keeps the zoomed picture from being panned so far that empty black fills the screen.
+    private func clamped(_ proposed: CGSize, zoom: CGFloat) -> CGSize {
+        guard zoom > 1 else { return .zero }
+        let maxX = (containerSize.width * (zoom - 1)) / 2
+        let maxY = (containerSize.height * (zoom - 1)) / 2
+        return CGSize(width: min(maxX, max(proposed.width, -maxX)),
+                      height: min(maxY, max(proposed.height, -maxY)))
     }
 }
 

@@ -25,76 +25,147 @@ private struct SourceFetch: Sendable {
 @MainActor
 @Observable
 final class FeedStore {
-    private(set) var items: [FeedViewPost] = []
+    /// Set access is for the refresh-merge tests; production code assigns pages internally.
+    var items: [FeedViewPost] = []
     private(set) var isLoading = false
     private(set) var isLoadingMore = false
     private(set) var error: String?
     private(set) var reachedEnd = false
 
     /// How many posts a page aims for before it stops and shows what it has.
-    private static let pageTarget = 40
-    /// Fetch rounds per page. Filters (media-only, hide-seen) can eat a whole round, so a
+    private static let pageTarget = 60
+    /// Fetch rounds per page. Filters (media-only, hide-seen) can wipe whole fetches, so a
     /// page keeps pulling instead of dead-ending the feed — but never forever.
-    private static let maxRounds = 4
+    private static let maxRounds = 10
+    /// Extra rounds when hide-seen is eating almost everything on each fetch.
+    private static let maxRoundsHidingSeen = 20
     /// Posts asked of each source per round.
-    private static let fetchLimit = 30
+    private static let fetchLimit = 40
     /// A source is topped up once its buffer drops below this.
-    private static let lowWater = 8
-    /// Consecutive failures before a source drops out of the mix for this session. One
-    /// blip shouldn't cost you a feed.
+    private static let lowWater = 24
+    /// How far ahead of the viewport we decode thumbs / warm video playlists.
+    private static let mediaPrefetchCount = 24
+    /// Consecutive failures before a source drops out of the mix until the next page. One
+    /// blip shouldn't cost you a feed — and a page later, it gets another go.
     private static let failureLimit = 2
+    /// How many posts behind its share a source may fall before the mix stops letting it slip.
+    private static let maxCatchUp: Double = 2
+    /// Posts kept in `items` after a pull-to-refresh that merges — scroll position and
+    /// already-loaded history survive instead of paying for the whole feed again.
+    static let maxLoadedItems = 600
+    /// When a page lands empty without the feed being over, this many self-retries re-arm
+    /// pagination. The grid's bottom sentinel only fires on *appear* — if nothing was
+    /// appended it never re-appears, and the feed used to sit dead at the bottom.
+    private static let maxEmptyRetries = 2
 
     /// Per-source pagination cursors.
     private var cursors: [String: String] = [:]
-    private var exhausted: Set<String> = []
+    /// Sources that are genuinely out of posts (no cursor left).
+    /// internal: exercised directly by the paging tests.
+    var exhausted: Set<String> = []
+    /// Sources parked after repeated failures — unlike `exhausted`, they come back on the
+    /// next page load.
+    var dropped: Set<String> = []
     private var failures: [String: Int] = [:]
     /// Fetched and filtered, not yet handed out. A source's page almost never lands on an
     /// exact multiple of its share; the remainder belongs to the next page, not the bin.
-    private var pending: [String: [FeedViewPost]] = [:]
-    /// Round-robin credit, kept across pages so the split holds over a whole session of
+    var pending: [String: [FeedViewPost]] = [:]
+    /// Posts handed out per source, kept across pages so the split holds over a whole session of
     /// scrolling rather than restarting every page.
-    private var credit: [String: Double] = [:]
-    private var seenUris = Set<String>()
+    var served: [String: Double] = [:]
+    var seenUris = Set<String>()
     private var guestPageIndex = 0
     /// The mix these cursors belong to. Changing what's switched on starts the feed over.
     private var loadedMix = ""
+    /// The mix the posts currently in `items` were served under — a refresh may only merge
+    /// into them when it's still the same feed set.
+    private var itemsMix = ""
     /// Bumped by every reset; a page still in flight across one is discarded rather than
     /// landing on top of the feed that replaced it.
     private var generation = 0
+    /// Consecutive pages that ended up serving nothing (see `maxEmptyRetries`).
+    private var emptyRetryCount = 0
+
+    /// The account's saved feeds, for the switcher.
+    private(set) var savedFeeds: [FeedSource] = []
+    /// Feed pictures by URI, built-ins included, so a post's feed badge can show them.
+    private(set) var feedAvatars: [String: String] = [:]
+    /// Which feed each post was served from, by item id. Untracked: it's written as posts are
+    /// handed out, and `items` changing is what redraws the feed anyway.
+    @ObservationIgnored private var sourceIds: [String: String] = [:]
+    /// Read posts taken out of the feed by "Hide read posts".
+    private(set) var hiddenRead: Set<String> = []
 
     let session: SessionStore
     let settings: AppSettings
+    /// Which set of feeds this store reads: Home's, or one post at a time's.
+    let channel: FeedChannel
 
-    init(session: SessionStore, settings: AppSettings) {
+    init(session: SessionStore, settings: AppSettings, channel: FeedChannel = .home) {
         self.session = session
         self.settings = settings
+        self.channel = channel
     }
+
+    /// The feeds switched on for this store.
+    private var entries: [FeedMixEntry] { settings.activeFeeds(for: channel) }
 
     private func key(_ source: FeedSource) -> String { source.uri ?? "timeline" }
 
     /// Identity of the current mix — which feeds, at what weights.
     private var mixSignature: String {
-        settings.activeFeeds.map { "\($0.source.id)@\($0.weight)" }.joined(separator: "|")
+        entries.map { "\($0.source.id)@\($0.weight)" }.joined(separator: "|")
     }
 
     // MARK: Entry points
 
-    func refresh() async {
+    /// Reloads the feed from the top. Pull-to-refresh passes `hidingRead: true` so everything
+    /// already read drops out — same as the eye button, without needing a separate tap.
+    /// `keepingLoaded` merges the fresh page ahead of the posts already served instead of
+    /// replacing them, so a refresh never costs you your scroll history.
+    func refresh(hidingRead: Bool = false, keepingLoaded: Bool = false) async {
+        if hidingRead {
+            settings.hideSeen = true
+            hiddenRead = Set(settings.seenPostUris)
+        }
         generation += 1
         let gen = generation
         isLoading = true
         error = nil
         resetPaging()
-        // A refresh that has been superseded leaves the flags to the one that replaced it.
-        defer { if gen == generation { isLoading = false; isLoadingMore = false } }
         do {
             let page = try await loadPage(gen)
             guard gen == generation else { return }
-            items = page
+            let sameMix = itemsMix == mixSignature
+            if keepingLoaded, sameMix, !items.isEmpty {
+                items = mergedItems(page)
+            } else {
+                items = page
+                itemsMix = mixSignature
+            }
+            InteractionStore.shared.reconcile(with: page.map(\.post))
+            Self.prefetchMedia(page)
         } catch is CancellationError {
         } catch {
             guard gen == generation else { return }
             self.error = friendlyError(error)
+        }
+        // Clear loading before any top-up: `loadMore` refuses to run while `isLoading`.
+        // A refresh that has been superseded leaves the flags to the one that replaced it.
+        guard gen == generation else { return }
+        isLoading = false
+        isLoadingMore = false
+        // Hiding can leave the first page thin (or empty); keep pulling until there's
+        // something to show or every source is truly done.
+        if hidingRead {
+            while gen == generation, !reachedEnd, shownItems.count < 24 {
+                let before = items.count
+                await loadMore()
+                if items.count == before { break }
+            }
+        } else if gen == generation, !reachedEnd, shownItems.count < Self.pageTarget {
+            // Keep a full screenful-plus buffered so the first scrolls never hit a spinner.
+            Task { await loadMore() }
         }
     }
 
@@ -103,6 +174,12 @@ final class FeedStore {
         // mix that no longer exists.
         guard loadedMix == mixSignature else { return await refresh() }
         guard !isLoading, !isLoadingMore, !reachedEnd else { return }
+        // Sources parked after failures get another go on every new page — "dropped" is a
+        // breather, not a sentence.
+        if !dropped.isEmpty {
+            dropped = []
+            failures = failures.mapValues { _ in 0 }
+        }
         let gen = generation
         isLoadingMore = true
         defer { if gen == generation { isLoadingMore = false } }
@@ -110,36 +187,100 @@ final class FeedStore {
             let page = try await loadPage(gen)
             guard gen == generation else { return }
             items += page
+            if page.isEmpty {
+                // Nothing arrived and the feed isn't over: the bottom sentinel won't fire
+                // again by itself, so take another swing at it ourselves.
+                scheduleBottomRetry(gen)
+            } else {
+                emptyRetryCount = 0
+                InteractionStore.shared.reconcile(with: page.map(\.post))
+                Self.prefetchMedia(page)
+            }
             error = nil
         } catch is CancellationError {
         } catch {
             guard gen == generation else { return }
             self.error = friendlyError(error)
+            scheduleBottomRetry(gen)
+        }
+    }
+
+    /// One more attempt at loading the bottom of the feed, briefly delayed — transient
+    /// emptiness (a filter wiping a whole round, a source hiccup) usually clears in a beat.
+    private func scheduleBottomRetry(_ gen: Int) {
+        guard emptyRetryCount < Self.maxEmptyRetries, !reachedEnd else { return }
+        emptyRetryCount += 1
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let self, gen == self.generation, !self.isLoading, !self.isLoadingMore, !self.reachedEnd else { return }
+            await self.loadMore()
+        }
+    }
+
+    /// The fresh page ahead of the posts already served, old ids re-seeded into `seenUris`
+    /// so later pages can't serve anything the merge kept.
+    func mergedItems(_ page: [FeedViewPost]) -> [FeedViewPost] {
+        let existingIds = Set(items.map(\.id))
+        seenUris.formUnion(items.map(\.id))
+        let fresh = page.filter { !existingIds.contains($0.id) }
+        var out = fresh + items
+        if out.count > Self.maxLoadedItems { out = Array(out.prefix(Self.maxLoadedItems)) }
+        return out
+    }
+
+    /// Decode upcoming thumbs and warm video playlists so cards arrive painted, not blank.
+    private static func prefetchMedia(_ posts: [FeedViewPost]) {
+        let slice = posts.suffix(mediaPrefetchCount)
+        for item in slice {
+            guard let media = PostMedia.from(item.post) else { continue }
+            for part in media.items {
+                if let thumb = part.thumbURL {
+                    ImageLoader.shared.prefetch(thumb, targetWidth: 420)
+                }
+                if let full = part.fullURL, full != part.thumbURL {
+                    ImageLoader.shared.prefetch(full, targetWidth: 420)
+                }
+                if let playlist = part.playlistURL {
+                    VideoWarmup.shared.warm(playlist)
+                }
+            }
         }
     }
 
     private func resetPaging() {
         cursors = [:]
         exhausted = []
+        dropped = []
         failures = [:]
         pending = [:]
-        credit = [:]
+        served = [:]
         seenUris = []
         guestPageIndex = 0
         reachedEnd = false
+        emptyRetryCount = 0
         loadedMix = mixSignature
     }
 
     // MARK: Loading
 
     private func loadPage(_ gen: Int) async throws -> [FeedViewPost] {
+        let roundLimit = settings.hideSeen ? Self.maxRoundsHidingSeen : Self.maxRounds
         var out: [FeedViewPost] = []
         var rounds = 0
-        while out.count < Self.pageTarget, rounds < Self.maxRounds, !reachedEnd {
+        var emptyStreak = 0
+        while out.count < Self.pageTarget, rounds < roundLimit, !reachedEnd {
             rounds += 1
             let batch = try await nextBatch(gen)
             guard gen == generation else { return [] }
-            if batch.isEmpty { break }
+            if batch.isEmpty {
+                // A filter-wiped fetch is not the end — keep asking until sources exhaust
+                // or we burn the round budget. Breaking on the first empty batch used to
+                // leave the feed stuck with posts still sitting in other sources' buffers.
+                emptyStreak += 1
+                if reachedEnd || emptyStreak >= 3 { break }
+                continue
+            }
+            emptyStreak = 0
             out += batch
         }
         return out
@@ -147,7 +288,7 @@ final class FeedStore {
 
     private func nextBatch(_ gen: Int) async throws -> [FeedViewPost] {
         guard session.isLoggedIn else { return try await guestBatch(gen) }
-        return try await mixedBatch(gen, entries: settings.activeFeeds)
+        return try await mixedBatch(gen, entries: entries)
     }
 
     /// One round of the mix: every source that has run low is topped up — all of them at
@@ -158,7 +299,7 @@ final class FeedStore {
 
         let hungry = entries.filter {
             let k = key($0.source)
-            return !exhausted.contains(k) && (pending[k]?.count ?? 0) < Self.lowWater
+            return !exhausted.contains(k) && !dropped.contains(k) && (pending[k]?.count ?? 0) < Self.lowWater
         }
         if !hungry.isEmpty {
             let fetched = await fetchConcurrently(hungry)
@@ -182,7 +323,7 @@ final class FeedStore {
                     failed += 1
                     lastMessage = result.message
                     failures[result.key, default: 0] += 1
-                    if failures[result.key, default: 0] >= Self.failureLimit { exhausted.insert(result.key) }
+                    if failures[result.key, default: 0] >= Self.failureLimit { dropped.insert(result.key) }
                 }
             }
             // Everything failed and there's nothing buffered: that's an error, not the end
@@ -193,9 +334,18 @@ final class FeedStore {
         }
 
         let out = interleave(entries)
-        // Only really the end when every source has run dry — a source that merely failed
-        // this round gets another go on the next scroll.
-        if out.isEmpty, entries.allSatisfy({ exhausted.contains(key($0.source)) }) { reachedEnd = true }
+        // Only genuinely exhausted sources make this the end — a source that merely failed
+        // is parked in `dropped` and comes back with the next page.
+        if out.isEmpty {
+            if entries.allSatisfy({ exhausted.contains(key($0.source)) }) {
+                reachedEnd = true
+            } else if entries.allSatisfy({ exhausted.contains(key($0.source)) || dropped.contains(key($0.source)) }),
+                      !dropped.isEmpty, pending.values.allSatisfy(\.isEmpty) {
+                // Every source either ran dry or is failing — that second kind deserves a
+                // message the feed can offer a retry for, not silence.
+                throw FeedLoadError(errorDescription: "Some feeds aren't responding — try again in a moment.")
+            }
+        }
         return out
     }
 
@@ -235,26 +385,163 @@ final class FeedStore {
         return try await BskyAPI.feed(session.transport, uri: uri, limit: limit, cursor: cursor)
     }
 
-    /// Smooth weighted round-robin over the buffers: each source ready to serve builds
-    /// credit at its weight, and the one holding the most credit hands over the next post.
-    /// A 50/50 mix genuinely alternates instead of running one feed dry before the other
-    /// starts, and a source with an empty buffer banks no credit — so it can't come back
-    /// and dump a run of posts to "catch up".
-    private func interleave(_ entries: [FeedMixEntry]) -> [FeedViewPost] {
+    /// Weighted fair queuing over the buffers: the next post comes from whichever ready
+    /// source has had the least of the feed so far, measured against its weight. Two feeds
+    /// switched on really do alternate.
+    ///
+    /// Sources with an empty buffer are skipped for this hand-out (they'll be topped up on
+    /// the next fetch). Aborting the whole round when *any* source was empty used to strand
+    /// posts in the other buffers and freeze the feed — especially with hide-seen wiping one
+    /// feed's fetches while another still had plenty.
+    func interleave(_ entries: [FeedMixEntry]) -> [FeedViewPost] {
         var out: [FeedViewPost] = []
         while out.count < Self.pageTarget {
-            let ready = entries.filter { !(pending[key($0.source)]?.isEmpty ?? true) }
+            let live = entries.filter { !exhausted.contains(key($0.source)) }
+            let pool = live.isEmpty ? entries : live
+            let ready = pool.filter { !(pending[key($0.source)]?.isEmpty ?? true) }
             guard !ready.isEmpty else { break }
-            let total = Double(ready.reduce(0) { $0 + $1.weight })
-            for entry in ready { credit[key(entry.source), default: 0] += Double(entry.weight) }
-            guard let pick = ready.max(by: {
-                credit[key($0.source), default: 0] < credit[key($1.source), default: 0]
-            }) else { break }
+            guard let pick = ready.min(by: { servedRatio(of: $0) < servedRatio(of: $1) }) else { break }
             let k = key(pick.source)
-            out.append(pending[k, default: []].removeFirst())
-            credit[k, default: 0] -= total
+            let post = pending[k, default: []].removeFirst()
+            sourceIds[post.id] = k
+            out.append(post)
+            served[k, default: 0] += 1
+            rebalance(ready)
         }
         return out
+    }
+
+    /// Posts handed out so far, per unit of weight. Lowest is furthest behind its share.
+    private func servedRatio(of entry: FeedMixEntry) -> Double {
+        served[key(entry.source), default: 0] / Double(max(entry.weight, 1))
+    }
+
+    /// Nothing falls more than a post or two behind. A source that was briefly empty catches up
+    /// over the next couple of posts rather than banking a gap it later pays back as a run.
+    private func rebalance(_ entries: [FeedMixEntry]) {
+        guard let ahead = entries.map({ servedRatio(of: $0) }).max() else { return }
+        for entry in entries where servedRatio(of: entry) < ahead - Self.maxCatchUp {
+            served[key(entry.source)] = (ahead - Self.maxCatchUp) * Double(max(entry.weight, 1))
+        }
+    }
+
+    // MARK: Feeds, sources and read posts
+
+    /// The posts the grid and one-post mode actually show: nothing you've hidden, and no read
+    /// posts once "Hide read posts" is on.
+    var shownItems: [FeedViewPost] {
+        let interactions = InteractionStore.shared
+        return items.filter { !interactions.isHidden($0.post.uri) && !hiddenRead.contains($0.post.uri) }
+    }
+
+    /// Every feed the switcher offers — the built-ins, then the account's saved feeds — with their
+    /// pictures once those have loaded.
+    var allFeeds: [FeedSource] {
+        var feeds = BuiltinFeeds.guestSources
+        for f in savedFeeds where !feeds.contains(where: { $0.id == f.id }) {
+            feeds.append(f)
+        }
+        // Anything switched on that isn't in either list — a feed added while signed out, say —
+        // still belongs in the switcher.
+        for entry in settings.activeFeeds(for: .home) + settings.activeFeeds(for: .onePost)
+        where !feeds.contains(where: { $0.id == entry.source.id }) {
+            feeds.append(entry.source)
+        }
+        return feeds.map { withAvatar($0) }
+    }
+
+    /// Which feed a post was served from. Nil for the logged-out curated feed, which isn't one.
+    func source(of item: FeedViewPost) -> FeedSource? {
+        guard let id = sourceIds[item.id] else { return nil }
+        let source = savedFeeds.first { $0.id == id }
+            ?? BuiltinFeeds.guestSources.first { $0.id == id }
+            ?? entries.first { $0.source.id == id }?.source
+        return source.map { withAvatar($0) }
+    }
+
+    private func withAvatar(_ feed: FeedSource) -> FeedSource {
+        guard feed.avatar == nil, let uri = feed.uri, let avatar = feedAvatars[uri] else { return feed }
+        var feed = feed
+        feed.avatar = avatar
+        return feed
+    }
+
+    /// "Hide read posts": everything read so far leaves the feed now, and pages loaded from here on
+    /// skip read posts too. It's a snapshot, so a post you scroll past afterwards doesn't vanish
+    /// out from under your finger.
+    func hideRead() {
+        settings.hideSeen = true
+        hiddenRead = Set(settings.seenPostUris)
+        if shownItems.count < 24 { Task { await loadMore() } }
+    }
+
+    /// Brings them back. They never left `items`, so it's instant.
+    func showRead() {
+        settings.hideSeen = false
+        hiddenRead = []
+    }
+
+    /// The account's saved feeds for the switcher, and pictures for every feed it lists.
+    func loadSavedFeeds() async {
+        if session.isLoggedIn {
+            await loadSaved()
+        } else {
+            savedFeeds = []
+        }
+        let missing = BuiltinFeeds.guestSources.compactMap(\.uri).filter { feedAvatars[$0] == nil }
+        guard !missing.isEmpty else { return }
+        let views: [GeneratorView]?
+        if session.isLoggedIn {
+            views = try? await session.withAuthRetry { t in try await BskyAPI.feedGenerators(t, uris: missing) }
+        } else {
+            views = try? await BskyAPI.feedGenerators(session.transport, uris: missing)
+        }
+        for view in views ?? [] {
+            if let avatar = view.avatar { feedAvatars[view.uri] = avatar }
+        }
+    }
+
+    private func loadSaved() async {
+        // Saved feed URIs live in Bluesky preferences (savedFeedsPrefV2).
+        guard let prefs = try? await session.withAuthRetry({ t in try await BskyAPI.preferences(t) }) else { return }
+        var found: [String] = []
+        for p in prefs where p["$type"]?.stringValue == "app.bsky.actor.defs#savedFeedsPrefV2" {
+            for item in p["items"]?.arrayValue ?? []
+            where item["type"]?.stringValue == "feed" {
+                if let v = item["value"]?.stringValue { found.append(v) }
+            }
+        }
+        let uris = Array(found.prefix(25))
+        guard !uris.isEmpty else { return }
+        var views: [GeneratorView] = []
+        if let batch = try? await session.withAuthRetry({ t in try await BskyAPI.feedGenerators(t, uris: uris) }) {
+            views = batch
+        } else {
+            // One bad URI can sink the whole batch; ask one at a time instead — all at
+            // once, so one slow generator doesn't stall the switcher.
+            let byUri = await withTaskGroup(of: (String, GeneratorView?).self) { group in
+                for uri in uris {
+                    group.addTask { [session] in
+                        (uri, try? await session.withAuthRetry { t in try await BskyAPI.feedGenerator(t, uri: uri) })
+                    }
+                }
+                var out: [String: GeneratorView] = [:]
+                for await (uri, view) in group {
+                    if let view { out[uri] = view }
+                }
+                return out
+            }
+            views = uris.compactMap { byUri[$0] }
+        }
+        let byUri = Dictionary(views.map { ($0.uri, $0) }, uniquingKeysWith: { first, _ in first })
+        savedFeeds = uris.compactMap { uri in
+            byUri[uri].map {
+                FeedSource.fromGenerator($0)
+            }
+        }
+        for view in views {
+            if let avatar = view.avatar { feedAvatars[view.uri] = avatar }
+        }
     }
 
     // MARK: Logged out
@@ -262,7 +549,7 @@ final class FeedStore {
     /// Guests can only read public custom feeds — the timeline needs auth — so the mix is
     /// narrowed to those, and the curated artists feed covers everything else.
     private func guestBatch(_ gen: Int) async throws -> [FeedViewPost] {
-        let publicFeeds = settings.activeFeeds.filter { $0.source.kind == .custom && $0.source.uri != nil }
+        let publicFeeds = entries.filter { $0.source.kind == .custom && $0.source.uri != nil }
         if !publicFeeds.isEmpty, !publicFeeds.allSatisfy({ exhausted.contains(key($0.source)) }) {
             do {
                 let batch = try await mixedBatch(gen, entries: publicFeeds)
@@ -301,7 +588,7 @@ final class FeedStore {
 
     // MARK: Filtering (parity with artsky's client-side feed filters)
 
-    private func filter(_ posts: [FeedViewPost]) -> [FeedViewPost] {
+    func filter(_ posts: [FeedViewPost]) -> [FeedViewPost] {
         // Built once per batch: `seenPostUris` runs to 2000 entries, and scanning it as an
         // array for every post is what makes a big page feel like a stall.
         let seen = settings.hideSeen ? Set(settings.seenPostUris) : []

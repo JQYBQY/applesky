@@ -193,6 +193,26 @@ struct PostMediaTests {
     }
 }
 
+// MARK: - Post links
+
+struct PostLinksTests {
+
+    @Test func stripsTrackingQueryAndWww() throws {
+        let raw = try #require(URL(string: "http://www.example.com/story?utm_source=x&fbclid=1&id=9"))
+        let canonical = PostLinks.canonical(raw)
+        #expect(canonical.scheme == "https")
+        #expect(canonical.host == "example.com")
+        #expect(canonical.query == "id=9")
+    }
+
+    @Test func reverseSearchBuildsLensURL() throws {
+        let image = try #require(URL(string: "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:x/bafy"))
+        let destinations = PostLinks.reverseSearchDestinations(for: image)
+        #expect(destinations.contains(where: { $0.title == "Google Lens" }))
+        #expect(destinations.first(where: { $0.title == "TinEye" })?.url.absoluteString.contains("tineye.com") == true)
+    }
+}
+
 // MARK: - Post language
 
 struct PostLanguageTests {
@@ -282,5 +302,13 @@ struct VerificationTests {
         let future = ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: 3600))
         let status = ActorStatusView(status: "app.bsky.actor.status#live", expiresAt: future)
         #expect(status.isLive)
+    }
+
+    @Test func liveHostAllowListMatchesBluesky() {
+        #expect(BskyAPI.isAllowedLiveHost(URL(string: "https://twitch.tv/someone")!))
+        #expect(BskyAPI.isAllowedLiveHost(URL(string: "https://www.youtube.com/watch?v=abc")!))
+        #expect(BskyAPI.isAllowedLiveHost(URL(string: "https://youtu.be/abc")!))
+        #expect(BskyAPI.isAllowedLiveHost(URL(string: "https://stream.place/x")!))
+        #expect(BskyAPI.isAllowedLiveHost(URL(string: "https://example.com/live")!) == false)
     }
 }

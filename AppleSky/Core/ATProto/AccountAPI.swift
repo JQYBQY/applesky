@@ -105,8 +105,8 @@ extension BskyAPI {
 }
 
 /// `app.bsky.feed.searchPosts` ranking.
-enum PostSearchSort: String, CaseIterable, Sendable {
-    case latest, top
+enum PostSearchSort: String, CaseIterable, Sendable, Hashable {
+    case top, latest
 
     var label: String {
         switch self {

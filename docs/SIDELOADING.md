@@ -67,17 +67,22 @@ Apps signed with a **free** Apple ID expire after **7 days** and you can have 3 
 once. AltStore/SideStore re-sign automatically before expiry; with Sideloadly you re-install
 manually. A paid developer account ($99/yr) extends this to a year.
 
-Re-signing does **not** lose your data — but if a tool changes the bundle identifier, iOS treats it
-as a fresh app (you'd sign in again).
+Re-signing does **not** lose your data — but if a tool **deletes the app first** (or changes the
+bundle identifier), iOS treats it as a fresh install and you sign in again. Install the new IPA
+*over* the existing app (Sideloadly/AltStore update, not delete-then-install).
+
+Sessions are stored in the Keychain **and** mirrored into an on-device vault in the app container,
+so a re-sign with a different certificate can still restore your accounts as long as the app data
+wasn't wiped.
 
 ## Does OAuth still work after re-signing?
 
-Yes. Sign-in uses `ASWebAuthenticationSession` with the custom scheme `io.github.x1nn1x`, which is
+Yes. Sign-in uses `ASWebAuthenticationSession` with the custom scheme `io.github.jqybqy`, which is
 declared in the app's `Info.plist` and is independent of the signing identity or bundle ID. Tools
 that rewrite the bundle ID leave URL schemes intact.
 
-Your tokens and DPoP keys live in the app's Keychain entry. Changing the signing team changes the
-keychain access group, so you may need to sign in once after a re-sign of that kind.
+Your tokens and DPoP keys live in the app's Keychain entry (and the session vault). Changing the
+signing team changes the keychain access group; the vault is what brings the session back.
 
 ## Verifying what you're installing
 

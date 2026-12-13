@@ -11,6 +11,9 @@ struct PostTextView: View {
     var lineLimit: Int? = nil
     var font: Font = .callout
     var sourcePost: PostView? = nil
+    /// When set, long posts collapse to this many lines with a "more" control that
+    /// expands them in place instead of clipping silently.
+    var collapsedLineLimit: Int? = nil
     /// Set to have this text auto-translated into the reader's language. Anything without an
     /// identity — a profile bio, a composer preview — is left exactly as written.
     var translationID: String? = nil
@@ -22,8 +25,16 @@ struct PostTextView: View {
     /// Set when the reader taps "Translate" on a language iOS hasn't downloaded: handing a
     /// configuration to `translationTask` is what brings up the system download prompt.
     @State private var downloadConfig: TranslationSession.Configuration?
+    @State private var expanded = false
+    @State private var truncated = false
 
     private var store: TranslationStore { TranslationStore.shared }
+
+    /// Hard limit from the caller, or the collapsed cap until the reader taps more.
+    private var shownLineLimit: Int? {
+        if let collapsedLineLimit, !expanded { return collapsedLineLimit }
+        return lineLimit
+    }
 
     var body: some View {
         if RichText.hasSpoilers(text) {
@@ -36,11 +47,36 @@ struct PostTextView: View {
     }
 
     private func plain(text: String, facets: [Facet]?) -> some View {
-        Text(RichText.attributed(text: text, facets: facets))
-            .font(font)
-            .lineLimit(lineLimit)
-            .textSelection(.enabled)
-            .environment(\.openURL, linkAction)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(RichText.attributed(text: text, facets: facets))
+                .font(font)
+                .lineLimit(shownLineLimit)
+                .textSelection(.enabled)
+                .environment(\.openURL, linkAction)
+            if collapsedLineLimit != nil, truncated, !expanded {
+                Button("more") {
+                    withAnimation(.snappy(duration: 0.2)) { expanded = true }
+                }
+                .font(font.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show more")
+            }
+        }
+        .onAppear { updateTruncated() }
+        .onChange(of: text) { updateTruncated() }
+        .onChange(of: expanded) { updateTruncated() }
+        .onChange(of: collapsedLineLimit) { updateTruncated() }
+    }
+
+    /// Cheap heuristic — a second full-height `Text` probe used to double layout cost on
+    /// every masonry card during scroll.
+    private func updateTruncated() {
+        guard let cap = collapsedLineLimit, !expanded else {
+            truncated = false
+            return
+        }
+        truncated = text.count > cap * 40 || text.filter(\.isNewline).count >= cap
     }
 
     // MARK: Translation
@@ -129,7 +165,7 @@ struct PostTextView: View {
         }
         return Text(combined)
             .font(font)
-            .lineLimit(lineLimit)
+            .lineLimit(shownLineLimit)
             .onTapGesture { withAnimation(.snappy) { revealed.toggle() } }
             .accessibilityHint(revealed ? "Tap to hide spoiler" : "Tap to reveal spoiler")
     }

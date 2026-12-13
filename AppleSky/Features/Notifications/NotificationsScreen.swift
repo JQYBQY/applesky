@@ -93,6 +93,7 @@ struct NotificationsScreen: View {
                 ProgressView()
             } else if notifications.isEmpty {
                 ContentUnavailableView("No notifications", systemImage: "bell")
+                    .scrollablePlaceholder()
             } else {
                 list
             }

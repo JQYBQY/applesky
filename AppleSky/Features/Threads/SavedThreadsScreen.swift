@@ -61,11 +61,12 @@ struct SavedThreadsScreen: View {
             ForEach(store.threads) { thread in
                 Button {
                     store.markRead(thread)
-                    router.push(.post(uri: thread.root.uri))
+                    router.open(thread.root)
                 } label: {
                     SavedThreadRow(thread: thread)
                 }
                 .buttonStyle(.plain)
+                .postZoomSource(thread.root.uri)
                 .listRowInsets(EdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14))
                 .contextMenu { PostContextMenu(post: thread.root) }
             }

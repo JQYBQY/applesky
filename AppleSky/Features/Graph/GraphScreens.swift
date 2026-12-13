@@ -89,7 +89,7 @@ struct FeedTimelineScreen: View {
     @State private var likeCount = 0
 
     var body: some View {
-        PostFeedScreen(title: generator?.displayName ?? "Feed",
+        PostFeedScreen(title: FeedSource.cleanLabel(generator?.displayName),
                        page: { [uri] t, cursor in try await BskyAPI.feed(t, uri: uri, cursor: cursor) },
                        header: generator.map { AnyView(headerBar($0)) })
             .task { await load() }
@@ -103,7 +103,7 @@ struct FeedTimelineScreen: View {
                     .clipShape(RoundedRectangle(cornerRadius: 7))
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(feed.displayName ?? "Feed").font(.subheadline.bold()).lineLimit(1)
+                Text(FeedSource.cleanLabel(feed.displayName)).font(.subheadline.bold()).lineLimit(1)
                 if let by = feed.creator {
                     Text("by @\(by.handle)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -560,7 +560,7 @@ struct StarterPackScreen: View {
                         ForEach(feeds) { feed in
                             NavigationLink(value: Destination.feed(uri: feed.uri)) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(feed.displayName ?? "Feed").font(.subheadline)
+                                    Text(FeedSource.cleanLabel(feed.displayName)).font(.subheadline)
                                     if let by = feed.creator {
                                         Text("by @\(by.handle)").font(.caption).foregroundStyle(.secondary)
                                     }

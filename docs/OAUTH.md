@@ -19,13 +19,13 @@ app passwords kept only as an "advanced" fallback for servers that don't support
 
 ## Client metadata
 
-`client_id` = `https://x1nn1x.github.io/applesky/client-metadata.json`, served by GitHub Pages
+`client_id` = `https://jqybqy.github.io/applesky/client-metadata.json`, served by GitHub Pages
 from this repo's `docs/` folder ([docs/client-metadata.json](client-metadata.json)). The redirect
-URI uses the spec-required reverse-domain custom scheme: `io.github.x1nn1x:/oauth/callback`.
+URI uses the spec-required reverse-domain custom scheme: `io.github.jqybqy:/oauth/callback`.
 
 **If you fork/rehost:** change `clientId`/`redirectURI` in `ATOAuth.Config.production`
 (`AppleSky/Core/ATProto/OAuth.swift`) and republish the JSON on your own domain — the scheme must
-be your host in reverse-domain order. Changing the client_id signs all users out.
+be your host in reverse-domain order. Existing OAuth accounts must sign in again after the client ID changes.
 
 ## Flow (all in `Core/ATProto/OAuth.swift`, no dependencies)
 
@@ -35,7 +35,7 @@ be your host in reverse-domain order. Changing the client_id signs all users out
 3. Generate P-256 DPoP key, PKCE verifier, state; `POST` PAR (DPoP-signed, `use_dpop_nonce`
    retry) with `login_hint`.
 4. Open `authorization_endpoint?client_id&request_uri` in the browser sheet.
-5. Callback `io.github.x1nn1x:/oauth/callback?code&state&iss` → verify state + iss.
+5. Callback `io.github.jqybqy:/oauth/callback?code&state&iss` → verify state + iss.
 6. Token exchange (DPoP + `code_verifier`) → DPoP-bound access/refresh tokens + `sub`.
 7. Verify `sub`'s PDS ↔ issuer binding; store account in Keychain.
 8. XRPC transport sends `Authorization: DPoP <token>` + per-request proof with nonce rotation;

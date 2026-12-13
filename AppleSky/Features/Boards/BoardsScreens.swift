@@ -30,6 +30,7 @@ struct BoardsScreen: View {
             } else if shownBoards.isEmpty {
                 ContentUnavailableView("No boards yet", systemImage: "rectangle.stack",
                                        description: Text(isMine ? "Save a post from the feed to create your first board." : "This user has no public boards."))
+                    .scrollablePlaceholder()
             } else {
                 grid
             }
@@ -176,6 +177,7 @@ struct BoardDetailScreen: View {
             } else if posts.isEmpty && !loading {
                 ContentUnavailableView("Empty board", systemImage: "rectangle.stack",
                                        description: Text("Save posts from the feed to see them here."))
+                    .scrollablePlaceholder()
             } else {
                 MasonryGrid(items: posts,
                             estimatedHeight: { item, w in

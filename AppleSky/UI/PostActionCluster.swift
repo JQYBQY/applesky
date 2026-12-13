@@ -1,17 +1,17 @@
 import SwiftUI
 
-/// Reply · repost · quotes · like · save · share. Two dresses for the same actions: a plain icon row
-/// directly under a post, and `vertical` — the TikTok-style column down the right-hand side of
-/// one-post mode.
+/// Under a post: reply · repost · (quotes) · like in equal left-aligned slots across the
+/// row, with bookmark · share hugging the trailing edge — the same rhythm X uses.
 struct PostActionCluster: View {
     let post: PostView
     /// Reply means different things per screen: focus the composer, or open the thread.
     let onReply: () -> Void
     /// Runs before the login sheet is presented, so a full-screen pane can step aside first.
     var beforeLogin: () -> Void = {}
-    /// One-post mode: a column on the right, big icons with their counts underneath, white
-    /// over the picture.
-    var vertical = false
+    /// Flow: a row of dark capsules under the caption, icon (+ count) inside each.
+    var pills = false
+    /// One-column / profile list: quieter icons, with bookmark and share pinned trailing.
+    var compact = false
 
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -23,37 +23,77 @@ struct PostActionCluster: View {
 
     var body: some View {
         Group {
-            if vertical {
-                VStack(spacing: 12) { actions }
+            if pills {
+                pillRow
             } else {
-                HStack(spacing: 0) { actions }
-                    .frame(maxWidth: .infinity)
+                timelineRow
             }
         }
+        .frame(maxWidth: .infinity)
         .sheet(isPresented: $showingSave) {
             SaveToBoardSheet(post: post)
                 .presentationDetents([.medium, .large])
         }
     }
 
-    @ViewBuilder
-    private var actions: some View {
-        item("bubble.left", count: post.replyCount, label: "Reply", action: onReply)
+    // MARK: Timeline / detail — X-style equal slots, icons flush-left in each
 
-        item("arrow.2.squarepath",
-             count: interactions.repostCount(for: post),
-             tint: interactions.repostUri(for: post) != nil ? .green : nil,
-             label: "Repost") {
-            guard signedIn else { return }
-            Task { await interactions.toggleRepost(post: post, session: session) }
+    /// Reply · repost · quotes · like stretch evenly; bookmark · share sit on the right.
+    private var timelineRow: some View {
+        HStack(spacing: 0) {
+            slot(replyItem)
+            slot(repostMenu)
+            slot(quotesItem)
+            slot(likeItem)
+
+            // Trailing pair — natural width, not a flex slot, so the left actions keep
+            // even pacing across the remaining space.
+            HStack(spacing: compact ? 12 : 14) {
+                bookmarkItem
+                shareItem
+            }
         }
+    }
 
-        // Who quoted this post. Quotation marks rather than a speech bubble, so it can't be taken
-        // for the comments button beside it. Open to guests too, since it's only reading.
+    /// One equal column; icon + count hug the leading edge the way X lays them out.
+    private func slot<V: View>(_ view: V) -> some View {
+        view
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+
+    // MARK: Flow pills
+
+    /// Engagement pills hug the leading edge; bookmark · share stay on the trailing edge.
+    /// Each pill is `fixedSize` so counts never wrap onto a second line when the row is tight.
+    private var pillRow: some View {
+        HStack(spacing: 6) {
+            replyItem
+            repostMenu
+            quotesItem
+            likeItem
+            Spacer(minLength: 6)
+            bookmarkItem
+            shareItem
+        }
+    }
+
+    // MARK: Controls
+
+    private var replyItem: some View {
+        item("bubble.left",
+             count: pills ? nil : post.replyCount,
+             label: "Reply",
+             action: onReply)
+    }
+
+    private var quotesItem: some View {
         item("quote.opening", count: post.quoteCount, label: "View quotes") {
             router.push(.quotes(uri: post.uri))
         }
+    }
 
+    private var likeItem: some View {
         item(interactions.likeUri(for: post) != nil ? "heart.fill" : "heart",
              count: interactions.likeCount(for: post),
              tint: interactions.likeUri(for: post) != nil ? .pink : nil,
@@ -61,14 +101,45 @@ struct PostActionCluster: View {
             guard signedIn else { return }
             Task { await interactions.toggleLike(post: post, session: session) }
         }
+    }
 
+    private var bookmarkItem: some View {
         item(isSaved ? "bookmark.fill" : "bookmark",
              tint: isSaved ? Color.accentColor : nil,
              label: isSaved ? "Saved to board" : "Save to board") {
             guard signedIn else { return }
             showingSave = true
         }
+    }
 
+    /// Repost or quote, chosen from a menu the way Bluesky offers it. Quoting opens the
+    /// composer with the post attached, so you write what goes with it.
+    private var repostMenu: some View {
+        Menu {
+            Button {
+                guard signedIn else { return }
+                Task { await interactions.toggleRepost(post: post, session: session) }
+            } label: {
+                Label(interactions.repostUri(for: post) != nil ? "Undo repost" : "Repost",
+                      systemImage: "arrow.2.squarepath")
+            }
+            Button {
+                guard signedIn else { return }
+                router.compose(quoting: post)
+            } label: {
+                Label("Quote post", systemImage: "quote.opening")
+            }
+        } label: {
+            itemLabel("arrow.2.squarepath", count: interactions.repostCount(for: post))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .foregroundStyle(interactions.repostUri(for: post) != nil ? AnyShapeStyle(Color.green) : restingStyle)
+        .accessibilityLabel("Repost")
+    }
+
+    @ViewBuilder
+    private var shareItem: some View {
         if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
             ShareLink(item: url) {
                 itemLabel("square.and.arrow.up", count: nil)
@@ -89,47 +160,59 @@ struct PostActionCluster: View {
         return true
     }
 
-    /// Icons sit over the picture in the column, so they're white there rather than primary.
+    /// Flow pills sit over the picture, so they're white. Compact list rows match X:
+    /// quieter icons, with counts still on them.
     private var restingStyle: AnyShapeStyle {
-        vertical ? AnyShapeStyle(Color.white) : AnyShapeStyle(.primary)
+        if pills { return AnyShapeStyle(Color.white) }
+        if compact { return AnyShapeStyle(.secondary) }
+        return AnyShapeStyle(.primary)
     }
 
     private func item(_ system: String, count: Int? = nil, tint: Color? = nil,
                       label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            itemLabel(system, count: count)
+            itemLabel(system, count: count, tint: tint)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? restingStyle)
+        .foregroundStyle(pills ? restingStyle : (tint.map { AnyShapeStyle($0) } ?? restingStyle))
         .accessibilityLabel(label)
     }
 
     @ViewBuilder
-    private func itemLabel(_ system: String, count: Int?) -> some View {
-        if vertical {
-            VStack(spacing: 2) {
+    private func itemLabel(_ system: String, count: Int?, tint: Color? = nil) -> some View {
+        if pills {
+            // Compact capsules — big padding was leaving empty space and squeezing
+            // counts into a second line (e.g. "419" reading as 41 / 9).
+            HStack(spacing: 3) {
                 Image(systemName: system)
-                    .font(.system(size: 21, weight: .semibold))
-                    .frame(height: 25)
-                // Always the same height, so an action without a count keeps the rhythm.
-                Text(count.map { $0 > 0 ? compactCount($0) : "" } ?? "")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .frame(height: 12)
-            }
-            .frame(width: 44)
-            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-            .contentShape(Rectangle())
-        } else {
-            HStack(spacing: 4) {
-                Image(systemName: system)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? restingStyle)
                 if let count, count > 0 {
                     Text(compactCount(count))
                         .font(.caption2.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            .font(.footnote.weight(.semibold))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color.white.opacity(0.16), in: Capsule())
+            .contentShape(Capsule())
+            .fixedSize()
+        } else {
+            // Icon + count hug leading; the slot frame supplies the equal column width.
+            // Centering inside the slot was what made the pacing look off.
+            HStack(spacing: 4) {
+                Image(systemName: system)
+                    .font(.system(size: compact ? 16 : 15, weight: .medium))
+                    .frame(width: 20, height: 20)
+                if let count, count > 0 {
+                    Text(compactCount(count))
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .lineLimit(1)
+                }
+            }
+            .frame(minHeight: 32, alignment: .leading)
             .contentShape(Rectangle())
         }
     }

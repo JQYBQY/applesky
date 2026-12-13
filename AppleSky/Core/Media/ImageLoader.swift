@@ -36,6 +36,12 @@ actor ImageLoader {
         return URLSession(configuration: cfg)
     }()
 
+    /// Fire-and-forget decode, so a tap on a card can start the full-size image before the
+    /// post screen asks for it.
+    nonisolated func prefetch(_ url: URL, targetWidth: CGFloat) {
+        Task { _ = await image(for: url, targetWidth: targetWidth) }
+    }
+
     /// Fetch + decode an image at ~`targetWidth` points wide. Deduplicates concurrent requests.
     func image(for url: URL, targetWidth: CGFloat) async -> UIImage? {
         let scale = 2.0 // decode at 2x for crispness without paying 3x cost on Pro-display phones

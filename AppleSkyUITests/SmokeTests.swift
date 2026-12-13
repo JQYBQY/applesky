@@ -40,9 +40,9 @@ final class SmokeTests: XCTestCase {
                       "Closing the sheet should leave you on Home, not an empty tab")
     }
 
-    /// Boards is still reachable — it lives in the account panel now.
+    /// Boards is still reachable — it lives in the account panel, behind Search's avatar button.
     func testBoardsReachableFromAccountPanel() {
-        app.buttons["Home"].firstMatch.tap()
+        app.buttons["Search"].firstMatch.tap()
         app.buttons["Account"].firstMatch.tap()
         let boards = app.buttons["Boards"].firstMatch
         XCTAssertTrue(boards.waitForExistence(timeout: 10), "Boards missing from the account panel")
@@ -56,7 +56,7 @@ final class SmokeTests: XCTestCase {
 
     func testGuestFeedLoadsAndOpensPostDetail() {
         app.buttons["Home"].firstMatch.tap()
-        // Wait for any feed card (a button containing a like heart) to appear.
+        // Wait for any feed card to appear.
         let firstCell = app.buttons.matching(identifier: "feed-card").firstMatch
         XCTAssertTrue(firstCell.waitForExistence(timeout: 30), "Guest feed did not load any cards")
     }
@@ -91,11 +91,24 @@ final class SmokeTests: XCTestCase {
                        "- should lower it back to off")
     }
 
-    /// The account button lives in the top-right and opens notifications + profile.
-    func testAccountPanelOpensFromTopRight() {
+    /// Home's header is Settings, the feed switcher and Messages; the account panel lives behind
+    /// Search's avatar button and opens notifications + profile.
+    func testHomeHeaderHasSettingsAndMessages() {
         app.buttons["Home"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 15),
+                      "Settings should be the top-left button on Home")
+        XCTAssertTrue(app.buttons["Messages"].firstMatch.exists,
+                      "Messages should be the top-right button on Home")
+        XCTAssertLessThan(app.buttons["Settings"].firstMatch.frame.midX, app.frame.width * 0.35,
+                          "Settings belongs on the leading side")
+        XCTAssertGreaterThan(app.buttons["Messages"].firstMatch.frame.midX, app.frame.width * 0.65,
+                             "Messages belongs on the trailing side")
+    }
+
+    func testAccountPanelOpensFromSearch() {
+        app.buttons["Search"].firstMatch.tap()
         let account = app.buttons["Account"].firstMatch
-        XCTAssertTrue(account.waitForExistence(timeout: 15), "Top-right account button missing")
+        XCTAssertTrue(account.waitForExistence(timeout: 15), "Account button missing from Search")
         account.tap()
         XCTAssertTrue(app.navigationBars["You"].waitForExistence(timeout: 5), "Account panel did not open")
         // Guest sees the sign-in entry point; settings stay reachable either way.
@@ -104,7 +117,7 @@ final class SmokeTests: XCTestCase {
     }
 
     func testLoginSheetOpensWithOAuthFirst() {
-        app.buttons["Home"].firstMatch.tap()
+        app.buttons["Search"].firstMatch.tap()
         app.buttons["Account"].firstMatch.tap()
         let signIn = app.buttons["Sign in with Bluesky"].firstMatch
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
@@ -120,7 +133,7 @@ final class SmokeTests: XCTestCase {
     /// The handle field suggests accounts as you type — including custom domains, which
     /// live on their own servers — and picking one fills the field.
     func testHandleTypeaheadSuggestsAccounts() {
-        app.buttons["Home"].firstMatch.tap()
+        app.buttons["Search"].firstMatch.tap()
         app.buttons["Account"].firstMatch.tap()
         app.buttons["Sign in with Bluesky"].firstMatch.tap()
 
@@ -139,7 +152,7 @@ final class SmokeTests: XCTestCase {
 
     /// Version is discoverable: on the account panel footer and in Settings > About.
     func testVersionIsVisibleInAboutSection() {
-        app.buttons["Home"].firstMatch.tap()
+        app.buttons["Search"].firstMatch.tap()
         app.buttons["Account"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["You"].waitForExistence(timeout: 10))
         let versionFooter = app.staticTexts.matching(
@@ -157,74 +170,64 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["Copy version info"].exists, "About should offer copyable version info")
     }
 
-    /// The eye button above the Home tab morphs open into one toggle per setting; each
-    /// button is the setting, showing its current value and advancing on tap.
+    /// The eye button in the bottom-right corner opens every choice for each setting at once,
+    /// the current one selected, plus Hide read posts.
     func testEyeButtonRevealsViewSettings() {
         app.buttons["Home"].firstMatch.tap()
         let eye = app.buttons["View settings"].firstMatch
         XCTAssertTrue(eye.waitForExistence(timeout: 15), "Eye button missing")
 
-        // The eye parks in the bottom-left corner — reachable one-handed.
         XCTAssertGreaterThan(eye.frame.midY, app.frame.height * 0.7,
                              "Eye button should sit at the bottom of the screen")
-        XCTAssertLessThan(eye.frame.midX, app.frame.width * 0.35,
-                          "Eye button should hug the leading edge, not the centred tab buttons")
+        XCTAssertGreaterThan(eye.frame.midX, app.frame.width * 0.65,
+                             "Eye button should sit on the trailing side")
         eye.tap()
 
-        // Three toggles, each labelled with the value it is currently on.
-        let cards = app.buttons["Cards: Full Cards"].firstMatch
-        XCTAssertTrue(cards.waitForExistence(timeout: 5), "Cards toggle missing")
-        XCTAssertTrue(app.buttons["Posts: All Posts"].exists, "Posts toggle missing")
-        XCTAssertTrue(app.buttons["Content: Blurred"].exists, "Content toggle missing")
+        // Every option is listed, not just the current one.
+        for label in ["Cards: Full Cards", "Cards: One Column", "Cards: Art Only",
+                      "Posts: All Posts", "Posts: Media Posts",
+                      "Posts: Video Posts", "Content: SFW", "Content: Blurred", "Content: NSFW"] {
+            XCTAssertTrue(app.buttons[label].firstMatch.waitForExistence(timeout: 5), "\(label) missing")
+        }
+        XCTAssertTrue(app.buttons["Cards: Full Cards"].firstMatch.isSelected,
+                      "The current choice should be selected")
+        XCTAssertTrue(app.buttons["Hide read posts"].exists, "Hide read posts belongs in view settings")
 
-        // Columns is gone — the grid is fixed now.
-        XCTAssertFalse(app.buttons.matching(
-            NSPredicate(format: "label BEGINSWITH 'Columns'")).firstMatch.exists,
-                       "Columns setting should be removed")
+        // Picking an option selects it directly.
+        app.buttons["Posts: Video Posts"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Posts: Video Posts"].firstMatch.waitForSelection(timeout: 3),
+                      "Tapping an option should select it")
+        app.buttons["Posts: All Posts"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Posts: All Posts"].firstMatch.waitForSelection(timeout: 3))
 
-        // The feed stays visible behind and each tap advances that one setting.
-        XCTAssertTrue(app.scrollViews.firstMatch.exists, "Feed should stay visible")
-        // The pill must not resize as the value changes — that was jarring.
-        let cardsWidthBefore = cards.frame.width
-        cards.tap()
-        let artOnly = app.buttons["Cards: Art Only"].firstMatch
-        XCTAssertTrue(artOnly.waitForExistence(timeout: 3),
-                      "Cards should toggle Full Cards -> Art Only")
-        XCTAssertEqual(artOnly.frame.width, cardsWidthBefore, accuracy: 1,
-                       "Toggle should keep a fixed width across values")
-        artOnly.tap()
-        XCTAssertTrue(app.buttons["Cards: Full Cards"].waitForExistence(timeout: 3),
-                      "Cards should toggle back to Full Cards")
+        // Hiding read posts swaps the button for Show read posts.
+        app.buttons["Hide read posts"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Show read posts"].waitForExistence(timeout: 3),
+                      "With read posts hidden the panel should offer Show read posts")
+        app.buttons["Show read posts"].firstMatch.tap()
 
-        let posts = app.buttons["Posts: All Posts"].firstMatch
-        let postsWidthBefore = posts.frame.width
-        posts.tap()
-        let mediaPosts = app.buttons["Posts: Media Posts"].firstMatch
-        XCTAssertTrue(mediaPosts.waitForExistence(timeout: 3),
-                      "Posts should toggle All Posts -> Media Posts")
-        XCTAssertEqual(mediaPosts.frame.width, postsWidthBefore, accuracy: 1,
-                       "Toggle should keep a fixed width across values")
-        mediaPosts.tap()
-        let videoPosts = app.buttons["Posts: Video Posts"].firstMatch
-        XCTAssertTrue(videoPosts.waitForExistence(timeout: 3),
-                      "Posts should cycle Media Posts -> Video Posts")
-        XCTAssertEqual(videoPosts.frame.width, postsWidthBefore, accuracy: 1,
-                       "Toggle should keep a fixed width across values")
-        videoPosts.tap()
-        XCTAssertTrue(app.buttons["Posts: All Posts"].waitForExistence(timeout: 3),
-                      "Posts should cycle Video Posts -> All Posts")
-
-        // Content cycles through all three states.
-        app.buttons["Content: Blurred"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Content: NSFW"].waitForExistence(timeout: 3),
-                      "Content should cycle Blurred -> NSFW")
-        app.buttons["Content: NSFW"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Content: SFW"].waitForExistence(timeout: 3),
-                      "Content should cycle NSFW -> SFW")
-
-        // The eye melts them away again.
         app.buttons["Hide view settings"].firstMatch.tap()
-        XCTAssertFalse(app.buttons["Content: SFW"].isHittable, "Toggles should melt into the eye")
+        XCTAssertTrue(app.buttons["Content: SFW"].waitForNonExistence(timeout: 3),
+                      "Options should melt back into the eye")
+    }
+
+    func testHoldAndSlideSelectsCardLayout() {
+        app.buttons["Home"].firstMatch.tap()
+        let eye = app.buttons["View settings"].firstMatch
+        XCTAssertTrue(eye.waitForExistence(timeout: 15))
+
+        let eyeTop = eye.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+        eye.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.55, thenDragTo: eyeTop.withOffset(CGVector(dx: 0, dy: -33)))
+        eye.tap()
+        let art = app.buttons["Cards: Art Only"].firstMatch
+        XCTAssertTrue(art.waitForSelection(timeout: 5), "Sliding up from the eye should select Art Only")
+
+        let artTop = art.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+        // The Cards section label is above the button, and One Column is the middle row.
+        art.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.55, thenDragTo: artTop.withOffset(CGVector(dx: 0, dy: -91)))
+        XCTAssertTrue(app.buttons["Cards: One Column"].firstMatch.waitForSelection(timeout: 5))
     }
 
     /// Links open in the in-app browser with the sharing post docked beneath the page,
@@ -259,9 +262,9 @@ final class SmokeTests: XCTestCase {
 
         // The pager isn't a scroll view any more — swipe the screen itself.
         app.swipeLeft()
-        let close = app.buttons["Close one post view"].firstMatch
+        let close = app.buttons["Close Flow"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 10),
-                      "Swiping left should land on the one post pane")
+                      "Swiping left should land on Flow")
         XCTAssertTrue(app.buttons["Like"].firstMatch.exists, "Action cluster missing")
         XCTAssertTrue(app.buttons["Reply"].firstMatch.exists, "Reply button missing")
         XCTAssertTrue(app.buttons["Home"].firstMatch.exists, "The tab bar should stay put")
@@ -306,7 +309,7 @@ final class SmokeTests: XCTestCase {
         // Whichever pane it chose, that pane's leading control sits at the leading edge —
         // a pager stuck between two would have it pushed well across the screen.
         let eye = app.buttons["View settings"].firstMatch
-        let close = app.buttons["Close one post view"].firstMatch
+        let close = app.buttons["Close Flow"].firstMatch
         let landed = eye.exists ? eye : close
         XCTAssertTrue(landed.exists, "Should be resting on the feed or on one-post mode")
         XCTAssertGreaterThanOrEqual(landed.frame.minX, 0, "The pane should be fully on screen")
@@ -323,7 +326,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 15), "Post did not open")
 
         app.flick(left: true)
-        XCTAssertTrue(app.buttons["View boards"].waitForExistence(timeout: 15),
+        XCTAssertTrue(app.buttons["profile-tab-posts"].waitForExistence(timeout: 15),
                       "Swiping left on a post should open its author's profile")
     }
 
@@ -333,15 +336,16 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "feed-card").firstMatch.waitForExistence(timeout: 30),
                       "Guest feed did not load any cards")
         app.flick(left: true)
-        XCTAssertTrue(app.buttons["Close one post view"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.buttons["Close Flow"].waitForExistence(timeout: 10),
                       "First swipe should land on one-post mode")
 
         app.flick(left: true)
-        XCTAssertTrue(app.buttons["View boards"].waitForExistence(timeout: 15),
+        XCTAssertTrue(app.buttons["profile-tab-posts"].waitForExistence(timeout: 15),
                       "Swiping left in one-post mode should open the post's author")
     }
 
-    /// On a profile, sideways swipes step through its sections; right from the first goes back.
+    /// On a profile, sideways swipes step through its sections. Going back is left to the
+    /// system's own back swipe, which follows the finger.
     func testSwipingProfileChangesSection() {
         app.buttons["Home"].firstMatch.tap()
         let card = app.buttons.matching(identifier: "feed-card").firstMatch
@@ -349,20 +353,19 @@ final class SmokeTests: XCTestCase {
         card.tap()
         XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 15), "Post did not open")
         app.flick(left: true)
-        XCTAssertTrue(app.buttons["View boards"].waitForExistence(timeout: 15), "Profile did not open")
+        XCTAssertTrue(app.buttons["profile-tab-posts"].waitForExistence(timeout: 15), "Profile did not open")
 
         let posts = app.buttons["profile-tab-posts"].firstMatch
         let text = app.buttons["profile-tab-text"].firstMatch
         XCTAssertTrue(posts.waitForExistence(timeout: 10), "Profile sections missing")
         XCTAssertTrue(posts.isSelected, "A profile should open on Posts")
-        // Someone else's profile: Posts, Text, Replies, Reposts. Media and Videos are gone,
-        // and Likes is only on your own.
+        // Someone else's profile: Posts, Text, Replies, Reposts, Boards. Likes is only on your own.
         let sections = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'profile-tab-'"))
-        XCTAssertEqual(sections.count, 4, "Expected Posts, Text, Replies and Reposts")
+        XCTAssertEqual(sections.count, 5, "Expected Posts, Text, Replies, Reposts and Boards")
 
         app.flick(left: true)
         XCTAssertTrue(text.waitForSelection(timeout: 5), "Swiping left should move to Text")
-        XCTAssertTrue(app.buttons["View boards"].isHittable,
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label ENDSWITH 'followers'")).firstMatch.isHittable,
                       "Changing section shouldn't scroll the profile header away")
 
         app.flick(left: false)
@@ -370,9 +373,13 @@ final class SmokeTests: XCTestCase {
         XCTAssertGreaterThan(app.buttons.matching(identifier: "feed-card").count, 0,
                              "Going back to a section should show its posts straight away, not reload them")
 
-        app.flick(left: false)
+        // On the first section a right swipe is nobody's but the navigation stack's: drag from
+        // the very edge, the way the system's interactive back swipe starts.
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+        let across = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: across, withVelocity: .default, thenHoldForDuration: 0)
         XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 10),
-                      "Swiping right on the first section should go back")
+                      "The system's back swipe should leave the profile")
     }
 
     /// Press and hold the side of a video plays it at 2×, and dragging down while holding locks
@@ -383,7 +390,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "feed-card").firstMatch.waitForExistence(timeout: 30),
                       "Guest feed did not load any cards")
         app.swipeLeft()
-        XCTAssertTrue(app.buttons["Close one post view"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.buttons["Close Flow"].waitForExistence(timeout: 10),
                       "Should be in one-post mode")
         let speed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Playback speed'")).firstMatch
         guard speed.waitForExistence(timeout: 8) else {
@@ -397,7 +404,7 @@ final class SmokeTests: XCTestCase {
         start.press(forDuration: 0.8, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
 
         XCTAssertTrue(speed.label.contains("2"), "Hold then drag down should lock 2× (was \(normal), now \(speed.label))")
-        XCTAssertTrue(app.buttons["Close one post view"].exists, "A hold must not also swipe away")
+        XCTAssertTrue(app.buttons["Close Flow"].exists, "A hold must not also swipe away")
     }
 
     /// Scrolling a profile carries the header away but the section strip stays pinned at the
@@ -409,8 +416,7 @@ final class SmokeTests: XCTestCase {
         card.tap()
         XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 15), "Post did not open")
         app.flick(left: true)
-        let boards = app.buttons["View boards"]
-        XCTAssertTrue(boards.waitForExistence(timeout: 15), "Profile did not open")
+        XCTAssertTrue(app.buttons["profile-tab-posts"].waitForExistence(timeout: 15), "Profile did not open")
 
         let posts = app.buttons["profile-tab-posts"].firstMatch
         XCTAssertTrue(posts.waitForExistence(timeout: 10), "Profile sections missing")
@@ -434,7 +440,7 @@ final class SmokeTests: XCTestCase {
         card.tap()
         XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 15), "Post did not open")
         app.flick(left: true)
-        XCTAssertTrue(app.buttons["View boards"].waitForExistence(timeout: 15), "Profile did not open")
+        XCTAssertTrue(app.buttons["profile-tab-posts"].waitForExistence(timeout: 15), "Profile did not open")
 
         let eye = app.buttons["View settings"].firstMatch
         XCTAssertTrue(eye.waitForExistence(timeout: 10), "A profile should have the eye button")
@@ -452,7 +458,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "feed-card").firstMatch.waitForExistence(timeout: 30),
                       "Guest feed did not load any cards")
         app.swipeLeft()
-        XCTAssertTrue(app.buttons["Close one post view"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.buttons["Close Flow"].waitForExistence(timeout: 10),
                       "Should be in one-post mode")
 
         // Page down until a post with more than one image comes up.
@@ -485,7 +491,7 @@ final class SmokeTests: XCTestCase {
         }
         settle()
         app.flick(left: true)
-        XCTAssertTrue(app.buttons["View boards"].waitForExistence(timeout: 15),
+        XCTAssertTrue(app.buttons["profile-tab-posts"].waitForExistence(timeout: 15),
                       "Swiping left past the last image should open the author")
 
         // Back to the post (right on the profile's first section goes back), still on its
@@ -555,8 +561,8 @@ final class SmokeTests: XCTestCase {
         let feedButton = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Feed:'")).firstMatch
         XCTAssertTrue(feedButton.waitForExistence(timeout: 15), "Centre feed menu button missing")
         feedButton.tap()
-        XCTAssertTrue(app.buttons["One post at a time"].waitForExistence(timeout: 5),
-                      "One post mode should be listed in the feed menu")
+        XCTAssertTrue(app.buttons["Flow"].waitForExistence(timeout: 5),
+                      "Flow should be listed in the feed menu")
         XCTAssertTrue(app.buttons["Saved threads"].exists,
                       "Saved threads should be listed in the feed menu")
     }

@@ -9,6 +9,9 @@ struct PostDetailScreen: View {
     /// One-post mode's comments sheet: just what the post says, then its comments. The media is
     /// still on screen behind the sheet, so it isn't shown again.
     var commentsOnly = false
+    /// Docked in the in-app browser: pulling down at the top has to drag the dock down over
+    /// the page, so the thread forgoes its pull-to-refresh there.
+    var browserDocked = false
 
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
@@ -19,6 +22,7 @@ struct PostDetailScreen: View {
     @State private var replyBusy = false
     @FocusState private var replyFocused: Bool
     @State private var lightboxMedia: PostMedia?
+    @State private var lightboxStart = 0
     @State private var interactions = InteractionStore.shared
     /// Replies the thread's author has hidden, plus whether *I* am that author.
     @State private var hiddenReplies: Set<String> = []
@@ -29,6 +33,8 @@ struct PostDetailScreen: View {
     @State private var collapsed: Set<String> = []
     @State private var gate = ReplyGate()
     @State private var quotesDisabled = false
+    /// Next root-level reply to jump to via the floating chevron (Reddit-style).
+    @State private var nextTopIndex = 0
     /// The author of the main post, for the swipe-left shortcut to their profile.
     private var threadAuthor: String? {
         (thread?.post ?? compactHeader)?.author.did
@@ -47,7 +53,8 @@ struct PostDetailScreen: View {
                             CommentsHeader(post: compactHeader)
                         } else {
                             MainPostView(post: compactHeader,
-                                         focusReply: { replyFocused = true }) { media in
+                                         focusReply: { replyFocused = true }) { media, index in
+                                lightboxStart = index
                                 lightboxMedia = media
                             }
                         }
@@ -93,24 +100,25 @@ struct PostDetailScreen: View {
         .sheet(isPresented: $showingGate) {
             ThreadGateSheet(gate: $gate, quotesDisabled: $quotesDisabled) { await saveGate() }
         }
-        // Swipe left anywhere for the author. Swiping right is the navigation stack's own back
-        // swipe, which brings Home back in under your finger as the post slides away.
-        .swipeLeftAction {
-            if let threadAuthor { router.push(.profile(actor: threadAuthor)) }
-        }
+        // Swipe left and the author follows the finger in. Swiping right is the stack's
+        // own back swipe — on a post opened from a card that's the zoom back into it.
+        .interactiveProfilePush(actor: commentsOnly ? nil : threadAuthor, reservingLeadingEdge: true)
         .task(id: uri) {
             await load()
             await loadGate()
         }
-        // Apple's own full-screen presentation, not a sheet sliding up over the post.
+        // Edge-to-edge viewer — not a sheet sliding up over the post.
         .fullScreenCover(item: $lightboxMedia) { media in
-            MediaLightbox(media: media)
+            MediaLightbox(media: media, startIndex: lightboxStart)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let post = thread?.post ?? compactHeader {
                 bottomBar(post)
                     .padding(.horizontal, 14)
-                    .padding(.bottom, 6)
+                    .padding(.top, 8)
+                    // One-post mode ignores the home-indicator safe area so the panel can run
+                    // edge-to-edge; pad the composer clear of it ourselves.
+                    .padding(.bottom, commentsOnly ? 28 : 6)
             }
         }
     }
@@ -140,7 +148,13 @@ struct PostDetailScreen: View {
     private func load() async {
         error = nil
         do {
-            thread = try await session.withAuthRetry { [uri] t in try await BskyAPI.thread(t, uri: uri) }
+            let fetched = try await session.withAuthRetry { [uri] t in try await BskyAPI.thread(t, uri: uri) }
+            thread = fetched
+            // Fresh viewer state: drop any optimistic like/repost the server has already
+            // answered, and any whose write never landed.
+            var fresh = ancestors(of: fetched)
+            if let p = fetched.post { fresh.insert(p, at: 0) }
+            interactions.reconcile(with: fresh)
         } catch {
             self.error = friendlyError(error)
         }
@@ -159,13 +173,43 @@ struct PostDetailScreen: View {
     }
 
     private func threadList(_ thread: ThreadView) -> some View {
-        ScrollViewReader { proxy in
+        let parents = ancestors(of: thread)
+        let topIds = topReplyIds(from: thread)
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if !commentsOnly {
-                        ForEach(ancestors(of: thread)) { parent in
+                        Color.clear.frame(height: 0).id("thread-top")
+                        ForEach(parents) { parent in
                             CompactPostRow(post: parent, indent: 0)
+                                .id(parent.uri)
                             Divider().padding(.leading, 52)
+                        }
+                        // Sits just above the post you opened — left peeking after the
+                        // initial scroll so it's obvious the conversation continues upward.
+                        if let above = parents.last {
+                            Button {
+                                withAnimation(.snappy(duration: 0.25)) {
+                                    proxy.scrollTo("thread-top", anchor: .top)
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "chevron.up")
+                                        .font(.caption.weight(.semibold))
+                                    Text("Replying to @\(above.author.handle)")
+                                        .font(.caption.weight(.medium))
+                                    Spacer(minLength: 0)
+                                    Text("See earlier")
+                                        .font(.caption2.weight(.semibold))
+                                }
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("See earlier posts in thread")
+                            .id("thread-up-cue")
                         }
                     }
                     if let post = thread.post {
@@ -174,7 +218,8 @@ struct PostDetailScreen: View {
                                 CommentsHeader(post: post)
                             } else {
                                 MainPostView(post: post,
-                                             focusReply: { replyFocused = true }) { media in
+                                             focusReply: { replyFocused = true }) { media, index in
+                                    lightboxStart = index
                                     lightboxMedia = media
                                 }
                             }
@@ -188,11 +233,62 @@ struct PostDetailScreen: View {
                 .padding(.horizontal, 12)
             }
             .scrollDismissesKeyboard(.immediately)
-            .refreshable { await load() }
-            .onAppear {
-                if thread.parent != nil { proxy.scrollTo("main", anchor: .top) }
+            .modifier(OptionalRefreshable(enabled: !commentsOnly && !browserDocked) { await load() })
+            .overlay(alignment: .bottomTrailing) {
+                if topIds.count >= 2 {
+                    nextTopCommentButton(ids: topIds, proxy: proxy)
+                }
             }
+            .task(id: thread.post?.uri) {
+                nextTopIndex = 0
+                guard !commentsOnly, thread.parent != nil else { return }
+                // Let LazyVStack materialise the main post before scrolling to it.
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(32))
+                var jump = Transaction()
+                jump.disablesAnimations = true
+                withTransaction(jump) {
+                    // Not flush to the top: leave the "Replying to…" cue (and a sliver of
+                    // the parent) on screen so it's clear you can move up.
+                    proxy.scrollTo("main", anchor: UnitPoint(x: 0.5, y: 0.22))
+                }
+            }
+            .onChange(of: threadSort) { _, _ in nextTopIndex = 0 }
         }
+    }
+
+    /// Stable scroll ids for root-level replies, in the same order the list draws them.
+    private func topReplyIds(from thread: ThreadView) -> [String] {
+        sorted(thread.replies ?? []).compactMap { node -> String? in
+            guard let post = node.post else { return nil }
+            if interactions.isHidden(post.uri) { return nil }
+            if !showingHidden, hiddenReplies.contains(post.uri) { return nil }
+            return "top-\(post.uri)"
+        }
+    }
+
+    private func nextTopCommentButton(ids: [String], proxy: ScrollViewProxy) -> some View {
+        let atEnd = nextTopIndex >= ids.count
+        return Button {
+            guard nextTopIndex < ids.count else { return }
+            let id = ids[nextTopIndex]
+            withAnimation(.snappy(duration: 0.28)) {
+                proxy.scrollTo(id, anchor: .top)
+            }
+            nextTopIndex += 1
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 40, height: 40)
+                .background(.ultraThinMaterial, in: Circle())
+                .opacity(atEnd ? 0.35 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(atEnd)
+        .padding(.trailing, 10)
+        .padding(.bottom, 10)
+        .accessibilityLabel("Next top comment")
     }
 
     /// How deep the left margin keeps stepping in. Past this, replies keep nesting logically
@@ -226,6 +322,7 @@ struct PostDetailScreen: View {
                                        if isCollapsed { collapsed.remove(post.uri) } else { collapsed.insert(post.uri) }
                                    }
                                })
+                    .id(indent == 0 ? "top-\(post.uri)" : "nest-\(post.uri)")
                     .opacity(hiddenReplies.contains(post.uri) ? 0.45 : 1)
                     .contextMenu { replyMenu(post) }
 
@@ -252,7 +349,7 @@ struct PostDetailScreen: View {
     /// Opens the sub-thread on its own screen, where it starts from full width again.
     private func continueThreadRow(_ post: PostView, indent: Int) -> some View {
         Button {
-            router.push(.post(uri: post.uri))
+            router.open(post)
         } label: {
             Label("Continue this thread", systemImage: "arrow.turn.down.right")
                 .font(.footnote)
@@ -356,47 +453,77 @@ struct PostDetailScreen: View {
     /// the field itself, so the whole thing is one target under a thumb.
     private func replyBar(_ post: PostView) -> some View {
         let canSend = !replyBusy && !replyText.trimmingCharacters(in: .whitespaces).isEmpty
-        return HStack(spacing: 10) {
-            TextField("Write a comment…", text: $replyText, axis: .vertical)
-                .focused($replyFocused)
-                .lineLimit(1...4)
-                .textFieldStyle(.plain)
-            Button {
-                router.compose(replyingTo: post, text: replyText)
-                replyText = ""
-                replyFocused = false
-            } label: {
-                Image(systemName: "photo.badge.plus")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+        return HStack(alignment: .center, spacing: 10) {
+            accountSwitcher
+            HStack(spacing: 10) {
+                TextField("Write a comment…", text: $replyText, axis: .vertical)
+                    .focused($replyFocused)
+                    .lineLimit(1...4)
+                    .textFieldStyle(.plain)
+                Button {
+                    router.compose(replyingTo: post, text: replyText)
+                    replyText = ""
+                    replyFocused = false
+                } label: {
+                    Image(systemName: "photo.badge.plus")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reply with media")
+                Button {
+                    Task { await sendReply(to: post) }
+                } label: {
+                    Group {
+                        if replyBusy {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
+                        }
+                    }
                     .frame(width: 30, height: 30)
                     .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("Send comment")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Reply with media")
-            Button {
-                Task { await sendReply(to: post) }
-            } label: {
-                Group {
-                    if replyBusy {
-                        ProgressView().controlSize(.small)
+            .padding(.leading, 14)
+            .padding(.trailing, 6)
+            .padding(.vertical, 5)
+            .glassEffect(in: Capsule())
+        }
+    }
+
+    /// Active account's avatar. Tap to pick which signed-in account the comment is posted as.
+    private var accountSwitcher: some View {
+        Menu {
+            ForEach(session.accounts) { account in
+                Button {
+                    if account.did != session.activeDid {
+                        session.switchAccount(to: account.did)
+                    }
+                } label: {
+                    if account.did == session.activeDid {
+                        Label("@\(account.handle)", systemImage: "checkmark")
                     } else {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
+                        Text("@\(account.handle)")
                     }
                 }
-                .frame(width: 30, height: 30)
-                .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .accessibilityLabel("Send comment")
+            Divider()
+            Button("Add account", systemImage: "plus") {
+                router.showingLogin = true
+            }
+        } label: {
+            AvatarView(url: session.active?.avatar, size: 36)
+                .accessibilityLabel(session.active.map { "Commenting as @\($0.handle). Switch account." }
+                                    ?? "Switch account")
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 6)
-        .padding(.vertical, 5)
-        .glassEffect(in: Capsule())
     }
 
     /// The orders the comment section offers: by likes, by time either way, and Bluesky's own
@@ -407,7 +534,6 @@ struct PostDetailScreen: View {
     /// signed in, saves it as the account's reply order so every thread follows it.
     private var commentSortRow: some View {
         HStack {
-            // The one-post comments panel already has its own "Comments" title.
             if !commentsOnly {
                 Text("Comments").font(.subheadline.weight(.semibold))
             }
@@ -439,33 +565,10 @@ struct PostDetailScreen: View {
     }
 
     private func sendReply(to post: PostView) async {
-        guard let did = session.activeDid else { return }
         replyBusy = true
         defer { replyBusy = false }
-        let text = replyText.trimmingCharacters(in: .whitespaces)
-        let rootRef = post.record?.reply?.root ?? StrongRef(uri: post.uri, cid: post.cid)
-        let transport = session.transport
-        let facets = await RichText.detectFacets(in: text) { handle in
-            try? await BskyAPI.resolveHandle(transport, handle: handle)
-        }
-        var record: [String: JSONValue] = [
-            "$type": .string("app.bsky.feed.post"),
-            "text": .string(text),
-            "createdAt": .string(isoNow()),
-            "langs": .array(PostLanguages.current.map { .string($0) }),
-            "reply": .object([
-                "root": .object(["uri": .string(rootRef.uri), "cid": .string(rootRef.cid)]),
-                "parent": .object(["uri": .string(post.uri), "cid": .string(post.cid)]),
-            ]),
-        ]
-        if !facets.isEmpty, let data = try? JSONEncoder().encode(facets),
-           let json = try? JSONDecoder().decode(JSONValue.self, from: data) {
-            record["facets"] = json
-        }
         do {
-            _ = try await session.withAuthRetry { [record] t in
-                try await BskyAPI.createRecord(t, repo: did, collection: "app.bsky.feed.post", record: .object(record))
-            }
+            try await PostReply.send(replyText, to: post, session: session)
             replyText = ""
             await load()
         } catch {
@@ -480,7 +583,7 @@ struct MainPostView: View {
     /// Focuses the comment composer down in the tab bar band — the action row's reply
     /// button. Nil in previews and anywhere there is no composer to focus.
     var focusReply: (() -> Void)? = nil
-    let openLightbox: (PostMedia) -> Void
+    let openLightbox: (PostMedia, Int) -> Void
 
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
@@ -524,7 +627,8 @@ struct MainPostView: View {
                 mediaGallery(media)
             }
 
-            if let quoted = post.embed?.record, quoted.type?.contains("embed.record") != nil || quoted.uri != nil {
+            // Quotes with media too, and a quote of a quote nests inside.
+            if let quoted = post.embed?.quotedRecord {
                 QuotedPostCard(record: quoted)
             }
 
@@ -561,16 +665,27 @@ struct MainPostView: View {
                                                post: post, posterURL: item.thumbURL)
                         }
                     } else {
-                        Button {
-                            if !blurred { openLightbox(media) }
-                        } label: {
-                            galleryItem(media, index: i, item: item) {
+                        galleryItem(media, index: i, item: item) {
+                            // The feed already decoded the thumb, so it stands in while
+                            // the full-size image lands — that's the wait you used to see
+                            // opening a post from a profile.
+                            ZStack {
+                                CachedImage(url: item.thumbURL, targetWidth: 420,
+                                            contentMode: .fit)
                                 CachedImage(url: item.fullURL ?? item.thumbURL,
-                                            targetWidth: 600, contentMode: .fit)
-                                    .aspectRatio(item.aspect, contentMode: .fit)
+                                            targetWidth: 600, contentMode: .fit,
+                                            showsPlaceholder: false)
                             }
+                            .aspectRatio(item.aspect, contentMode: .fit)
+                            // Tap only — a Button here fired on release for swipes the
+                            // scroll view didn't claim, opening the viewer mid-scroll.
+                            // A real tap still falls through once double-tap-to-like
+                            // (high priority, above) fails to materialise.
+                            .onTapGesture {
+                                if !blurred { openLightbox(media, i) }
+                            }
+                            .accessibilityAddTraits(.isButton)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -581,19 +696,15 @@ struct MainPostView: View {
     private func galleryItem<Content: View>(_ media: PostMedia, index: Int, item: PostMedia.Item,
                                             @ViewBuilder content: () -> Content) -> some View {
         ZStack { content() }
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            // Square corners: rounding cropped the art.
             .blur(radius: blurred ? 30 : 0)
             .overlay {
                 if blurred {
-                    VStack(spacing: 6) {
-                        Image(systemName: "eye.slash")
-                        Text("Sensitive content").font(.caption)
-                        Text("Tap to reveal").font(.caption2).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
+                    BlurRevealLabel(prominent: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
                     // No animation — the reveal should land in the same frame as the tap.
-                    .onTapGesture { revealed = true }
+                        .onTapGesture { revealed = true }
                 }
             }
             .accessibilityLabel(item.alt ?? (item.isVideo ? "Video" : "Image \(index + 1)"))
@@ -643,16 +754,16 @@ struct CompactPostRow: View {
 
     var body: some View {
         Button {
-            router.push(.post(uri: post.uri))
+            router.open(post)
         } label: {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
                 FollowableAvatar(author: post.author, size: 32)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
                         AuthorNameView(author: post.author, font: .footnote.weight(.semibold), badgeSize: 11)
                         Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
                             .font(.caption2).foregroundStyle(.secondary)
-                        Spacer()
+                        Spacer(minLength: 0)
                         if canCollapse, let onToggleCollapse {
                             Button(action: onToggleCollapse) {
                                 Image(systemName: isCollapsed ? "chevron.down" : "chevron.up")
@@ -685,31 +796,43 @@ struct CompactPostRow: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    HStack(spacing: 18) {
-                        // Replying to a comment used to mean opening it as its own post
-                        // first; now it targets this comment directly.
-                        Button {
-                            guard session.isLoggedIn else { router.showingLogin = true; return }
-                            router.compose(replyingTo: post)
-                        } label: {
-                            Label(compactCount(post.replyCount), systemImage: "bubble.left")
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Reply")
-
-                        Button {
-                            guard session.isLoggedIn else { router.showingLogin = true; return }
-                            Task { await interactions.toggleLike(post: post, session: session) }
-                        } label: {
-                            Label(compactCount(interactions.likeCount(for: post)),
-                                  systemImage: interactions.likeUri(for: post) != nil ? "heart.fill" : "heart")
-                                .foregroundStyle(interactions.likeUri(for: post) != nil ? .pink : .secondary)
-                        }
-                        .buttonStyle(.plain)
+                    Button {
+                        guard session.isLoggedIn else { router.showingLogin = true; return }
+                        router.compose(replyingTo: post)
+                    } label: {
+                        Text("Reply")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                    .accessibilityLabel("Reply")
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    guard session.isLoggedIn else { router.showingLogin = true; return }
+                    Task { await interactions.toggleLike(post: post, session: session) }
+                } label: {
+                    let liked = interactions.likeUri(for: post) != nil
+                    let count = interactions.likeCount(for: post)
+                    VStack(spacing: 2) {
+                        Image(systemName: liked ? "heart.fill" : "heart")
+                            .font(.body)
+                            .foregroundStyle(liked ? .pink : .secondary)
+                        if count > 0 {
+                            Text(compactCount(count))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                    .frame(minWidth: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Like")
+                .padding(.top, 2)
             }
             .padding(.vertical, 8)
             .padding(.leading, CGFloat(indent) * 16)
@@ -732,55 +855,11 @@ struct CompactPostRow: View {
         .buttonStyle(.plain)
         .doubleTapToLike(post, heartSize: 44)
         .contextMenu { PostContextMenu(post: post) }
+        .postZoomSource(post.uri)
     }
 }
 
 /// Quote embed card.
-struct QuotedPostCard: View {
-    let record: EmbedRecordView
-
-    @Environment(Router.self) private var router
-
-    var body: some View {
-        if record.isNotFound || record.isBlocked {
-            Text(record.isBlocked ? "Blocked post" : "Post not found")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-        } else if let uri = record.uri {
-            Button {
-                router.push(.post(uri: uri))
-            } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        AvatarView(url: record.author?.avatar, size: 18)
-                        Text(record.author?.name ?? "").font(.caption.weight(.medium)).lineLimit(1)
-                        Text(relativeTime(record.value?.createdAt ?? record.indexedAt))
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                    if let text = record.value?.text, !text.isEmpty {
-                        Text(text).font(.caption).lineLimit(4)
-                    }
-                    if let embeds = record.embeds,
-                       let media = embeds.compactMap({ PostMedia.from(embed: $0) }).first,
-                       let first = media.items.first {
-                        CachedImage(url: first.thumbURL, targetWidth: 300)
-                            .frame(height: 140)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator.opacity(0.5), lineWidth: 0.5))
-            }
-            .buttonStyle(.plain)
-        }
-    }
-}
-
 struct ExternalLinkCard: View {
     let external: EmbedExternalView
     var sourcePost: PostView? = nil
@@ -860,6 +939,7 @@ struct QuotesScreen: View {
                 ErrorRetryView(message: error) { await load() }
             } else if posts.isEmpty && !loading && cursor == nil && error == nil {
                 ContentUnavailableView("No quotes yet", systemImage: "text.quote")
+                    .scrollablePlaceholder()
             }
         }
         .task { if posts.isEmpty { await load() } }
@@ -952,5 +1032,20 @@ struct ThreadGateSheet: View {
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+/// Pull-to-refresh only when the screen actually wants it — one-post comments live in a
+/// system sheet that dismisses on a top pull, so the refresh spinner must not fight that.
+private struct OptionalRefreshable: ViewModifier {
+    let enabled: Bool
+    let action: () async -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.refreshable { await action() }
+        } else {
+            content
+        }
     }
 }

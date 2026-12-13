@@ -1,143 +1,298 @@
 import SwiftUI
+import UIKit
 
-/// Feed view settings, iOS 26 style: an eye button in the bottom-left corner that morphs
-/// open into one Liquid Glass toggle per setting.
+/// Whether read posts are hidden, and how to change that. Only Home's feed has read posts to hide,
+/// so other screens leave this control out.
+struct ReadPostsControl {
+    var hiding: Bool
+    var setHiding: (Bool) -> Void
+}
+
+/// Feed view settings, iOS 26 style: an eye button in the bottom-right corner that morphs open
+/// into a Liquid Glass panel. Every choice for each setting is laid out at once with the current
+/// one lit, so you go straight to the one you want instead of tapping through a cycle.
 ///
-/// Each toggle *is* its setting — the button shows the value it's currently on and tapping
-/// advances it, so there's no separate label plus a row of options. Each button reserves the
-/// width of its longest value, so it never changes size as you tap through. Everything is
-/// rendered inside a `GlassEffectContainer` and tagged with `glassEffectID`, so the toggles
-/// grow out of (and melt back into) the eye. The feed reflows behind on every tap.
+/// Hold the eye or a card option, then slide up to choose a card layout. On Home, holding the
+/// eye and releasing in place still toggles read posts.
 struct QuickSettingsPanel: View {
     @Environment(AppSettings.self) private var settings
     let isOpen: Bool
     let toggle: () -> Void
+    var readPosts: ReadPostsControl? = nil
 
     @Namespace private var glass
+    /// A moment's confirmation beside the eye after a press and hold.
+    @State private var toast: String?
+    @State private var toastTask: Task<Void, Never>?
+    @GestureState private var cardScrub: CardScrub?
 
-    /// Only the values each toggle can reach, in cycle order.
-    private static let cardOptions: [CardViewMode] = [.full, .artOnly]
-    private static let postOptions: [MediaMode] = [.all, .media, .video]
-    private static let contentOptions: [NsfwPreference] = [.sfw, .blurred, .nsfw]
+    private enum ScrubAnchor: Equatable { case eye, cards }
+    private struct CardScrub {
+        let anchor: ScrubAnchor
+        let mode: CardViewMode?
+    }
+
+    private static let cardModes: [CardViewMode] = [.full, .oneColumn, .artOnly]
+    private static let scrubRowHeight: CGFloat = 42
+    private static let scrubPadding: CGFloat = 4
+    private static let scrubGap: CGFloat = 8
 
     var body: some View {
-        // Glass pieces closer than the container's spacing melt into one another. With the
-        // stack's gap under that distance the toggles read as one smeared, overlapping blob, so
-        // the gap now clears it: each toggle stands on its own, and they still grow out of the
-        // eye through their shared IDs.
+        // Glass pieces closer than the container's spacing melt together. The gaps below clear
+        // it, so the panel and the eye stand apart but still grow out of one another.
         GlassEffectContainer(spacing: 4) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .trailing, spacing: 10) {
                 if isOpen {
-                    // Cards: Full Cards ↔ Art Only
-                    settingToggle(id: "cards", name: "Cards",
-                                  value: settings.cardView.label,
-                                  next: nextCardView.label,
-                                  icon: settings.cardView.icon,
-                                  allValues: Self.cardOptions.map(\.label)) {
-                        settings.cardView = nextCardView
-                    }
-
-                    // Posts: All Posts → Media Posts → Video Posts → All Posts
-                    settingToggle(id: "posts", name: "Posts",
-                                  value: settings.mediaMode.label,
-                                  next: nextMediaMode.label,
-                                  icon: settings.mediaMode.icon,
-                                  allValues: Self.postOptions.map(\.label)) {
-                        settings.mediaMode = nextMediaMode
-                    }
-
-                    // Content: SFW → Blurred → NSFW → SFW
-                    settingToggle(id: "content", name: "Content",
-                                  value: settings.nsfw.label,
-                                  next: nextNsfw.label,
-                                  icon: settings.nsfw.icon,
-                                  allValues: Self.contentOptions.map(\.label)) {
-                        settings.nsfw = nextNsfw
-                    }
+                    panel
+                        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+                        .glassEffectID("panel", in: glass)
+                        .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottomTrailing)))
                 }
-
-                eyeButton
+                HStack(spacing: 10) {
+                    if let toast {
+                        Text(toast)
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .glassEffect(.regular, in: .capsule)
+                            .transition(.opacity)
+                    }
+                    scrubCards(from: .eye) { eyeButton }
+                }
+                .zIndex(cardScrub?.anchor == .eye ? 1 : 0)
             }
         }
-        .padding(.leading, 14)
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: isOpen)
+        .padding(.trailing, 14)
+        // Keep hit testing tight to the eye while closed — a lingering panel frame was
+        // swallowing the first scroll after dismiss.
+        .animation(.snappy(duration: 0.18), value: isOpen)
+        .animation(.snappy(duration: 0.18), value: toast)
     }
 
-    // MARK: Next value in each cycle
+    // MARK: Panel
 
-    private var nextCardView: CardViewMode {
-        settings.cardView == .full ? .artOnly : .full
+    private var panel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            scrubCards(from: .cards) {
+                choices("Cards", options: Self.cardModes, selected: settings.cardView,
+                        label: { $0.label }, short: { $0.shortLabel }, icon: { $0.icon }) {
+                    settings.cardView = $0
+                }
+            }
+            .zIndex(cardScrub?.anchor == .cards ? 1 : 0)
+            choices("Posts", options: [MediaMode.all, .media, .video], selected: settings.mediaMode,
+                    label: { $0.label }, short: { $0.shortLabel }, icon: { $0.icon }) {
+                settings.mediaMode = $0
+            }
+            choices("Content", options: [NsfwPreference.sfw, .blurred, .nsfw], selected: settings.nsfw,
+                    label: { $0.label }, short: { $0.label }, icon: { $0.icon }) {
+                settings.nsfw = $0
+            }
+            if let readPosts {
+                readPostsButton(readPosts)
+            }
+        }
+        .padding(10)
+        // Narrow enough to leave the feed readable behind it.
+        .frame(width: 196)
     }
 
-    private var nextMediaMode: MediaMode {
-        switch settings.mediaMode {
-        case .all: .media
-        case .media: .video
-        // .text isn't in the cycle; anything off-cycle lands back on .all.
-        case .video, .text: .all
+    /// One setting: its name, then every value it can take side by side.
+    private func choices<Value: Hashable>(_ name: String, options: [Value], selected: Value,
+                                          label: @escaping (Value) -> String,
+                                          short: @escaping (Value) -> String,
+                                          icon: @escaping (Value) -> String,
+                                          choose: @escaping (Value) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(name)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 4)
+                .accessibilityHidden(true)
+            HStack(spacing: 4) {
+                ForEach(options, id: \.self) { option in
+                    choiceButton(name: name, title: label(option), short: short(option),
+                                 icon: icon(option), on: option == selected) {
+                        choose(option)
+                    }
+                }
+            }
         }
     }
 
-    private var nextNsfw: NsfwPreference {
-        switch settings.nsfw {
-        case .sfw: .blurred
-        case .blurred: .nsfw
-        case .nsfw: .sfw
+    private func choiceButton(name: String, title: String, short: String, icon: String, on: Bool,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .medium))
+                Text(short)
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 42)
+            .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .background(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary.opacity(0.6)),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
+        .buttonStyle(.plain)
+        .animation(.snappy(duration: 0.15), value: on)
+        .accessibilityLabel("\(name): \(title)")
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    // MARK: Pieces
+    private func readPostsButton(_ control: ReadPostsControl) -> some View {
+        Button {
+            control.setHiding(!control.hiding)
+        } label: {
+            Label(control.hiding ? "Show read posts" : "Hide read posts",
+                  systemImage: control.hiding ? "eye" : "eye.slash")
+                .font(.footnote.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .frame(height: 38)
+                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(control.hiding ? "Show read posts" : "Hide read posts")
+        .accessibilityHint("Pressing and holding the eye button does this too")
+    }
 
-    /// The always-visible trigger, parked in the bottom-left corner.
+    // MARK: Hold and slide
+
+    private func scrubCards<Trigger: View>(from anchor: ScrubAnchor,
+                                          @ViewBuilder trigger: () -> Trigger) -> some View {
+        trigger()
+            .highPriorityGesture(
+                LongPressGesture(minimumDuration: 0.4, maximumDistance: 12)
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .updating($cardScrub) { value, state, _ in
+                        guard case .second(true, let drag) = value else { return }
+                        state = CardScrub(anchor: anchor, mode: drag.flatMap { scrubMode(at: $0.location.y) })
+                    }
+                    .onEnded { value in
+                        guard case .second(true, let drag) = value else { return }
+                        if let mode = drag.flatMap({ scrubMode(at: $0.location.y) }) {
+                            if settings.cardView != mode {
+                                settings.cardView = mode
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
+                        } else if anchor == .eye,
+                                  abs(drag?.translation.width ?? 0) < 12,
+                                  abs(drag?.translation.height ?? 0) < 12 {
+                            holdEye()
+                        }
+                    }
+            )
+            .overlay(alignment: .topTrailing) {
+                if let cardScrub, cardScrub.anchor == anchor {
+                    cardScrubMenu(highlighted: cardScrub.mode)
+                        .offset(y: -(Self.scrubRowHeight * CGFloat(Self.cardModes.count)
+                                     + 2 * Self.scrubPadding + Self.scrubGap))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+
+    /// A held finger moves up from the trigger into the bottom row first.
+    private func scrubMode(at y: CGFloat) -> CardViewMode? {
+        let distance = -y - Self.scrubGap - Self.scrubPadding
+        guard distance >= 0, distance < Self.scrubRowHeight * CGFloat(Self.cardModes.count) else { return nil }
+        let rowFromBottom = Int(distance / Self.scrubRowHeight)
+        return Self.cardModes[Self.cardModes.count - 1 - rowFromBottom]
+    }
+
+    private func cardScrubMenu(highlighted: CardViewMode?) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Self.cardModes, id: \.self) { mode in
+                let focused = mode == (highlighted ?? settings.cardView)
+                Label(mode.label, systemImage: mode.icon)
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 136, alignment: .leading)
+                    .frame(height: Self.scrubRowHeight)
+                    .foregroundStyle(focused ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                    .background(focused ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.clear),
+                                in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .padding(Self.scrubPadding)
+        .fixedSize()
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+    }
+
+    // MARK: Eye
+
+    /// Tapping still opens the full settings panel.
     private var eyeButton: some View {
-        Button(action: toggle) {
-            Image(systemName: isOpen ? "eye.fill" : "eye")
+        let hidingRead = readPosts?.hiding == true
+        return Button(action: toggle) {
+            Image(systemName: isOpen ? "eye.fill" : (hidingRead ? "eye.slash" : "eye"))
                 .font(.system(size: 19, weight: .medium))
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 46, height: 46)
                 .contentShape(Circle())
+                .foregroundStyle(isOpen ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                .glassEffect(isOpen ? .regular.tint(Color.accentColor).interactive()
+                                    : .regular.interactive(),
+                             in: .circle)
+                .glassEffectID("eye", in: glass)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(isOpen ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-        .glassEffect(isOpen ? .regular.tint(Color.accentColor).interactive()
-                            : .regular.interactive(),
-                     in: .circle)
-        .glassEffectID("eye", in: glass)
         .accessibilityLabel(isOpen ? "Hide view settings" : "View settings")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityActions {
+            if let readPosts {
+                Button(readPosts.hiding ? "Show read posts" : "Hide read posts") { holdEye() }
+            }
+        }
     }
 
-    /// One setting as a single button: the value it's on now, tap to advance.
-    /// `allValues` reserves the width of the longest label so the pill never resizes.
-    private func settingToggle(id: String, name: String, value: String, next: String,
-                               icon: String, allValues: [String],
-                               advance: @escaping () -> Void) -> some View {
-        Button(action: advance) {
-            HStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.caption)
-                    .frame(width: 16)
-                ZStack {
-                    // Invisible widest value holds the width steady between states.
-                    ForEach(allValues, id: \.self) { candidate in
-                        Text(candidate)
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                            .hidden()
-                    }
-                    Text(value)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .contentTransition(.opacity)
-                }
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 40)
-            .contentShape(Capsule())
+    private func holdEye() {
+        guard let readPosts else { return }
+        let hide = !readPosts.hiding
+        readPosts.setHiding(hide)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        showToast(hide ? "Read posts hidden" : "Read posts shown")
+    }
+
+    private func showToast(_ message: String) {
+        toastTask?.cancel()
+        toast = message
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            guard !Task.isCancelled else { return }
+            toast = nil
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .glassEffectID(id, in: glass)
-        .animation(.snappy, value: value)
-        .accessibilityLabel("\(name): \(value)")
-        .accessibilityHint("Double tap to switch to \(next)")
+    }
+}
+
+private extension CardViewMode {
+    var shortLabel: String {
+        switch self {
+        case .full: "Full"
+        case .oneColumn: "One"
+        case .artOnly: "Art"
+        case .minimalist: "Min"
+        }
+    }
+}
+
+private extension MediaMode {
+    var shortLabel: String {
+        switch self {
+        case .all: "All"
+        case .media: "Media"
+        case .video: "Video"
+        case .text: "Text"
+        }
     }
 }

@@ -21,19 +21,19 @@ Full parity map with artsky: [docs/FEATURES.md](docs/FEATURES.md). Highlights:
   more as the screen gets wider (landscape, iPad).
 - **Home is three panes you swipe between** (Instagram-style, with Apple's native paging: the panes follow your finger
   and settle on a pane when you let go, with no bounce at the ends, and the tab bar stays put). Swipe **left**
-  for **one post at a time** — full screen, swipe down for the next, with its actions down the right-hand side like TikTok, swiping sideways through every image of a multi-image post, opening on whatever card you
+  for **Flow** — one post at a time, full screen, swipe down for the next, with its actions down the right-hand side like TikTok, swiping sideways through every image of a multi-image post, opening on whatever card you
   were looking at. Swipe **right** for **saved threads**:
   everything you've saved to a board as a forum, bumped to the top whenever someone replies, with
-  a badge on threads that moved since you last looked. Both are also in the feed menu, and every
-  pane keeps its place when you swipe away and back.
-- **Double tap to like** — on feed cards, on one-post pages, and on comments in a thread. The heart pops right where you tapped.
+  a badge on threads that moved since you last looked. Every pane keeps its place when you swipe
+  away and back.
+- **Double tap to like** — on feed cards, on Flow pages, and on comments in a thread. The heart pops right where you tapped.
 - **Video player** — scrub line, playback speed, mute, Picture in Picture and full screen, used in the
-  post detail, one-post mode and the lightbox.
+  post detail, Flow and the lightbox.
 - **Multi-image posts show every image** in the feed card, stacked, instead of one plus a badge.
 - **Instagram-style bottom bar** — Home, Search, New post, Notifications (with an unread badge)
   and your Profile. Profiles have Home's eye button too, for cards, post type and SFW / Blurred / NSFW (Text and Replies always show, whatever the post type is set to). Messages, boards and settings stay behind the account button. Tapping
   Home again scrolls to the top.
-- **Swipe left on a post for its author** — on a post screen and in one-post mode. On a
+- **Swipe left on a post for its author** — on a post screen and in Flow. On a
   profile, sideways swipes move between its sections (right from the first goes back).
 - **Artboards** — `app.purplesky.collection` records, byte-compatible with artsky: create, rename,
   public/private, quick-save (long-press bookmark), view anyone's public boards.

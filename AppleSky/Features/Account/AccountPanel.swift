@@ -167,8 +167,7 @@ struct AccountPanel: View {
             }
             if session.isLoggedIn {
                 Button {
-                    dismiss()
-                    router.showingChat = true
+                    router.pushDismissingSheets(.messages)
                 } label: {
                     Label("Messages", systemImage: "bubble.left.and.bubble.right")
                 }
@@ -235,5 +234,77 @@ struct AccountPanel: View {
         }
         // Opening the panel counts as seeing them, matching the notifications screen.
         try? await session.withAuthRetry { t in try await BskyAPI.updateSeenNotifications(t) }
+    }
+}
+
+extension SessionStore {
+    /// Makes another signed-in account the active one, clearing what belonged to the last.
+    func switchAccount(to did: String) {
+        setActive(did)
+        InteractionStore.shared.reset()
+        BoardsStore.shared.reset()
+        SavedThreadsStore.shared.reset()
+    }
+}
+
+/// Press and hold the Profile tab: every signed-in account with one tap to switch, and a way to
+/// sign in to another.
+struct AccountSwitcherSheet: View {
+    @Environment(SessionStore.self) private var session
+    @Environment(Router.self) private var router
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !session.accounts.isEmpty {
+                    Section {
+                        ForEach(session.accounts) { account in
+                            let active = account.did == session.activeDid
+                            Button {
+                                if !active { session.switchAccount(to: account.did) }
+                                router.tab = .profile
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    AvatarView(url: account.avatar, size: 40)
+                                    Text("@\(account.handle)")
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if active {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(active ? [.isSelected] : [])
+                        }
+                    }
+                }
+                Section {
+                    Button {
+                        dismiss()
+                        // One sheet at a time: sign-in opens once this one has gone.
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(400))
+                            router.showingLogin = true
+                        }
+                    } label: {
+                        Label("Add account", systemImage: "plus.circle")
+                    }
+                }
+            }
+            .navigationTitle("Accounts")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+            }
+        }
     }
 }

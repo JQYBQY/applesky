@@ -11,17 +11,22 @@ import SwiftUI
 struct FeedMixPanel: View {
     let feeds: [FeedSource]
     let onChange: () -> Void
-    let showOnePost: () -> Void
-    let showThreads: () -> Void
     let close: () -> Void
+    /// A feed was added to the account: the pane reloads its list of feeds.
+    var onFeedAdded: () -> Void = {}
+    /// Opened from Flow: the feeds it switches on are Flow's own, not Home's.
+    var onePostMode = false
+
+    private var channel: FeedChannel { onePostMode ? .onePost : .home }
 
     @Environment(AppSettings.self) private var settings
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
+    @State private var showingAddFeed = false
 
     private static let rowHeight: CGFloat = 46
     private static let rowSpacing: CGFloat = 6
-    /// Scrolls only once there are more feeds than fit — with a handful there's no scrolling.
+    /// More feeds than fit can be reached by scrolling within the panel.
     private static let maxVisibleRows = 6
 
     private var listHeight: CGFloat {
@@ -38,7 +43,6 @@ struct FeedMixPanel: View {
                     }
                 }
             }
-            .scrollBounceBehavior(.basedOnSize)
             .frame(height: listHeight)
 
             Divider().padding(.horizontal, 8)
@@ -48,24 +52,35 @@ struct FeedMixPanel: View {
         .frame(width: 300)
         .glassEffect(in: .rect(cornerRadius: 24))
         .shadow(color: .black.opacity(0.18), radius: 20, y: 8)
+        .sheet(isPresented: $showingAddFeed) {
+            AddFeedSheet { feed in
+                // Straight on in whichever section opened this, without switching off a feed
+                // that was already on.
+                if settings.share(of: feed, in: channel) == 0 {
+                    settings.toggleFeed(feed, in: channel)
+                }
+                onFeedAdded()
+                onChange()
+            }
+        }
     }
 
     private func row(_ feed: FeedSource) -> some View {
-        let share = settings.share(of: feed)
-        let percent = settings.percent(of: feed)
+        let share = settings.share(of: feed, in: channel)
+        let percent = settings.percent(of: feed, in: channel)
         let on = share > 0
         // The last feed on can't be switched off, but it can still be brought back down
         // toward the others.
-        let canLower = on && (share > 1 || settings.activeFeeds.count > 1)
+        let canLower = on && (share > 1 || settings.activeFeeds(for: channel).count > 1)
         return HStack(spacing: 0) {
             stepper(icon: "minus", enabled: canLower) {
-                settings.setShare(share - 1, for: feed)
+                settings.setShare(share - 1, for: feed, in: channel)
                 onChange()
             }
             .accessibilityLabel("Less \(feed.label)")
 
             Button {
-                settings.soloFeed(feed)
+                settings.toggleFeed(feed, in: channel)
                 onChange()
             } label: {
                 VStack(spacing: 1) {
@@ -87,10 +102,10 @@ struct FeedMixPanel: View {
             .foregroundStyle(on ? .primary : .secondary)
             .accessibilityLabel(feed.label)
             .accessibilityValue(on ? "\(percent) percent of the feed" : "off")
-            .accessibilityHint("Double tap to show only this feed")
+            .accessibilityHint(on ? "Double tap to turn this feed off" : "Double tap to turn this feed on")
 
             stepper(icon: "plus", enabled: share < AppSettings.maxShare) {
-                settings.setShare(share + 1, for: feed)
+                settings.setShare(share + 1, for: feed, in: channel)
                 onChange()
             }
             .accessibilityLabel("More \(feed.label)")
@@ -123,24 +138,8 @@ struct FeedMixPanel: View {
     @ViewBuilder
     private var extras: some View {
         VStack(spacing: 2) {
-            extraRow("One post at a time", "rectangle.portrait") {
-                close()
-                showOnePost()
-            }
-            extraRow("Saved threads", "bubble.left.and.text.bubble.right") {
-                close()
-                showThreads()
-            }
-            if settings.hideSeen {
-                extraRow("Show read posts again", "eye") {
-                    settings.clearSeen()
-                    onChange()
-                }
-            } else {
-                extraRow("Hide read posts", "eye.slash") {
-                    settings.hideSeen = true
-                    onChange()
-                }
+            extraRow("Add a feed", "plus.circle") {
+                showingAddFeed = true
             }
             if session.isLoggedIn {
                 extraRow("Manage feeds", "slider.horizontal.3") {
