@@ -146,7 +146,7 @@ enum CardViewMode: String, CaseIterable, Codable {
         }
     }
     /// Full cards — author row, text and actions. One column is a full-width list
-    /// (identity and text above the media, hairline between posts).
+    /// (identity and text above the media, narrow gap between posts).
     var isFull: Bool { self == .full || self == .oneColumn }
     /// Columns this mode insists on, or nil to let the screen's width decide.
     var forcedColumns: Int? { self == .oneColumn ? 1 : nil }

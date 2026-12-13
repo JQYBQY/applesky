@@ -26,8 +26,7 @@ struct MasonryColumns<Item: Identifiable & Hashable, Cell: View>: View where Ite
     /// How many posts from the end of the list still count as "near the bottom" — page
     /// then, not when the sentinel finally appears, so the next screenful is already loaded.
     private var prefetchLead: Int { 16 }
-    /// Gutters between masonry cards. One-column is a list, so posts sit flush and
-    /// draw their own hairline instead of floating in a 4pt gap.
+    /// Full-width rows keep the vertical gap but have no side margins.
     private var spacing: CGFloat { columns <= 1 ? 0 : Self.spacing }
     /// One column when the view settings ask for it; otherwise as many as the width allows.
     private var columns: Int {
@@ -70,7 +69,7 @@ struct MasonryColumns<Item: Identifiable & Hashable, Cell: View>: View where Ite
         let cols = packedColumns(colWidth: colWidth)
         HStack(alignment: .top, spacing: spacing) {
             ForEach(0..<cols.count, id: \.self) { c in
-                LazyVStack(spacing: spacing) {
+                LazyVStack(spacing: Self.spacing) {
                     ForEach(cols[c]) { item in
                         cell(item, colWidth)
                             .onAppear {
@@ -120,7 +119,7 @@ struct MasonryGrid<Item: Identifiable & Hashable, Cell: View>: View {
                         .id("masonry-top")
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .background(Color.canvas)
+                .background(PostSurface.backdrop)
                 .onChange(of: scrollToTopSignal) {
                     if scrollToTopAnimated {
                         withAnimation { proxy.scrollTo("masonry-top", anchor: .top) }

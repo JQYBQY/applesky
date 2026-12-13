@@ -734,10 +734,10 @@ struct ProfileScreen: View {
             if visible.isEmpty {
                 sectionPlaceholder
             } else if tab.isSingleColumn {
-                LazyVStack(spacing: 0) {
+                LazyVStack(spacing: 4) {
                     ForEach(visible) { item in
                         ProfilePostRow(item: item)
-                        Divider()
+                            .background(PostSurface.card, ignoresSafeAreaEdges: [])
                     }
                     Color.clear
                         .frame(height: 1)
@@ -762,6 +762,9 @@ struct ProfileScreen: View {
         // Never shorter than the screen below the strip: a short section can't drag a
         // scrolled-away header back into view when you switch to it.
         .frame(maxWidth: .infinity, minHeight: max(visibleHeight - 44, 0), alignment: .top)
+        .background {
+            if !visible.isEmpty { Rectangle().fill(PostSurface.backdrop) }
+        }
     }
 
     private func nextVideo(after uri: String, in section: ProfileTab, viewer: String?) async -> PostView? {

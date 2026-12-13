@@ -1,8 +1,7 @@
 import SwiftUI
 
 /// One masonry cell: media first, then (depending on card mode) text and author.
-/// One-column mode is a list row instead: identity and text above the media, flush
-/// against a hairline so it's obvious where one post ends and the next starts.
+/// One-column mode puts identity and text above the media in a full-width row.
 struct PostCardView: View {
     let item: FeedViewPost
     let width: CGFloat
@@ -37,10 +36,7 @@ struct PostCardView: View {
     private var isLiked: Bool { interactions.likeUri(for: post) != nil }
     /// The card's own fill: read cards sit on a quieter one, so the frame carries the state
     /// rather than the content.
-    private var cardFill: AnyShapeStyle {
-        guard settings.cardView != .artOnly else { return AnyShapeStyle(.clear) }
-        return isRead ? AnyShapeStyle(.background.tertiary) : AnyShapeStyle(.background.secondary)
-    }
+    private var cardFill: PostSurface { isRead ? .readCard : .card }
     /// Scrolled past or opened — dimmed so it's obvious you've been here.
     private var isRead: Bool { tracksRead && (readHere || settings.hasSeen(post.uri)) }
 
@@ -201,6 +197,9 @@ struct PostCardView: View {
                 EarlierPostLink(post: post, compact: true)
             }
         }
+        .background {
+            if usesListLayout { Rectangle().fill(cardFill) }
+        }
         .postZoomSource(post.uri)
         .fullScreenCover(item: $lightbox) { media in
             MediaLightbox(media: media, startIndex: lightboxStart, post: post)
@@ -291,7 +290,9 @@ struct PostCardView: View {
             }
         }
         .padding(.bottom, settings.cardView == .artOnly ? 0 : 8)
-        .background(cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background {
+            if settings.cardView != .artOnly { Rectangle().fill(cardFill) }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         // Liked: a pink outline around the whole card. Double tap to like, as before.
         // Read is the quieter fill behind the chrome — the picture and the words stay
@@ -306,8 +307,7 @@ struct PostCardView: View {
         .animation(.easeOut(duration: 0.2), value: isRead)
     }
 
-    /// One-column list: avatar + name, then the words, then the pictures. Square edges
-    /// and a hairline so neighbouring posts don't melt into one blob.
+    /// One-column list: avatar + name, then the words, then the pictures.
     ///
     /// Media sits outside the open-post Button so a double tap on a video can like it
     /// (a nested Button was swallowing the gesture) and a single tap can still open the lightbox.
@@ -324,7 +324,6 @@ struct PostCardView: View {
                 .padding(.horizontal, Self.listHPad)
                 .padding(.vertical, 8)
             }
-            Divider()
         }
     }
 
