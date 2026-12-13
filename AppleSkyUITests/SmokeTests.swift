@@ -296,6 +296,21 @@ final class SmokeTests: XCTestCase {
                       "Sharing post should stay docked under the browser")
         XCTAssertTrue(app.staticTexts["@artist.bsky.social"].exists)
 
+        let grabber = app.buttons["browser-grabber"]
+        XCTAssertTrue(grabber.waitForExistence(timeout: 5))
+        let start = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 56)))
+        XCTAssertTrue(app.staticTexts["@artist.bsky.social"].waitForNonExistence(timeout: 5))
+        let dock = app.otherElements["browser-dock"].firstMatch
+        XCTAssertTrue(dock.waitForExistence(timeout: 5))
+        let controls = app.otherElements["browser-controls"].firstMatch
+        XCTAssertTrue(controls.waitForExistence(timeout: 5))
+        XCTAssertEqual(dock.frame.minY - controls.frame.maxY, 4, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(dock.frame.width, app.frame.width - 2)
+        for name in ["Comments", "Repost", "Like", "Save to board", "Share"] {
+            XCTAssertGreaterThanOrEqual(dock.buttons[name].firstMatch.frame.height, 44)
+        }
+
         // Leaving the browser drops straight back into the app.
         app.buttons["Close browser"].firstMatch.tap()
         XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 15),

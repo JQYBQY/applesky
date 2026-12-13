@@ -74,7 +74,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | External link embeds / GIFs | GIFs play inline | ✅ An external embed whose URL path ends in `.gif` renders inline as a GIF, whatever host it came from |
 | Share / copy link | bsky.app URLs | ✅ ShareLink with bsky.app URL |
 | — *(AppleSky only)* | Post info: same-link discussion + reverse image search | ✅ `Post info` from any post menu (and the one-post action rail) opens a bottom drawer. Link posts open a Reddit-style list (`searchPosts` `url=` filter) with expandable replies; media opens Google Lens / TinEye / Yandex in the in-app browser via the CDN URL. Flow autoscroll is toggled here |
-| Opening links | Opens in a new browser tab | ✅ **In-app browser** (X-style): page fills the screen, the sharing post stays docked in a sheet below it — drag up for the full post + comments without losing the page, ✕ returns to the feed |
+| Opening links | Opens in a new browser tab | ✅ **In-app browser** keeps the link controls just above the sharing post. Scrolling leaves a full-width row for comments, repost, like, save and share. Tap the bubble or pull up for the thread without losing the page. |
 | Report post | Spam / Harassment / Misleading / Other | ✅ `createReport` same reason set |
 | Mute thread | | ✅ |
 | Delete own post | | ✅ |

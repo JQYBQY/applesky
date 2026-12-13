@@ -12,6 +12,8 @@ struct PostActionCluster: View {
     var pills = false
     /// Comments, one-column and profile lists use quieter icons.
     var compact = false
+    /// The in-app browser keeps five large actions within thumb reach.
+    var browserDock = false
 
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -23,7 +25,16 @@ struct PostActionCluster: View {
 
     var body: some View {
         Group {
-            if pills {
+            if browserDock {
+                HStack(spacing: 0) {
+                    replyItem
+                    repostMenu
+                    likeItem
+                    bookmarkItem
+                    shareItem
+                }
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            } else if pills {
                 pillRow
             } else {
                 timelineRow
@@ -83,7 +94,7 @@ struct PostActionCluster: View {
     private var replyItem: some View {
         item("bubble.left",
              count: pills ? nil : post.replyCount,
-             label: "Reply",
+             label: browserDock ? "Comments" : "Reply",
              action: onReply)
     }
 
@@ -136,6 +147,7 @@ struct PostActionCluster: View {
         .buttonStyle(.plain)
         .foregroundStyle(interactions.repostUri(for: post) != nil ? AnyShapeStyle(Color.green) : restingStyle)
         .accessibilityLabel("Repost")
+        .accessibilityValue(browserDock ? String(interactions.repostCount(for: post)) : "")
     }
 
     @ViewBuilder
@@ -169,7 +181,7 @@ struct PostActionCluster: View {
     /// quieter icons, with counts still on them.
     private var restingStyle: AnyShapeStyle {
         if pills { return AnyShapeStyle(Color.white) }
-        if compact { return AnyShapeStyle(.secondary) }
+        if compact || browserDock { return AnyShapeStyle(.secondary) }
         return AnyShapeStyle(.primary)
     }
 
@@ -181,11 +193,14 @@ struct PostActionCluster: View {
         .buttonStyle(.plain)
         .foregroundStyle(pills ? restingStyle : (tint.map { AnyShapeStyle($0) } ?? restingStyle))
         .accessibilityLabel(label)
+        .accessibilityValue(browserDock ? count.map { String($0) } ?? "" : "")
     }
 
     @ViewBuilder
     private func itemLabel(_ system: String, count: Int?, tint: Color? = nil) -> some View {
-        if pills {
+        if browserDock {
+            BrowserActionLabel(system: system, count: compactCount(count))
+        } else if pills {
             // Compact capsules — big padding was leaving empty space and squeezing
             // counts into a second line (e.g. "419" reading as 41 / 9).
             HStack(spacing: 3) {

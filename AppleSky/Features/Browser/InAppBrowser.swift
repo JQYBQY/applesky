@@ -51,6 +51,14 @@ final class WebViewModel {
         }
     }
 
+    /// Let the last line scroll clear of the floating controls without resizing
+    /// the page when the source post folds away. WebKit adds the device safe area.
+    func reserveBottom(_ height: CGFloat) {
+        guard let scroll = webView?.scrollView, scroll.contentInset.bottom != height else { return }
+        scroll.contentInset.bottom = height
+        scroll.verticalScrollIndicatorInsets.bottom = height
+    }
+
     func reload() { webView?.reload() }
     func goBack() { webView?.goBack() }
 }
@@ -121,36 +129,23 @@ struct WebView: UIViewRepresentable {
     }
 }
 
-/// Full-screen in-app browser with the sharing post docked at the bottom.
-///
-/// Modelled on X/Twitter, but the dock is a *real* sheet on three native detents — a peek
-/// strip, the post card, and the full comments — so the drawer physics (the pull, the
-/// scrubbing between stops, the rubber-band dismiss past the smallest) are Apple's own.
-/// What the app adds on top: scrolling the page parks the sheet at the peek, the toolbar
-/// hugs whatever stop it's at, a right-swipe steps back down the ladder, and swiping the
-/// sheet away leaves the browser entirely.
+/// A fixed web view keeps its scroll position as the preview shrinks into the action row.
 struct InAppBrowser: View {
     let request: BrowserRequest
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var model = WebViewModel()
-    @State private var showingDock = true
-    /// Which stop the sheet sits at. Driven by the user's drag *and* by the page: scroll
-    /// down and it parks at the peek, back to the top and the card returns.
-    @State private var detent: PresentationDetent = .height(Self.compactHeight)
-
-    static let compactHeight: CGFloat = 210
-    /// Just enough of the dock to show whose post it is and that comments are a pull away.
-    static let peekHeight: CGFloat = 66
-
-    private var isPeek: Bool { detent == .height(Self.peekHeight) }
+    @State private var minimized = false
+    @State private var showingThread = false
+    @State private var actions = Router()
+    @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.22))) private var pullOffset: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .top) {
             WebView(url: request.url, model: model)
-                .ignoresSafeArea(edges: .bottom)
-
+                .ignoresSafeArea(.container, edges: .bottom)
             if model.isLoading {
                 ProgressView(value: max(model.progress, 0.02))
                     .progressViewStyle(.linear)
@@ -158,136 +153,119 @@ struct InAppBrowser: View {
                     .frame(height: 2)
             }
         }
-        // The toolbar hugs whatever stop the dock sits at, and steps aside for the full
-        // post — the thread has its own controls there.
         .overlay(alignment: .bottom) {
-            if detent != .large {
+            BrowserBottomBar {
                 controls
-                    .padding(.bottom, (isPeek ? Self.peekHeight : Self.compactHeight) + 12)
-                    .transition(.opacity)
+            } content: {
+                dock
+                    .simultaneousGesture(dockDrag)
+                    .modifier(PostPresentations())
+                    .environment(actions)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { model.reserveBottom($0) }
+            .offset(y: pullOffset)
         }
-        .animation(.snappy(duration: 0.28), value: detent)
-        .sheet(isPresented: $showingDock, onDismiss: { dismiss() }) {
-            dock
-                .presentationDetents([.height(Self.peekHeight), .height(Self.compactHeight), .large],
-                                     selection: $detent)
-                // The page stays live and scrollable behind the docked post; at large the
-                // sheet covers it anyway.
-                .presentationBackgroundInteraction(.enabled(upThrough: .height(Self.compactHeight)))
-                // Pulling the content down at its top drags the sheet — which is why the
-                // thread skips its pull-to-refresh in the dock (`browserDocked`). Scrolling
-                // still works inside the comments once you're past the top.
-                .presentationContentInteraction(.resizes)
-                .presentationDragIndicator(.visible)
-                .presentationBackground(Color.canvas)
-        }
-        .onAppear { model.onPageScroll = handlePageScroll }
-    }
-
-    // MARK: Docked post
-
-    /// The sheet's content. Card and comments are one and the same view — the thread —
-    /// so nothing swaps when the sheet grows past the card stop; only the peek strip is
-    /// its own (small) piece.
-    @ViewBuilder
-    private var dock: some View {
-        if let post = request.post {
-            if isPeek {
-                peekStrip(post)
-            } else {
+        .animation(.snappy(duration: 0.24), value: minimized)
+        .sheet(isPresented: $showingThread) {
+            if let post = request.post {
                 NavigationStack {
                     PresentedThread(post: post, browserDocked: true)
-                        // No title bar: the docked sheet should read as the post itself.
                         .toolbar(.hidden, for: .navigationBar)
                 }
-                .simultaneousGesture(rightSwipeBack)
-            }
-        } else {
-            if isPeek {
-                peekStrip(nil)
-            } else {
-                linkSummary
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Color.canvas)
+                .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
+                    let t = value.translation
+                    if t.width > 60 && t.width > abs(t.height) { showingThread = false }
+                })
             }
         }
+        .onAppear {
+            model.onPageScroll = { [minimized = $minimized] down in minimized.wrappedValue = down }
+        }
+        .onDisappear { model.onPageScroll = nil }
     }
 
-    /// The peek stop: whose post this is, that comments are one pull away. Tapping goes
-    /// straight to the comments.
-    private func peekStrip(_ post: PostView?) -> some View {
-        HStack(spacing: 8) {
-            if let post {
-                AvatarView(url: post.author.avatar, size: 22)
-                Text(post.author.name)
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
-                Label("\(post.replyCount ?? 0)", systemImage: "bubble.right")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            } else {
-                Image(systemName: "link")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Text(request.url.host() ?? "Link")
-                    .font(.footnote)
-                    .lineLimit(1)
+    private var dock: some View {
+        VStack(spacing: 0) {
+            Button(action: expand) {
+                Capsule()
+                    .fill(.secondary.opacity(0.32))
+                    .frame(width: 40, height: 4)
+                    .frame(maxWidth: .infinity, minHeight: 20)
+                    .contentShape(Rectangle())
             }
-            Spacer(minLength: 8)
-            Text(request.post == nil ? "Show link" : "Comments")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.tint)
-            Image(systemName: "chevron.up")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.tint)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("browser-grabber")
+            .accessibilityLabel(request.post == nil ? "Show link" : "Show post and comments")
+
+            if let post = request.post {
+                if !minimized {
+                    postPreview(post)
+                }
+                PostActionCluster(post: post, onReply: expand, browserDock: true)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 4)
+            } else {
+                Button(action: { minimized.toggle() }) {
+                    Label(minimized ? (request.url.host() ?? "Show link") : request.url.absoluteString,
+                          systemImage: "link")
+                        .font(.subheadline)
+                        .lineLimit(minimized ? 1 : 3)
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity, minHeight: BrowserDock.minimumActionHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 4)
+            }
         }
-        .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .contentShape(Rectangle())
-        .onTapGesture {
-            if request.post != nil {
-                withAnimation(.snappy(duration: 0.3)) { detent = .large }
-            } else {
-                withAnimation(.snappy(duration: 0.3)) { detent = .height(Self.compactHeight) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("browser-dock")
+    }
+
+    private func postPreview(_ post: PostView) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                AvatarView(url: post.author.avatar, size: 32)
+                VStack(alignment: .leading, spacing: 1) {
+                    AuthorNameView(author: post.author, font: .subheadline.weight(.semibold))
+                    Text("@\(post.author.handle)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.up").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            if !post.text.isEmpty && verticalSizeClass != .compact {
+                Text(post.text).font(.subheadline).lineLimit(2)
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 4)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: expand)
+        .accessibilityAction(named: "Open comments", expand)
     }
 
-    private var linkSummary: some View {
-        VStack(spacing: 8) {
-            Text(request.url.host() ?? "Link")
-                .font(.headline)
-            Text(request.url.absoluteString)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(3)
-        }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private func expand() {
+        if request.post != nil { showingThread = true }
+        else { minimized = false }
     }
 
-    // MARK: Page scroll ↔ dock stop
-
-    private func handlePageScroll(minimize: Bool) {
-        withAnimation(.snappy(duration: 0.3)) {
-            if minimize {
-                // Reading the comments beats the page — the large stop never minimizes.
-                if detent != .large { detent = .height(Self.peekHeight) }
-            } else if isPeek {
-                detent = .height(Self.compactHeight)
+    private var dockDrag: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .updating($pullOffset) { value, offset, _ in
+                let t = value.translation
+                if abs(t.height) > abs(t.width) { offset = min(32, max(-16, t.height * 0.3)) }
             }
-        }
-    }
-
-    /// Right-swipe goes back down the ladder: from the comments, back to the page; from
-    /// the card or peek, out of the browser. Simultaneous, so scrolling never waits on it.
-    private var rightSwipeBack: some Gesture {
-        DragGesture(minimumDistance: 20)
-            .onEnded { v in
-                guard v.translation.width > 60, abs(v.translation.width) > abs(v.translation.height) else { return }
-                if detent == .large {
-                    withAnimation(.snappy(duration: 0.3)) { detent = .height(Self.compactHeight) }
-                } else {
-                    dismiss()
+            .onEnded { value in
+                switch BrowserDock.pull(translation: value.translation, minimized: minimized,
+                                        hasPost: request.post != nil) {
+                case .preview: minimized = false
+                case .thread: expand()
+                case .minimize: minimized = true
+                case .close: dismiss()
+                case .none: break
                 }
             }
     }
@@ -346,5 +324,7 @@ struct InAppBrowser: View {
             .accessibilityLabel("Reload")
         }
         .padding(.horizontal, 14)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("browser-controls")
     }
 }
