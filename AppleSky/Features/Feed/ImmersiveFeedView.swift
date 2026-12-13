@@ -414,7 +414,7 @@ private struct ImmersivePostPage: View {
             }
         }
         .clipped()
-        .doubleTapToLike(post, heartSize: 96, enabled: !blurred)
+        .doubleTapToLike(post, heartSize: 96, enabled: !blurred && !showingPlayer)
         .task(id: "\(post.uri)-\(isActive)-\(session.activeDid ?? "")") {
             guard isActive, session.isLoggedIn else {
                 friendBubbles = []
@@ -594,9 +594,10 @@ private struct ImmersivePostPage: View {
                                        bottomInset: compact ? 0 : playerInset, fillsHeight: true,
                                        // Safe area + feed-picker pad (6) + height (40) + gap.
                                        boostTopInset: topInset + 56,
-                                       showsStageControls: false, likesOnPicture: false,
+                                       showsStageControls: false,
                                        loops: !flowAutoscroll,
-                                       onEnded: flowAutoscroll ? onFlowAdvance : nil)
+                                       onEnded: flowAutoscroll ? onFlowAdvance : nil,
+                                       exitFlow: { leave(nil) })
                         .frame(width: geo.size.width, height: geo.size.height)
                 } else if media.items.count > 1, !first.isVideo {
                     OnePostCarousel(postUri: post.uri, items: media.items, size: geo.size,

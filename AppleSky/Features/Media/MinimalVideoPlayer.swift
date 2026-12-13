@@ -125,7 +125,7 @@ final class VideoPlayback {
         // Always: `teardown()` pulls the observers when the view goes away, and the view can
         // come back with the same URL — without this the clock freezes while the video plays.
         addObservers()
-        if autoplay { play() }
+        if autoplay && !pausedByUser { play() }
     }
 
     /// Turns the first available caption track on or off.
@@ -189,7 +189,7 @@ final class VideoPlayback {
             ) { [weak self] time in
                 Task { @MainActor in
                     guard let self else { return }
-                    if !self.scrubbing, time.seconds.isFinite { self.current = time.seconds }
+                    if !self.scrubbing, !self.seekInFlight, time.seconds.isFinite { self.current = time.seconds }
                     if let d = self.player.currentItem?.duration.seconds, d.isFinite, d > 0 {
                         self.duration = d
                     }
@@ -456,12 +456,10 @@ struct MinimalVideoPlayer: View {
     /// nothing for them to do there.
     var showsStageControls = true
 
-    /// Flow already has like on the whole page, including under a small video; the
-    /// picture itself only keeps the single tap (pause) and the hold-to-speed zones.
-    var likesOnPicture = true
     /// When false, the player fires `onEnded` at the end instead of looping (Flow autoscroll).
     var loops = true
     var onEnded: (() -> Void)? = nil
+    var exitFlow: (() -> Void)? = nil
 
     static let barHeight: CGFloat = 52
 
@@ -473,12 +471,10 @@ struct MinimalVideoPlayer: View {
 
     var body: some View {
         VideoStage(video: video, aspect: clampedAspect, fillsHeight: fillsHeight,
-                   bottomInset: bottomInset, isFullScreen: fullScreen,
-                   onFullScreen: { fullScreen.toggle() }, showsStageControls: showsStageControls,
+                   bottomInset: bottomInset, isFullScreen: false,
+                   onFullScreen: exitFlow ?? { fullScreen = true }, showsStageControls: showsStageControls,
                    boostTopInset: boostTopInset, post: post, posterURL: posterURL,
-                   likesOnPicture: likesOnPicture) { layer in
-            inlineLayer = layer
-        }
+                   onLayer: { inlineLayer = $0 })
         .task(id: url) { video.load(url: url, autoplay: autoplay) }
         .onAppear {
             video.loops = loops
@@ -486,6 +482,7 @@ struct MinimalVideoPlayer: View {
             ActiveVideo.shared.bind(video, url: url, post: post)
         }
         .onDisappear {
+            guard !fullScreen else { return }
             ActiveVideo.shared.unbind(video)
             video.onEnded = nil
             video.teardown()
@@ -501,16 +498,9 @@ struct MinimalVideoPlayer: View {
             video.setMuted(muted)
         }
         .fullScreenCover(isPresented: $fullScreen) {
-            // Exit via the control-bar button — a homemade vertical drag fought hold-to-2×.
-            ZStack {
-                Color.black.ignoresSafeArea()
-                VideoStage(video: video, aspect: clampedAspect, fillsHeight: true,
-                           bottomInset: 0, isFullScreen: true,
-                           onFullScreen: { fullScreen = false }, post: post,
-                           posterURL: posterURL, likesOnPicture: likesOnPicture)
-            }
-            .environment(\.colorScheme, .dark)
-            .interactiveDismissDisabled()
+            FullscreenVideo(url: url, aspect: clampedAspect, poster: posterURL, post: post,
+                            original: video, exit: { fullScreen = false })
+                .interactiveDismissDisabled()
         }
         .onChange(of: fullScreen) { _, on in
             // One AVPlayer only draws into one layer; hand it over and take it back.
@@ -520,10 +510,9 @@ struct MinimalVideoPlayer: View {
 }
 
 /// Picture + scrub line + control bar, stacked. Shared by the inline and full-screen
-/// presentations so they look and behave identically. The picture carries the X-style
-/// gestures: double tap to like, hold a side to run at 2× (drag down while holding to
-/// lock the speed in).
-private struct VideoStage: View {
+/// presentations. Fullscreen reserves the outer thirds for skipping. A hold
+/// on either side runs at 2× in both presentations.
+struct VideoStage: View {
     let video: VideoPlayback
     let aspect: Double
     let fillsHeight: Bool
@@ -538,7 +527,7 @@ private struct VideoStage: View {
     var post: PostView? = nil
     /// Stands in over the picture until the player has drawn its first frame.
     var posterURL: URL? = nil
-    var likesOnPicture = true
+    var onSwipeUp: (() -> Void)? = nil
     var onLayer: (AVPlayerLayer) -> Void = { _ in }
 
     @State private var frameReady = FrameReadiness()
@@ -572,17 +561,29 @@ private struct VideoStage: View {
         }
             .aspectRatio(aspect, contentMode: .fit)
             .overlay(alignment: .bottom) { scrubTime }
-            .modifier(VideoTouchGestures(video: video, post: post, likesOnPicture: likesOnPicture))
             .overlay { poster }
-            .overlay { pauseChrome }
 
         if fillsHeight {
-            // Black behind letterboxing so a video shorter than the page never shows grey.
+            // The letterbox belongs to the fullscreen gesture area too. Flow's
+            // native vertical pager takes swipe-up and Home handles swipe-right.
             surface
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
+                .overlay {
+                    FullscreenVideoTouches(video: video, post: post, exit: onFullScreen,
+                                           onSwipeUp: isFullScreen ? onSwipeUp : {})
+                }
+                .modifier(VideoSpeedZones(video: video))
+                .overlay { pauseChrome }
         } else {
             surface
+                .modifier(VideoSpeedZones(video: video))
+                .doubleTapToLike(post, enabled: post != nil)
+                .onTapGesture {
+                    guard !video.scrubbing, !video.boosting else { return }
+                    video.togglePlayback()
+                }
+                .overlay { pauseChrome }
         }
     }
 
@@ -805,13 +806,9 @@ private struct VideoControlBar: View {
     }
 }
 
-/// The gestures that live on the picture itself: double tap to like (when we know the
-/// post), and a hold-either-side zone that doubles the playback speed — drag down while
-/// holding to lock the speed in, X-style.
-private struct VideoTouchGestures: ViewModifier {
+/// Both inline and fullscreen pictures support holding a side for 2×.
+private struct VideoSpeedZones: ViewModifier {
     let video: VideoPlayback
-    let post: PostView?
-    var likesOnPicture = true
 
     func body(content: Content) -> some View {
         content
@@ -828,11 +825,6 @@ private struct VideoTouchGestures: ViewModifier {
                     }
                 }
                 .allowsHitTesting(false)
-            }
-            .doubleTapToLike(post, enabled: likesOnPicture && post != nil)
-            .onTapGesture {
-                guard !video.scrubbing, !video.boosting else { return }
-                video.togglePlayback()
             }
     }
 }

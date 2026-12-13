@@ -36,6 +36,18 @@ struct InteractionRegressionTests {
         #expect(friendlyError(URLError(.notConnectedToInternet)) != nil)
     }
 
+    @Test func foundationCancellationDoesNotBecomeARetryBanner() {
+        // Returning through URLSession can erase Swift's concrete Error type.
+        let original = CancellationError() as NSError
+        let bridged = NSError(domain: original.domain, code: original.code)
+        let wrapped = NSError(domain: "Feed", code: 1, userInfo: [NSUnderlyingErrorKey: bridged])
+        #expect(friendlyError(bridged) == nil)
+        #expect(friendlyError(wrapped) == nil)
+        #expect(friendlyError(NSError(domain: "Feed", code: original.code)) != nil)
+        #expect(friendlyError(NSError(domain: original.domain, code: original.code + 1)) != nil)
+        #expect(friendlyError(XRPCError(status: 503, message: "Temporarily unavailable")) != nil)
+    }
+
     @Test func rememberedAccountsKeepOnlyIdentity() throws {
         let old = #"{"did":"did:plc:a","handle":"a.example","avatar":"a","password":"unused","appPassword":"unused"}"#
         let login = try JSONDecoder().decode(SavedLogin.self, from: Data(old.utf8))

@@ -180,6 +180,8 @@ final class FrameReadiness {
 struct MediaLightbox: View {
     let media: PostMedia
     var startIndex: Int = 0
+    var post: PostView? = nil
+    @State private var advancedVideo: PostMedia.Item?
     @Environment(\.dismiss) private var dismiss
     @State private var index = 0
     @State private var saved = false
@@ -204,37 +206,37 @@ struct MediaLightbox: View {
                     .opacity(1 - dismissProgress * 0.85)
                     .ignoresSafeArea()
 
-                TabView(selection: $index) {
-                    ForEach(Array(media.items.enumerated()), id: \.offset) { i, item in
-                        Group {
-                            if item.isVideo, let url = item.playlistURL {
-                                MinimalVideoPlayer(url: url, aspect: item.aspect,
-                                                   autoplay: i == index,
-                                                   posterURL: item.thumbURL)
-                            } else {
-                                ZoomableImage(url: item.fullURL ?? item.thumbURL,
-                                              containerSize: geo.size,
-                                              onZoomChange: { zooming in
-                                                  zoomed = zooming
-                                                  if !zooming {
-                                                      withAnimation(.snappy(duration: 0.2)) {
-                                                          showChrome = true
-                                                      }
+                if let item = media.items.first, item.isVideo, let url = item.playlistURL {
+                    FullscreenVideo(url: url, aspect: item.aspect, poster: item.thumbURL,
+                                    post: post, onAdvance: { next in
+                                        advancedVideo = next
+                                        saved = false
+                                        saveError = nil
+                                    }, exit: { dismiss() })
+                } else {
+                    TabView(selection: $index) {
+                        ForEach(Array(media.items.enumerated()), id: \.offset) { i, item in
+                            ZoomableImage(url: item.fullURL ?? item.thumbURL,
+                                          containerSize: geo.size,
+                                          onZoomChange: { zooming in
+                                              zoomed = zooming
+                                              if !zooming {
+                                                  withAnimation(.snappy(duration: 0.2)) {
+                                                      showChrome = true
                                                   }
-                                              },
-                                              onTap: { withAnimation(.snappy(duration: 0.2)) {
-                                                  showChrome.toggle()
-                                              } })
-                            }
+                                              }
+                                          },
+                                          onTap: { withAnimation(.snappy(duration: 0.2)) {
+                                              showChrome.toggle()
+                                          } })
+                                .tag(i)
                         }
-                        .tag(i)
                     }
+                    .tabViewStyle(.page(indexDisplayMode: media.items.count > 1 ? .automatic : .never))
+                    .scrollDisabled(zoomed)
+                    .offset(dragOffset)
+                    .scaleEffect(1 - dismissProgress * 0.12)
                 }
-                .tabViewStyle(.page(indexDisplayMode: media.items.count > 1 ? .automatic : .never))
-                // Paging fights pinch-pan while zoomed.
-                .scrollDisabled(zoomed)
-                .offset(dragOffset)
-                .scaleEffect(1 - dismissProgress * 0.12)
 
                 if showChrome && !zoomed {
                     chrome(safeTop: geo.safeAreaInsets.top,
@@ -254,9 +256,9 @@ struct MediaLightbox: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .ignoresSafeArea()
+        .ignoresSafeArea(.container, edges: media.isVideo ? [] : .all)
         .statusBarHidden(!showChrome || zoomed)
-        .simultaneousGesture(dismissDrag)
+        .simultaneousGesture(dismissDrag, isEnabled: !media.isVideo)
         .onAppear { index = startIndex }
         .onChange(of: index) {
             saved = false
@@ -306,7 +308,7 @@ struct MediaLightbox: View {
             }
             .buttonStyle(.plain)
             .disabled(saved || savingVideo)
-            .padding(.bottom, safeBottom + 16)
+            .padding(.bottom, safeBottom + (media.isVideo ? MinimalVideoPlayer.barHeight + 26 : 16))
         }
     }
 
@@ -344,7 +346,7 @@ struct MediaLightbox: View {
     }
 
     private func saveCurrent() async {
-        guard let item = media.items[safe: index] else { return }
+        guard let item = advancedVideo ?? media.items[safe: index] else { return }
         saveError = nil
         if item.isVideo {
             await saveVideo(item)
@@ -379,9 +381,9 @@ struct MediaLightbox: View {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: out)
             }
-            saved = true
+            if (advancedVideo ?? media.items[safe: index]) == item { saved = true }
         } catch {
-            saveError = "Couldn't save this video."
+            if (advancedVideo ?? media.items[safe: index]) == item { saveError = "Couldn't save this video." }
         }
         try? FileManager.default.removeItem(at: out)
     }

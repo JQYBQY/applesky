@@ -14,8 +14,11 @@ struct AppleSkyApp: App {
            let bundle = Bundle.main.bundleIdentifier {
             UserDefaults.standard.removePersistentDomain(forName: bundle)
         }
-        _session = State(initialValue: SessionStore())
-        _settings = State(initialValue: AppSettings())
+        let session = SessionStore()
+        let settings = AppSettings()
+        settings.accountDid = session.active?.did
+        _session = State(initialValue: session)
+        _settings = State(initialValue: settings)
         // A focused text field creates its own scrolling editor. A global UIScrollView
         // appearance would paint that editor pink over the form row, too.
         if let canvas = UIColor(named: "Canvas") {
@@ -34,12 +37,11 @@ struct AppleSkyApp: App {
                 .preferredColorScheme(settings.theme.colorScheme)
                 .background(Color.canvas.ignoresSafeArea())
                 .task(priority: .background) {
-                    settings.accountDid = session.activeDid
                     InteractionStore.shared.activate(did: session.activeDid)
                     session.syncVault()
                     await ImageLoader.shared.trimDisk()
                 }
-                .onChange(of: session.activeDid) { _, did in
+                .onChange(of: session.active?.did) { _, did in
                     settings.accountDid = did
                     InteractionStore.shared.activate(did: did)
                 }

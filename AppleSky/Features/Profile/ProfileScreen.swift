@@ -1,6 +1,20 @@
 import SwiftUI
 import PhotosUI
 
+/// Passed only along the route that opened the video, including a post
+/// pushed from a profile grid. The profile owns the loaded pages and cursor.
+struct ProfileVideoSource: Hashable, Sendable {
+    private let id = UUID()
+    let next: @MainActor @Sendable (String) async -> PostView?
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+extension EnvironmentValues {
+    @Entry var profileVideos: ProfileVideoSource? = nil
+}
+
 /// Any user's profile: header, stats, and section tabs (Posts / Text / Replies / Reposts / Boards / Likes).
 struct ProfileScreen: View {
     let actor: String
@@ -654,10 +668,32 @@ struct ProfileScreen: View {
                 .padding(.vertical, 8)
             }
         }
+        .environment(\.profileVideos, ProfileVideoSource { [tab, viewer = session.activeDid] uri in
+            await nextVideo(after: uri, in: tab, viewer: viewer)
+        })
         // Never shorter than the screen below the strip: a short section can't drag a
         // scrolled-away header back into view when you switch to it.
         .frame(maxWidth: .infinity, minHeight: max(visibleHeight - 44, 0), alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+    }
+
+    private func nextVideo(after uri: String, in section: ProfileTab, viewer: String?) async -> PostView? {
+        let generation = feedGeneration
+        // Reuse the same filtered section, fetching at most one more page of
+        // profile results per swipe. A long run of photos must not trigger a crawl.
+        for pass in 0...1 {
+            guard !Task.isCancelled, session.activeDid == viewer, generation == feedGeneration,
+                  let state = sections[section],
+                  state.items.contains(where: { $0.post.uri == uri }) else { return nil }
+            if let post = ProfileVideoSelection.next(after: uri, in: state.items,
+                                                     allowSensitive: settings.nsfw == .nsfw,
+                                                     isHidden: { interactions.isHidden($0) }) {
+                return post
+            }
+            guard pass == 0, state.cursor != nil, !state.loading else { return nil }
+            await loadFeed(section, reset: false)
+        }
+        return nil
     }
 
     private func loadMoreIfPossible() {

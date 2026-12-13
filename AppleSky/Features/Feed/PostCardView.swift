@@ -14,6 +14,7 @@ struct PostCardView: View {
     var tracksRead = false
 
     @Environment(SessionStore.self) private var session
+    @Environment(\.profileVideos) private var profileVideos
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
     @State private var interactions = InteractionStore.shared
@@ -200,7 +201,7 @@ struct PostCardView: View {
         }
         .postZoomSource(post.uri)
         .fullScreenCover(item: $lightbox) { media in
-            MediaLightbox(media: media, startIndex: lightboxStart)
+            MediaLightbox(media: media, startIndex: lightboxStart, post: post)
         }
         // Properly on screen: you've looked at it, and one-post mode opens on it.
         .onScrollVisibilityChange(threshold: 0.6) { isVisible in
@@ -223,7 +224,7 @@ struct PostCardView: View {
     private func openPost() {
         settings.markSeen(post.uri)
         readHere = true
-        router.open(post)
+        router.open(post, videos: profileVideos)
     }
 
     private func openLightbox(start: Int = 0) {

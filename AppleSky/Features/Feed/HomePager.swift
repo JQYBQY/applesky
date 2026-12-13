@@ -113,11 +113,22 @@ struct HomePager: View {
         }
         // RootView scopes this pager to the active account. Rotating its access
         // token should not cancel a refresh already using the renewed session.
-        .task {
-            let s = store ?? FeedStore(session: session, settings: settings)
-            if store == nil { store = s }
-            if s.items.isEmpty && !s.isLoading { await s.refresh() }
+        .task(id: session.active?.did) {
             guard !Task.isCancelled else { return }
+            // Bind the saved mix before launching either pane. The app's
+            // onChange observer can run after this task during sign-in.
+            settings.accountDid = session.active?.did
+            let s: FeedStore
+            if let store, store.isCurrentViewer {
+                s = store
+            } else {
+                s = FeedStore(session: session, settings: settings)
+                store = s
+                onePostStore = nil
+                immersiveId = nil
+            }
+            if s.items.isEmpty && !s.isLoading { await s.refresh() }
+            guard !Task.isCancelled, s.isCurrentViewer else { return }
             if settings.onePostHasOwnFeeds, onePostStore == nil { reloadOnePostFeed() }
         }
     }
@@ -126,7 +137,7 @@ struct HomePager: View {
 
     @ViewBuilder
     private var feedPane: some View {
-        if let store {
+        if let store, store.isCurrentViewer {
             FeedScreen(store: store, visible: visible)
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -135,7 +146,7 @@ struct HomePager: View {
 
     @ViewBuilder
     private var immersivePane: some View {
-        if let immersiveStore {
+        if let immersiveStore, immersiveStore.isCurrentViewer {
             // Only active while it's the pane showing *and* nothing is pushed over it — a
             // profile opened from a post shouldn't have the video playing underneath.
             ImmersiveFeedPane(store: immersiveStore, currentId: $immersiveId,
@@ -175,6 +186,7 @@ struct HomePager: View {
         onePostStore = s
         Task {
             await s.refresh()
+            guard onePostStore === s, s.isCurrentViewer else { return }
             // The post you were on belongs to the feed you just left.
             immersiveId = s.shownItems.first?.id
         }

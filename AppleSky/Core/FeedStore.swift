@@ -12,6 +12,7 @@ struct FeedLoadError: LocalizedError {
 private struct SourceFetch: Sendable {
     var key: String
     var page: BskyAPI.FeedPage?
+    /// A missing page and message means the individual request was cancelled.
     var message: String?
 }
 
@@ -88,6 +89,9 @@ final class FeedStore {
     private var generation = 0
     /// Consecutive pages that ended up serving nothing (see `maxEmptyRetries`).
     private var emptyRetryCount = 0
+    /// Only the current generation can mark its page interrupted. Keep any
+    /// successful siblings, but don't automatically re-request a cancelled source.
+    private var pageInterrupted = false
 
     /// The account's saved feeds, for the switcher.
     private(set) var savedFeeds: [FeedSource] = []
@@ -99,12 +103,18 @@ final class FeedStore {
     /// Read posts taken out of the feed by "Hide read posts".
     private(set) var hiddenRead: Set<String> = []
 
+    /// A store and its cursors, pending posts and visible history belong to one
+    /// viewer. A guest and a signed-in viewer can have identical feed settings.
+    private let viewerDid: String?
+    var isCurrentViewer: Bool { session.active?.did == viewerDid }
+
     let session: SessionStore
     let settings: AppSettings
     /// Which set of feeds this store reads: Home's, or one post at a time's.
     let channel: FeedChannel
 
     init(session: SessionStore, settings: AppSettings, channel: FeedChannel = .home) {
+        self.viewerDid = session.active?.did
         self.session = session
         self.settings = settings
         self.channel = channel
@@ -127,7 +137,7 @@ final class FeedStore {
     /// `keepingLoaded` merges the fresh page ahead of the posts already served instead of
     /// replacing them, so a refresh never costs you your scroll history.
     func refresh(hidingRead: Bool = false, keepingLoaded: Bool = false) async {
-        guard !Task.isCancelled else { return }
+        guard isCurrentViewer, !Task.isCancelled else { return }
         // Hiding the last visible card removes the refresh control and cancels
         // its task. Apply the visible snapshot only once the replacement arrives.
         let readSnapshot = hidingRead ? Set(settings.seenPostUris) : nil
@@ -142,7 +152,7 @@ final class FeedStore {
             guard gen == generation else { return }
             if let readSnapshot, settings.hideSeen { hiddenRead = readSnapshot }
             let sameMix = itemsMix == mixSignature
-            if keepingLoaded, sameMix, !items.isEmpty {
+            if keepingLoaded || pageInterrupted, sameMix, !items.isEmpty {
                 items = mergedItems(page)
             } else {
                 items = page
@@ -152,7 +162,10 @@ final class FeedStore {
             Self.prefetchMedia(page)
         } catch {
             guard gen == generation else { return }
-            guard let message = friendlyError(error), !Task.isCancelled else {
+            // resetPaging cleared the deduplication set, but the old page is
+            // still visible. A subsequent bottom load can fetch those IDs again.
+            if itemsMix == mixSignature { reserveVisibleHistory() }
+            guard isCurrentViewer, let message = friendlyError(error), !Task.isCancelled else {
                 isLoading = false
                 isLoadingMore = false
                 return
@@ -164,13 +177,14 @@ final class FeedStore {
         guard gen == generation else { return }
         isLoading = false
         isLoadingMore = false
+        guard !pageInterrupted, !Task.isCancelled, isCurrentViewer else { return }
         // Hiding can leave the first page thin (or empty); keep pulling until there's
         // something to show or every source is truly done.
         if hidingRead {
             while gen == generation, !reachedEnd, shownItems.count < 24 {
                 let before = items.count
                 await loadMore()
-                if items.count == before { break }
+                if items.count == before || pageInterrupted { break }
             }
         } else if gen == generation, !reachedEnd, shownItems.count < Self.pageTarget {
             // Keep a full screenful-plus buffered so the first scrolls never hit a spinner.
@@ -179,10 +193,11 @@ final class FeedStore {
     }
 
     func loadMore() async {
+        guard isCurrentViewer, !Task.isCancelled else { return }
         // The panel's − / + changed the mix under us: start over rather than paginating a
         // mix that no longer exists.
         guard loadedMix == mixSignature else { return await refresh() }
-        guard !Task.isCancelled, !isLoading, !isLoadingMore, !reachedEnd else { return }
+        guard !isLoading, !isLoadingMore, !reachedEnd else { return }
         // Sources parked after failures get another go on every new page — "dropped" is a
         // breather, not a sentence.
         if !dropped.isEmpty {
@@ -207,7 +222,7 @@ final class FeedStore {
             }
             error = nil
         } catch {
-            guard gen == generation, !Task.isCancelled, let message = friendlyError(error) else { return }
+            guard gen == generation, isCurrentViewer, !Task.isCancelled, let message = friendlyError(error) else { return }
             self.error = message
             scheduleBottomRetry(gen)
         }
@@ -228,12 +243,22 @@ final class FeedStore {
     /// The fresh page ahead of the posts already served, old ids re-seeded into `seenUris`
     /// so later pages can't serve anything the merge kept.
     func mergedItems(_ page: [FeedViewPost]) -> [FeedViewPost] {
-        let existingIds = Set(items.map(\.id))
-        seenUris.formUnion(items.map(\.id))
+        let existingIds = reserveVisibleHistory()
         let fresh = page.filter { !existingIds.contains($0.id) }
         var out = fresh + items
         if out.count > Self.maxLoadedItems { out = Array(out.prefix(Self.maxLoadedItems)) }
         return out
+    }
+
+    @discardableResult
+    private func reserveVisibleHistory() -> Set<String> {
+        let ids = Set(items.map(\.id))
+        seenUris.formUnion(ids)
+        // A top-up may already have buffered some of the old page.
+        for key in pending.keys {
+            pending[key]?.removeAll { ids.contains($0.id) }
+        }
+        return ids
     }
 
     /// Decode upcoming thumbs and warm video playlists so cards arrive painted, not blank.
@@ -275,6 +300,7 @@ final class FeedStore {
     // MARK: Loading
 
     private func loadPage(_ gen: Int) async throws -> [FeedViewPost] {
+        pageInterrupted = false
         let roundLimit = settings.hideSeen ? Self.maxRoundsHidingSeen : Self.maxRounds
         var out: [FeedViewPost] = []
         var rounds = 0
@@ -282,9 +308,16 @@ final class FeedStore {
         while out.count < Self.pageTarget, rounds < roundLimit, !reachedEnd {
             rounds += 1
             try Task.checkCancellation()
+            guard isCurrentViewer else { throw CancellationError() }
             let batch = try await nextBatch(gen)
             try Task.checkCancellation()
             guard gen == generation else { return [] }
+            guard isCurrentViewer else { throw CancellationError() }
+            if pageInterrupted {
+                if batch.isEmpty && out.isEmpty { throw CancellationError() }
+                out += batch
+                break
+            }
             if batch.isEmpty {
                 // A filter-wiped fetch is not the end — keep asking until sources exhaust
                 // or we burn the round budget. Breaking on the first empty batch used to
@@ -317,13 +350,15 @@ final class FeedStore {
             return !exhausted.contains(k) && !dropped.contains(k) && (pending[k]?.count ?? 0) < Self.lowWater
         }
         if !hungry.isEmpty {
-            let fetched = try await fetchConcurrently(hungry)
+            let fetched = await fetchConcurrently(hungry)
             try Task.checkCancellation()
             guard gen == generation else { return [] }
-            var failed = 0
+            guard isCurrentViewer else { throw CancellationError() }
+            var anySuccess = false
             var lastMessage: String?
             for result in fetched {
                 if let page = result.page {
+                    anySuccess = true
                     failures[result.key] = 0
                     // Filtering on the way *in* means the weights govern posts you can
                     // actually see: a feed that's mostly text still pulls its share under
@@ -335,17 +370,18 @@ final class FeedStore {
                     } else {
                         exhausted.insert(result.key)
                     }
-                } else {
-                    failed += 1
-                    lastMessage = result.message
+                } else if let message = result.message {
+                    lastMessage = message
                     failures[result.key, default: 0] += 1
                     if failures[result.key, default: 0] >= Self.failureLimit { dropped.insert(result.key) }
+                } else {
+                    pageInterrupted = true
                 }
             }
             // Everything failed and there's nothing buffered: that's an error, not the end
             // of the feed. Say so rather than showing an empty "No posts".
-            if failed == fetched.count, pending.values.allSatisfy(\.isEmpty) {
-                throw FeedLoadError(errorDescription: lastMessage ?? "Couldn't load the feed")
+            if !anySuccess, let lastMessage, pending.values.allSatisfy(\.isEmpty) {
+                throw FeedLoadError(errorDescription: lastMessage)
             }
         }
 
@@ -365,8 +401,8 @@ final class FeedStore {
         return out
     }
 
-    private func fetchConcurrently(_ entries: [FeedMixEntry]) async throws -> [SourceFetch] {
-        try await withThrowingTaskGroup(of: SourceFetch.self) { group in
+    private func fetchConcurrently(_ entries: [FeedMixEntry]) async -> [SourceFetch] {
+        await withTaskGroup(of: SourceFetch.self) { group in
             for entry in entries {
                 let k = key(entry.source)
                 let source = entry.source
@@ -375,20 +411,20 @@ final class FeedStore {
                     do {
                         return SourceFetch(key: k, page: try await self.page(source, cursor: cursor))
                     } catch {
-                        // Preserve cancellation through the group. Converting it to
-                        // a message here used to count a cancelled source as failed.
-                        guard let message = friendlyError(error) else { throw CancellationError() }
-                        return SourceFetch(key: k, message: message)
+                        // A cancelled generator must not cancel Following. The parent
+                        // task checks its own cancellation before applying any results.
+                        return SourceFetch(key: k, message: friendlyError(error))
                     }
                 }
             }
             var out: [SourceFetch] = []
-            for try await result in group { out.append(result) }
+            for await result in group { out.append(result) }
             return out
         }
     }
 
     private func page(_ source: FeedSource, cursor: String?) async throws -> BskyAPI.FeedPage {
+        guard isCurrentViewer else { throw CancellationError() }
         let limit = Self.fetchLimit
         if session.isLoggedIn {
             return try await session.withAuthRetry { t in
@@ -415,9 +451,9 @@ final class FeedStore {
     func interleave(_ entries: [FeedMixEntry]) -> [FeedViewPost] {
         var out: [FeedViewPost] = []
         while out.count < Self.pageTarget {
-            let live = entries.filter { !exhausted.contains(key($0.source)) }
-            let pool = live.isEmpty ? entries : live
-            let ready = pool.filter { !(pending[key($0.source)]?.isEmpty ?? true) }
+            // A missing cursor ends fetching, not delivery. The final page of
+            // Following must still compete with generators that have another page.
+            let ready = entries.filter { !(pending[key($0.source)]?.isEmpty ?? true) }
             guard !ready.isEmpty else { break }
             guard let pick = ready.min(by: { servedRatio(of: $0) < servedRatio(of: $1) }) else { break }
             let k = key(pick.source)
@@ -449,6 +485,7 @@ final class FeedStore {
     /// The posts the grid and one-post mode actually show: nothing you've hidden, and no read
     /// posts once "Hide read posts" is on.
     var shownItems: [FeedViewPost] {
+        guard isCurrentViewer else { return [] }
         let interactions = InteractionStore.shared
         return items.filter { !interactions.isHidden($0.post.uri) && !hiddenRead.contains($0.post.uri) }
     }
@@ -502,6 +539,7 @@ final class FeedStore {
 
     /// The account's saved feeds for the switcher, and pictures for every feed it lists.
     func loadSavedFeeds() async {
+        guard isCurrentViewer, !Task.isCancelled else { return }
         if session.isLoggedIn {
             await loadSaved()
         } else {
@@ -510,6 +548,7 @@ final class FeedStore {
         let missing = BuiltinFeeds.guestSources.compactMap(\.uri).filter { feedAvatars[$0] == nil }
         guard !missing.isEmpty else { return }
         let views: [GeneratorView]?
+        guard isCurrentViewer, !Task.isCancelled else { return }
         if session.isLoggedIn {
             views = try? await session.withAuthRetry { t in try await BskyAPI.feedGenerators(t, uris: missing) }
         } else {
@@ -523,6 +562,7 @@ final class FeedStore {
     private func loadSaved() async {
         // Saved feed URIs live in Bluesky preferences (savedFeedsPrefV2).
         guard let prefs = try? await session.withAuthRetry({ t in try await BskyAPI.preferences(t) }) else { return }
+        guard isCurrentViewer, !Task.isCancelled else { return }
         var found: [String] = []
         for p in prefs where p["$type"]?.stringValue == "app.bsky.actor.defs#savedFeedsPrefV2" {
             for item in p["items"]?.arrayValue ?? []
@@ -536,6 +576,7 @@ final class FeedStore {
         if let batch = try? await session.withAuthRetry({ t in try await BskyAPI.feedGenerators(t, uris: uris) }) {
             views = batch
         } else {
+            guard isCurrentViewer, !Task.isCancelled else { return }
             // One bad URI can sink the whole batch; ask one at a time instead — all at
             // once, so one slow generator doesn't stall the switcher.
             let byUri = await withTaskGroup(of: (String, GeneratorView?).self) { group in
@@ -573,7 +614,7 @@ final class FeedStore {
             do {
                 let batch = try await mixedBatch(gen, entries: publicFeeds)
                 guard gen == generation else { return [] }
-                if !batch.isEmpty { return batch }
+                if pageInterrupted || !batch.isEmpty { return batch }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -683,10 +724,30 @@ extension AppSettings {
     }
 }
 
+/// URLSession can return a new NSError with the Swift cancellation domain
+/// and code. A type cast alone misses that round trip through Foundation.
+private func isCancellation(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    let cancellation = CancellationError() as NSError
+    var current = error as NSError
+    // Bound the traversal in case an underlying-error chain contains a cycle.
+    for _ in 0..<8 {
+        switch (current.domain, current.code) {
+        case (cancellation.domain, cancellation.code),
+             (NSURLErrorDomain, NSURLErrorCancelled),
+             (NSCocoaErrorDomain, NSUserCancelledError):
+            return true
+        default:
+            guard let cause = current.userInfo[NSUnderlyingErrorKey] as? NSError else { return false }
+            current = cause
+        }
+    }
+    return false
+}
+
 /// A cancelled task or dismissed user interaction has no error to present.
 func friendlyError(_ error: Error) -> String? {
-    if error is CancellationError || (error as? URLError)?.code == .cancelled ||
-        (error as? CocoaError)?.code == .userCancelled { return nil }
+    if isCancellation(error) { return nil }
     if let e = error as? XRPCError {
         if e.code == "RateLimitExceeded" { return "Rate limited by Bluesky — try again in a moment." }
         return e.errorDescription ?? "Request failed"

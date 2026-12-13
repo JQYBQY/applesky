@@ -6,6 +6,7 @@ import SwiftUI
 struct ProfilePostRow: View {
     let item: FeedViewPost
 
+    @Environment(\.profileVideos) private var profileVideos
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
     @Environment(SessionStore.self) private var session
@@ -76,11 +77,11 @@ struct ProfilePostRow: View {
         .padding(.top, 10)
         .padding(.bottom, 2)
         .contentShape(Rectangle())
-        .onTapGesture { router.open(post) }
+        .onTapGesture { router.open(post, videos: profileVideos) }
         .postZoomSource(post.uri)
         .contextMenu { PostContextMenu(post: post) }
         .fullScreenCover(item: $lightbox) { media in
-            MediaLightbox(media: media, startIndex: lightboxStart)
+            MediaLightbox(media: media, startIndex: lightboxStart, post: post)
         }
         .accessibilityElement(children: .contain)
         .onAppear { InteractionStore.shared.matches.remember(post) }

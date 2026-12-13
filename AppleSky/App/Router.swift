@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Everything that can be pushed onto a navigation stack.
 enum Destination: Hashable {
-    case post(uri: String)
+    case post(uri: String, videos: ProfileVideoSource? = nil)
     case profile(actor: String)
     case tag(String)
     /// Post search results (trending topic, typed query) with Top / Latest.
@@ -127,12 +127,12 @@ final class Router {
     /// Open a post we already hold: seed the screen, pin a zoom source that outlives the
     /// lazy cell, then push on the next turn so the matched source is in the hierarchy
     /// before the transition reads it.
-    func open(_ post: PostView) {
+    func open(_ post: PostView, videos: ProfileVideoSource? = nil) {
         PostSeed.shared.store(post)
         PostZoomAnchors.shared.pin(post.uri)
         Task { @MainActor in
             await Task.yield()
-            push(.post(uri: post.uri))
+            push(.post(uri: post.uri, videos: videos))
         }
     }
 
@@ -176,8 +176,9 @@ struct DestinationView: View {
 
     var body: some View {
         switch destination {
-        case .post(let uri):
+        case .post(let uri, let videos):
             PostDetailScreen(uri: uri, compactHeader: PostSeed.shared.post(for: uri))
+                .environment(\.profileVideos, videos)
         case .profile(let actor): ProfileScreen(actor: actor)
         case .tag(let tag): TagScreen(tag: tag)
         case .search(let query): SearchResultsScreen(query: query)

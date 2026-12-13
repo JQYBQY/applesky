@@ -76,6 +76,21 @@ struct FeedStoreTests {
         #expect(store.reachedEnd == false)
     }
 
+    @Test func finalFollowingPageStillMixesWithContinuingDiscovery() {
+        let store = makeStore()
+        let timeline = BuiltinFeeds.following.id
+        let discovery = BuiltinFeeds.forYou.id
+        store.pending[timeline] = (0..<3).map { makeItem("at://following/\($0)") }
+        store.pending[discovery] = (0..<70).map { makeItem("at://discover/\($0)") }
+        // getTimeline returned posts without another cursor. getFeed can keep paging.
+        store.exhausted.insert(timeline)
+        let page = store.interleave(BuiltinFeeds.defaultHomeMix)
+        #expect(page.first?.post.uri == "at://following/0")
+        #expect(page.filter { $0.post.uri.hasPrefix("at://following/") }.count == 3)
+        #expect(store.pending[timeline]?.isEmpty == true)
+        #expect(store.pending[discovery]?.isEmpty == false)
+    }
+
     // MARK: Filtering
 
     @Test func filterDedupsAcrossPages() {
@@ -110,6 +125,17 @@ struct FeedStoreTests {
         // Old items are in seenUris, so later pages can't serve them again.
         #expect(store.seenUris.contains(store.items[0].id))
         #expect(store.seenUris.contains(store.items[1].id))
+    }
+
+    @Test func mergeRemovesAlreadyVisiblePostsFromBufferedPages() {
+        let store = makeStore()
+        let old = makeItem("at://old")
+        let more = makeItem("at://more")
+        store.items = [old]
+        store.pending["timeline"] = [old, more]
+        _ = store.mergedItems([])
+        #expect(store.pending["timeline"] == [more])
+        #expect(store.filter([old]).isEmpty)
     }
 
     @Test func mergedRefreshCapsHistory() {
