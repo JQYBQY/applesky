@@ -35,6 +35,7 @@ struct AppleSkyApp: App {
                 .environment(router)
                 .scrollBounceBehavior(.always, axes: .vertical)
                 .preferredColorScheme(settings.theme.colorScheme)
+                .appAccent(settings.accent)
                 .background(Color.canvas.ignoresSafeArea())
                 .task(priority: .background) {
                     InteractionStore.shared.activate(did: session.activeDid)

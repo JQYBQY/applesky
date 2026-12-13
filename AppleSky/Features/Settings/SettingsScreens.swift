@@ -13,6 +13,7 @@ struct SettingsScreen: View {
     @State private var threadSort: ThreadSort = .hotness
 
     var body: some View {
+        @Bindable var settings = settings
         List {
             if let did = session.active?.did {
                 Section("Feeds & lists") {
@@ -25,10 +26,27 @@ struct SettingsScreen: View {
                 }
             }
 
-            Section {
-                Picker("Theme", selection: Binding(get: { settings.theme }, set: { settings.theme = $0 })) {
+            Section("Appearance") {
+                Picker("Theme", selection: $settings.theme) {
                     ForEach(ThemeMode.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
+                Picker("Accent color", selection: $settings.accent) {
+                    ForEach(AppAccent.allCases, id: \.self) { accent in
+                        Label {
+                            Text(accent.label)
+                        } icon: {
+                            Image(systemName: "circle.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(accent.color)
+                        }
+                        .tag(accent)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("accent-color")
+            }
+
+            Section {
                 NavigationLink(value: Destination.translationSettings) {
                     Label("Translation", systemImage: "translate")
                 }

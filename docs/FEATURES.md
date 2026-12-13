@@ -181,7 +181,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | Blocked & muted lists | View + undo | ✅ |
 | Muted words | Bluesky preferences, targets, expiry | ✅ |
 | NSFW preference | Per-account | ✅ |
-| Theme | Light / Dark / System | ✅ (system-integrated, Liquid Glass) |
+| Appearance | Theme and accent color | ✅ System, Light or Dark. Blue is the default accent. Teal, green, orange, pink, purple and indigo are available across accounts. |
 | Moderation services | Labeller subscriptions | ✅ Settings → Moderation settings collects adult content, blocked and muted accounts, moderation services and muted words on one page. |
 | Storage usage + clear caches | Byte breakdown, clear image cache / all local data | ✅ Same: live byte count, clear buttons |
 | Update check (PWA SW) | n/a on native | — App Store / TestFlight handles updates |

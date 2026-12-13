@@ -22,20 +22,6 @@ enum CardScrubLayout {
     }
 }
 
-/// Let a short tap trigger the button as soon as the hold fails. Once the
-/// hold wins, releasing (even outside the menu) cannot also fire the tap.
-private struct ScrubButtonStyle<Hold: Gesture>: PrimitiveButtonStyle {
-    let hold: Hold
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .gesture(hold.exclusively(before: TapGesture()).onEnded { result in
-                if case .second = result { configuration.trigger() }
-            })
-            .accessibilityAction { configuration.trigger() }
-    }
-}
-
 /// Feed view settings, iOS 26 style: an eye button in the bottom-right corner that morphs open
 /// into a Liquid Glass panel. Every choice for each setting is laid out at once with the current
 /// one lit, so you go straight to the one you want instead of tapping through a cycle.
@@ -56,6 +42,9 @@ struct QuickSettingsPanel: View {
 
     @State private var menuFrame = CGRect.zero
     @State private var movedDuringHold = false
+    // A native Button owns taps. A recognized hold consumes only its own release,
+    // including a drag that ends outside the menu.
+    @State private var holdConsumed = false
 
     private enum ScrubAnchor: Equatable { case eye, cards }
     private struct CardScrub {
@@ -97,6 +86,11 @@ struct QuickSettingsPanel: View {
             if current == nil {
                 movedDuringHold = false
                 menuFrame = .zero
+                // The Button and the hold can receive touch-up in either order.
+                Task { @MainActor in
+                    await Task.yield()
+                    if cardScrub == nil { holdConsumed = false }
+                }
             }
         }
     }
@@ -156,7 +150,9 @@ struct QuickSettingsPanel: View {
     @ViewBuilder
     private func choiceButton(scrubbable: Bool, name: String, title: String, short: String, icon: String, on: Bool,
                               action: @escaping () -> Void) -> some View {
-        let button = Button(action: action) {
+        let button = Button {
+            if !scrubbable || !holdConsumed { action() }
+        } label: {
             VStack(spacing: 2) {
                 Image(systemName: icon)
                     .font(.system(size: 13, weight: .medium))
@@ -177,7 +173,7 @@ struct QuickSettingsPanel: View {
         .accessibilityAddTraits(on ? .isSelected : [])
 
         if scrubbable {
-            button.buttonStyle(ScrubButtonStyle(hold: cardHold(from: .cards)))
+            button.buttonStyle(.plain).simultaneousGesture(cardHold(from: .cards))
         } else {
             button.buttonStyle(.plain)
         }
@@ -213,7 +209,10 @@ struct QuickSettingsPanel: View {
                 state = CardScrub(anchor: anchor, location: drag?.location)
             }
             .onChanged { value in
-                guard case .second(true, let drag?) = value else { return }
+                if case .first(true) = value { holdConsumed = false }
+                guard case .second(true, let drag) = value else { return }
+                holdConsumed = true
+                guard let drag else { return }
                 if abs(drag.translation.width) >= 12 || abs(drag.translation.height) >= 12 {
                     movedDuringHold = true
                 }
@@ -275,7 +274,9 @@ struct QuickSettingsPanel: View {
     /// Tapping still opens the full settings panel.
     private var eyeButton: some View {
         let hidingRead = readPosts?.hiding == true
-        return Button(action: toggle) {
+        return Button {
+            if !holdConsumed { toggle() }
+        } label: {
             Image(systemName: isOpen ? "eye.fill" : (hidingRead ? "eye.slash" : "eye"))
                 .font(.system(size: 19, weight: .medium))
                 .contentTransition(.symbolEffect(.replace))
@@ -287,7 +288,8 @@ struct QuickSettingsPanel: View {
                              in: .circle)
                 .glassEffectID("eye", in: glass)
         }
-        .buttonStyle(ScrubButtonStyle(hold: cardHold(from: .eye)))
+        .buttonStyle(.plain)
+        .simultaneousGesture(cardHold(from: .eye))
         .accessibilityLabel(isOpen ? "Hide view settings" : "View settings")
         .accessibilityValue(settings.cardView.label)
         .accessibilityAddTraits(.isButton)

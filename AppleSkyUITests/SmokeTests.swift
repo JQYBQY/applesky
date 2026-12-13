@@ -251,6 +251,17 @@ final class SmokeTests: XCTestCase {
                       "Options should melt back into the eye")
     }
 
+    func testRepeatedEyeTapsToggleOnlyOnce() {
+        for _ in 0..<3 {
+            let eye = app.buttons["View settings"].firstMatch
+            XCTAssertTrue(eye.waitForExistence(timeout: 10))
+            eye.tap()
+            XCTAssertTrue(app.buttons["Cards: Full Cards"].firstMatch.waitForExistence(timeout: 3))
+            app.buttons["Hide view settings"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["Cards: Full Cards"].firstMatch.waitForNonExistence(timeout: 3))
+        }
+    }
+
     func testHoldCancellationStationaryHoldAndLayoutPersistence() {
         let eye = app.buttons["View settings"].firstMatch
         XCTAssertTrue(eye.waitForExistence(timeout: 15))
@@ -523,6 +534,10 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(content.waitForExistence(timeout: 5), "The eye button should open view settings")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Posts:'")).firstMatch.exists,
                       "The Posts choice should be there too")
+        app.buttons["Hide view settings"].firstMatch.tap()
+        XCTAssertTrue(content.waitForNonExistence(timeout: 3))
+        eye.tap()
+        XCTAssertTrue(content.waitForExistence(timeout: 3))
     }
 
     /// A multi-image post in one-post mode swipes through its images. Past the last image a left

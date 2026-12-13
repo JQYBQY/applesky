@@ -204,6 +204,30 @@ enum ThemeMode: String, CaseIterable, Codable {
     }
 }
 
+enum AppAccent: String, CaseIterable {
+    case blue, teal, green, orange, pink, purple, indigo
+
+    var label: String { rawValue.capitalized }
+    var color: Color {
+        switch self {
+        case .blue: .blue
+        case .teal: .teal
+        case .green: .green
+        case .orange: .orange
+        case .pink: .pink
+        case .purple: .purple
+        case .indigo: .indigo
+        }
+    }
+}
+
+extension View {
+    func appAccent(_ accent: AppAccent) -> some View {
+        // Controls use tint. Rich text and custom fills also resolve Color.accentColor.
+        self.accentColor(accent.color).tint(accent.color)
+    }
+}
+
 // MARK: - Settings store
 
 /// All user preferences. Persisted to UserDefaults — total footprint well under 200 KB.
@@ -211,12 +235,13 @@ enum ThemeMode: String, CaseIterable, Codable {
 @MainActor
 @Observable
 final class AppSettings {
-    private let d = UserDefaults.standard
+    private let d: UserDefaults
     var accountDid: String? {
         didSet { if oldValue != accountDid { loadAccountScoped() } }
     }
 
     // Global
+    var accent: AppAccent { didSet { d.set(accent.rawValue, forKey: "appAccent") } }
     var theme: ThemeMode { didSet { d.set(theme.rawValue, forKey: "theme") } }
     var mediaMode: MediaMode { didSet { d.set(mediaMode.rawValue, forKey: "mediaMode") } }
     var hideRepostsFromDids: [String] { didSet { d.set(hideRepostsFromDids, forKey: "hideRepostsFrom") } }
@@ -276,7 +301,9 @@ final class AppSettings {
 
     private func key(_ name: String) -> String { "\(name):\(accountDid ?? "guest")" }
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        d = defaults
+        accent = AppAccent(rawValue: defaults.string(forKey: "appAccent") ?? "") ?? .blue
         theme = ThemeMode(rawValue: d.string(forKey: "theme") ?? "") ?? .system
         mediaMode = MediaMode(rawValue: d.string(forKey: "mediaMode") ?? "") ?? .all
         hideRepostsFromDids = d.stringArray(forKey: "hideRepostsFrom") ?? []
