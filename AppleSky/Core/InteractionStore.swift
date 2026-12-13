@@ -207,6 +207,20 @@ final class InteractionStore {
 
     // MARK: Reconciliation
 
+    /// A refreshed comment already includes server counts. Retire confirmed
+    /// optimistic changes at every depth without indexing the whole thread.
+    func reconcileReplies(in thread: ThreadView) {
+        guard !posts.isEmpty else { return }
+        var stack = thread.replies ?? []
+        var changed: [PostView] = []
+        while let node = stack.popLast() {
+            guard let post = node.post else { continue }
+            if let value = posts[post.uri], !value.hidden { changed.append(post) }
+            if let children = node.replies { stack.append(contentsOf: children) }
+        }
+        reconcile(with: changed)
+    }
+
     /// Drop overrides the server has already answered. Called with freshly fetched posts:
     /// when the post's viewer state matches what we were overriding towards, the write
     /// landed and the override has nothing left to do; when it *contradicts* an old

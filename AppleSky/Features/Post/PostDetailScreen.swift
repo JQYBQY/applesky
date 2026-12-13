@@ -1,5 +1,28 @@
 import SwiftUI
 
+/// Flow and the browser already present their comments in a sheet. Present
+/// replies, quotes, sign-in and sharing here so dismissing them keeps the thread
+/// in place. Full-page destinations go back to the visible app stack.
+struct PresentedThread: View {
+    let post: PostView
+    var browserDocked = false
+    @Environment(Router.self) private var parent
+    @Environment(\.dismiss) private var dismiss
+    @State private var local = Router()
+
+    var body: some View {
+        PostDetailScreen(uri: post.uri, compactHeader: post,
+                         commentsOnly: !browserDocked, browserDocked: browserDocked)
+            .modifier(PostPresentations())
+            .environment(local)
+            .onChange(of: local.homePath.last) { _, destination in
+                guard let destination else { return }
+                dismiss()
+                parent.push(destination)
+            }
+    }
+}
+
 /// Thread view: ancestors, main post, nested replies, and a reply composer (artsky PostDetail).
 struct PostDetailScreen: View {
     let uri: String
@@ -149,6 +172,7 @@ struct PostDetailScreen: View {
             var fresh = ancestors(of: fetched)
             if let p = fetched.post { fresh.insert(p, at: 0) }
             interactions.reconcile(with: fresh)
+            interactions.reconcileReplies(in: fetched)
         } catch {
             self.error = friendlyError(error)
         }
@@ -311,6 +335,8 @@ struct PostDetailScreen: View {
                                replyCount: children.count,
                                isCollapsed: isCollapsed,
                                canCollapse: !children.isEmpty,
+                               hiddenByOwner: hiddenReplies.contains(post.uri),
+                               onToggleHidden: hideAction(for: post),
                                onToggleCollapse: {
                                    withAnimation(.snappy) {
                                        if isCollapsed { collapsed.remove(post.uri) } else { collapsed.insert(post.uri) }
@@ -318,7 +344,6 @@ struct PostDetailScreen: View {
                                })
                     .id(indent == 0 ? "top-\(post.uri)" : "nest-\(post.uri)")
                     .opacity(hiddenReplies.contains(post.uri) ? 0.45 : 1)
-                    .contextMenu { replyMenu(post) }
 
                 Divider().padding(.leading, 52 + CGFloat(min(indent, Self.maxVisualIndent)) * 16)
 
@@ -371,24 +396,12 @@ struct PostDetailScreen: View {
         }
     }
 
-    /// Actions on someone else's reply inside a thread I started.
-    @ViewBuilder
-    private func replyMenu(_ post: PostView) -> some View {
-        Button {
-            router.compose(replyingTo: post)
-        } label: {
-            Label("Reply to this comment", systemImage: "arrowshape.turn.up.left")
-        }
-        let rootUri = thread?.post?.record?.reply?.root.uri ?? thread?.post?.uri
-        if let rootUri, isMyThread, post.author.did != session.activeDid {
-            Button(role: hiddenReplies.contains(post.uri) ? nil : .destructive) {
-                Task { await toggleHidden(post, rootUri: rootUri) }
-            } label: {
-                Label(hiddenReplies.contains(post.uri) ? "Unhide reply" : "Hide reply",
-                      systemImage: hiddenReplies.contains(post.uri) ? "eye" : "eye.slash")
-            }
-        }
-        PostContextMenu(post: post)
+    /// Only the thread owner can change the visibility of other people's replies.
+    private func hideAction(for post: PostView) -> (() -> Void)? {
+        guard isMyThread, post.author.did != session.activeDid,
+              let root = thread?.post else { return nil }
+        let rootUri = root.record?.reply?.root.uri ?? root.uri
+        return { Task { await toggleHidden(post, rootUri: rootUri) } }
     }
 
     /// True when the post at the top of this thread is mine — hiding replies is the thread
@@ -744,117 +757,134 @@ struct CompactPostRow: View {
     var replyCount: Int = 0
     var isCollapsed = false
     var canCollapse = false
+    var hiddenByOwner = false
+    var onToggleHidden: (() -> Void)? = nil
     var onToggleCollapse: (() -> Void)? = nil
 
     @Environment(Router.self) private var router
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
-    @State private var interactions = InteractionStore.shared
 
     var body: some View {
-        Button {
-            router.open(post)
-        } label: {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .top, spacing: 10) {
                 FollowableAvatar(author: post.author, size: 32)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 4) {
-                        AuthorNameView(author: post.author, font: .footnote.weight(.semibold), badgeSize: 11)
-                        Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
-                            .font(.caption2).foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                        if canCollapse, let onToggleCollapse {
-                            Button(action: onToggleCollapse) {
-                                Image(systemName: isCollapsed ? "chevron.down" : "chevron.up")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 28, height: 24)
-                                    .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(isCollapsed
-                                ? "Expand \(replyCount) \(replyCount == 1 ? "reply" : "replies")"
-                                : "Collapse replies")
-                        }
-                    }
-                    if !post.text.isEmpty {
-                        PostTextView(text: post.text, facets: post.record?.facets, lineLimit: 8,
-                                     font: .footnote, sourcePost: post,
-                                     translationID: post.uri, translationLangs: post.record?.langs)
-                    }
-                    if let media = PostMedia.from(post), let first = media.items.first {
-                        CachedImage(url: first.thumbURL, targetWidth: 180)
-                            .frame(maxWidth: 180, maxHeight: 180 / max(0.6, min(first.aspect, 2)))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .blur(radius: settings.nsfw == .blurred && ContentLabels.isNsfw(post) ? 20 : 0)
-                            .clipped()
-                    }
-                    if isCollapsed, replyCount > 0 {
-                        Text("\(replyCount) \(replyCount == 1 ? "reply" : "replies") hidden")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button {
-                        guard session.isLoggedIn else { router.showingLogin = true; return }
-                        router.compose(replyingTo: post)
-                    } label: {
-                        Text("Reply")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 2)
-                    .accessibilityLabel("Reply")
+                    .onTapGesture { router.open(post) }
+                    .doubleTapToLike(post, heartSize: 44)
+                VStack(alignment: .leading, spacing: 3) {
+                    header
+                    comment
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { router.open(post) }
+                        .doubleTapToLike(post, heartSize: 44)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contextMenu { actions }
 
-                Button {
-                    guard session.isLoggedIn else { router.showingLogin = true; return }
-                    Task { await interactions.toggleLike(post: post, session: session) }
-                } label: {
-                    let liked = interactions.likeUri(for: post) != nil
-                    let count = interactions.likeCount(for: post)
-                    VStack(spacing: 2) {
-                        Image(systemName: liked ? "heart.fill" : "heart")
-                            .font(.body)
-                            .foregroundStyle(liked ? .pink : .secondary)
-                        if count > 0 {
-                            Text(compactCount(count))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                    }
-                    .frame(minWidth: 28)
-                    .contentShape(Rectangle())
+            // Keep action taps out of the open-post and double-tap gesture area.
+            // Reclaim the avatar gutter as a thread gets deeper.
+            PostActionCluster(post: post, onReply: reply, compact: true)
+                .padding(.leading, max(0, 42 - CGFloat(indent) * 16))
+        }
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .padding(.leading, CGFloat(indent) * 16)
+        .overlay(alignment: .leading) {
+            HStack(spacing: 0) {
+                ForEach(0..<indent, id: \.self) { _ in
+                    Rectangle()
+                        .fill(.quaternary)
+                        .frame(width: 1)
+                        .frame(maxHeight: .infinity)
+                        .padding(.trailing, 15)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .postZoomSource(post.uri)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var header: some View {
+        HStack(spacing: 4) {
+            Button { router.open(post) } label: {
+                HStack(spacing: 4) {
+                    AuthorNameView(author: post.author, font: .footnote.weight(.semibold), badgeSize: 11)
+                    Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .doubleTapToLike(post, heartSize: 44)
+            if canCollapse, let onToggleCollapse {
+                Button(action: onToggleCollapse) {
+                    Image(systemName: isCollapsed ? "chevron.down" : "chevron.up")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Like")
-                .padding(.top, 2)
+                .accessibilityLabel(isCollapsed
+                    ? "Expand \(replyCount) \(replyCount == 1 ? "reply" : "replies")"
+                    : "Collapse replies")
             }
-            .padding(.vertical, 8)
-            .padding(.leading, CGFloat(indent) * 16)
-            .contentShape(Rectangle())
-            // One hairline per level of nesting: at a glance you can see how deep a
-            // comment sits without counting indents.
-            .overlay(alignment: .leading) {
-                HStack(spacing: 0) {
-                    ForEach(0..<indent, id: \.self) { _ in
-                        Rectangle()
-                            .fill(.quaternary)
-                            .frame(width: 1)
-                            .frame(maxHeight: .infinity)
-                            .padding(.trailing, 15)
-                    }
-                }
-                .allowsHitTesting(false)
+            Menu { actions } label: {
+                Image(systemName: "ellipsis")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("More")
+            .accessibilityHint("Actions on the post by @\(post.author.handle)")
+            .accessibilityIdentifier("comment-more")
+        }
+    }
+
+    private var comment: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !post.text.isEmpty {
+                PostTextView(text: post.text, facets: post.record?.facets, lineLimit: 8,
+                             font: .footnote, sourcePost: post,
+                             translationID: post.uri, translationLangs: post.record?.langs)
+            }
+            if let media = PostMedia.from(post), let first = media.items.first {
+                CachedImage(url: first.thumbURL, targetWidth: 180)
+                    .frame(maxWidth: 180, maxHeight: 180 / max(0.6, min(first.aspect, 2)))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .blur(radius: settings.nsfw == .blurred && ContentLabels.isNsfw(post) ? 20 : 0)
+                    .clipped()
+            }
+            if isCollapsed, replyCount > 0 {
+                Text("\(replyCount) \(replyCount == 1 ? "reply" : "replies") hidden")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
-        .buttonStyle(.plain)
-        .doubleTapToLike(post, heartSize: 44)
-        .contextMenu { PostContextMenu(post: post) }
-        .postZoomSource(post.uri)
+    }
+
+    private func reply() {
+        guard session.isLoggedIn else { router.showingLogin = true; return }
+        router.compose(replyingTo: post)
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        Button("Reply to this comment", systemImage: "arrowshape.turn.up.left", action: reply)
+        if let onToggleHidden {
+            Button(role: hiddenByOwner ? nil : .destructive, action: onToggleHidden) {
+                Label(hiddenByOwner ? "Unhide reply" : "Hide reply",
+                      systemImage: hiddenByOwner ? "eye" : "eye.slash")
+            }
+        }
+        PostContextMenu(post: post)
     }
 }
 

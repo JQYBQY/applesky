@@ -4,6 +4,29 @@ import Testing
 
 @MainActor
 struct InteractionRegressionTests {
+    @Test func refreshedCommentsRetireOnlyConfirmedLikesAndReposts() {
+        let store = InteractionStore()
+        let author = ProfileViewBasic(did: "did:plc:artist", handle: "artist.example")
+        let root = ThreadView()
+        let comment = ThreadView()
+        let child = ThreadView()
+        let parentPost = PostView(uri: "parent", cid: "p", author: author, likeCount: 3)
+        let reply = PostView(uri: "child", cid: "c", author: author, repostCount: 4, likeCount: 9,
+                             viewer: ViewerState(like: "like", repost: "repost"))
+        root.replies = [ThreadView(), comment]
+        comment.post = parentPost
+        comment.replies = [child]
+        child.post = reply
+        store.posts[parentPost.uri] = .init(likeUri: "pending", likeDelta: 1)
+        store.posts[reply.uri] = .init(likeUri: "like", likeDelta: 1, repostUri: "repost", repostDelta: 1)
+        store.reconcileReplies(in: root)
+        #expect(store.likeCount(for: reply) == 9)
+        #expect(store.repostCount(for: reply) == 4)
+        #expect(store.override(for: reply.uri) == nil)
+        #expect(store.likeCount(for: parentPost) == 4)
+        #expect(store.likeUri(for: parentPost) == "pending")
+    }
+
     @Test func translationRequiresANewTapAfterDismissal() throws {
         var prompt = TranslationPrompt()
         prompt.begin(postID: "post", source: "fr")

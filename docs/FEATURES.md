@@ -52,7 +52,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 |---|---|---|
 | Post detail + thread | `getPostThread`, nested replies | ✅ Fetched at **depth 40 / parentHeight 80** (the old defaults of 10/40 quietly truncated any real conversation; the lexicon allows 1000) |
 | Threaded comments | Nested replies | ✅ Nesting with a hairline guide per level, indent stepping capped at 5 so deep replies don't end up 2pt wide, **collapse/expand** any subtree from a chevron, and **Continue this thread** past 12 levels or wherever the server stopped sending children |
-| Comments / replies | Reply composer with reply refs | ✅ **Reply to any comment directly** — the bubble on a comment opens the composer targeting *that* comment, rather than making you open it as its own post first. Full composer, so a reply can carry images, video and alt text |
+| Comments / replies | Reply composer with reply refs | ✅ Every comment has Reply, Repost or Quote, View quotes, Like, Save to board and Share. The … menu and long press offer the same post actions. Replies target the selected comment and keep the original thread root. |
 | Like / unlike | With optimistic overrides | ✅ |
 | Repost / un-repost | | ✅ |
 | Quote posts | Create quote, view quotes list (`getQuotes`) | ✅ A Quotes button with the count sits in every post's action row — under a post, and down the side of one-post mode; |
@@ -61,7 +61,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | Spoiler text | `\|\|text\|\|` tap-to-reveal | ✅ Same syntax both render + compose |
 | Image lightbox | Zoom, swipe between images, download | ✅ A single photo follows a dismiss swipe in any direction as the backdrop fades in place. In albums, swipe sideways to change images or vertically to close. Drag to pan while zoomed. Full-screen presentation with the Save button in a bottom toolbar, within thumb reach; Native pinch-zoom pager, save to Photos — **video included**, exported out of the HLS stream to an MP4 first |
 | Reply controls | Threadgate: who can reply; postgate: quotes on/off | ✅ Set in the composer before posting, and editable afterwards from the thread (`app.bsky.feed.threadgate` + `app.bsky.feed.postgate`) |
-| Hide a reply | Threadgate `hiddenReplies` | ✅ Long-press any reply in a thread you started. Hidden replies collapse behind a "Show N hidden replies" row for everyone |
+| Hide a reply | Threadgate `hiddenReplies` | ✅ Use … or long-press someone else’s reply in a thread you started. Hidden replies collapse behind a "Show N hidden replies" row for everyone |
 | Detach a quote | Postgate `detachedEmbeddingUris` | ✅ Swipe a quote in the quotes list of your own post. Distinct from turning quotes off, which only stops new ones |
 | Thread sorting | `threadViewPref` | ✅ Settings → Threads: hot / oldest / newest / most liked / random, synced through Bluesky preferences |
 | Video player | hls.js with browser controls | ✅ **`MinimalVideoPlayer`** everywhere a video is the thing you came to watch (post detail, one-post mode, lightbox): drag-anywhere scrub line, play/pause, position/duration, playback speed (0.5–2×), mute, Picture in Picture, full screen. The masonry feed keeps silent autoplaying thumbnails |

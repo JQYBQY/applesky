@@ -269,6 +269,7 @@ struct LinkPostsScreen: View {
             let thread = try await session.withAuthRetry { t in
                 try await BskyAPI.thread(t, uri: uri, depth: 20, parentHeight: 0)
             }
+            InteractionStore.shared.reconcileReplies(in: thread)
             threads[uri] = thread
             threadErrors.removeValue(forKey: uri)
         } catch {

@@ -10,7 +10,7 @@ struct PostActionCluster: View {
     var beforeLogin: () -> Void = {}
     /// Flow: a row of dark capsules under the caption, icon (+ count) inside each.
     var pills = false
-    /// One-column / profile list: quieter icons, with bookmark and share pinned trailing.
+    /// Comments, one-column and profile lists use quieter icons.
     var compact = false
 
     @Environment(SessionStore.self) private var session
@@ -48,7 +48,7 @@ struct PostActionCluster: View {
 
             // Trailing pair — natural width, not a flex slot, so the left actions keep
             // even pacing across the remaining space.
-            HStack(spacing: compact ? 12 : 14) {
+            HStack(spacing: compact ? 4 : 14) {
                 bookmarkItem
                 shareItem
             }
@@ -215,9 +215,12 @@ struct PostActionCluster: View {
                     Text(compactCount(count))
                         .font(.caption2.weight(.medium).monospacedDigit())
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
-            .frame(minHeight: 32, alignment: .leading)
+            // Keep a tappable area inside the button even with no count.
+            .frame(minWidth: compact ? 32 : nil, minHeight: compact ? 36 : 32,
+                   alignment: compact && count == nil ? .center : .leading)
             .contentShape(Rectangle())
         }
     }

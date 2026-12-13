@@ -62,7 +62,7 @@ struct ImmersiveFeedPane: View {
                 // Binding is already nil; keep Home's tab-bar flag in sync if dismiss was a swipe.
                 commentsOpen = false
             }) { post in
-                PostDetailScreen(uri: post.uri, compactHeader: post, commentsOnly: true)
+                PresentedThread(post: post)
                     .presentationDetents([.height(commentsHeight), .large])
                     .presentationDragIndicator(.visible)
                     // List scrolls first; at the top, the system sheet takes the pull to dismiss.

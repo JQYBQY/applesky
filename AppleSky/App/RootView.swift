@@ -22,27 +22,16 @@ struct RootView: View {
             if horizontalSizeClass == .regular { splitLayout } else { tabs }
         }
         .environment(\.openURL, OpenURLAction { url in router.handle(url: url) })
-        .sheet(isPresented: $router.showingLogin) { LoginScreen() }
+        .modifier(PostPresentations())
         // A session the server ended opens sign-in by itself, with that account first in line.
         .onChange(of: session.endedSession) { _, ended in
             if ended != nil { router.showingLogin = true }
-        }
-        .sheet(item: $router.composeRequest) { request in
-            ComposeScreen(request: request)
         }
         .sheet(isPresented: $router.showingAccountPanel) { AccountPanel() }
         .sheet(isPresented: $router.showingAccountSwitcher) {
             AccountSwitcherSheet()
                 .presentationDetents([.medium, .large])
         }
-        .sheet(item: $router.postImageRequest) { PostImageSheet(post: $0) }
-        .sheet(item: $router.postInfoRequest) { post in
-            PostInfoScreen(uri: post.uri)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationContentInteraction(.scrolls)
-        }
-        .fullScreenCover(item: $router.browserRequest) { InAppBrowser(request: $0) }
         .overlay(alignment: .top) { OfflineBanner() }
         .task(id: router.pendingLink) { await openPendingLink() }
         .task {
@@ -302,5 +291,27 @@ enum SidebarItem: Hashable, CaseIterable {
         case .profile: "person.crop.circle"
         case .settings: "gearshape"
         }
+    }
+}
+
+/// Present from the current screen, including when a thread is already in a sheet.
+struct PostPresentations: ViewModifier {
+    @Environment(Router.self) private var router
+
+    func body(content: Content) -> some View {
+        @Bindable var router = router
+        content
+            .sheet(isPresented: $router.showingLogin) { LoginScreen() }
+            .sheet(item: $router.composeRequest) { request in
+                ComposeScreen(request: request)
+            }
+            .sheet(item: $router.postImageRequest) { PostImageSheet(post: $0) }
+            .sheet(item: $router.postInfoRequest) { post in
+                PostInfoScreen(uri: post.uri)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationContentInteraction(.scrolls)
+            }
+            .fullScreenCover(item: $router.browserRequest) { InAppBrowser(request: $0) }
     }
 }

@@ -197,7 +197,7 @@ struct InAppBrowser: View {
                 peekStrip(post)
             } else {
                 NavigationStack {
-                    PostDetailScreen(uri: post.uri, compactHeader: post, browserDocked: true)
+                    PresentedThread(post: post, browserDocked: true)
                         // No title bar: the docked sheet should read as the post itself.
                         .toolbar(.hidden, for: .navigationBar)
                 }
