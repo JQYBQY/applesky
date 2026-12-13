@@ -130,7 +130,11 @@ struct FeedScreen: View {
                         },
                         onReachEnd: { Task { await store.loadMore() } },
                         scrollToTopSignal: scrollToTop,
-                        scrollToTopAnimated: scrollToTopAnimated) { item, width in
+                        scrollToTopAnimated: scrollToTopAnimated,
+                        initialItem: { () -> String? in
+                            defer { router.pendingFeedItem = nil }
+                            return router.pendingFeedItem
+                        }) { item, width in
                 PostCardView(item: item, width: width, visible: visible,
                              feedSource: mixing ? store.source(of: item) : nil,
                              tracksRead: true)
@@ -141,6 +145,9 @@ struct FeedScreen: View {
             .refreshable { await store.refresh(hidingRead: true, keepingLoaded: true) }
             // Scrolling puts away anything hanging over the feed.
             .onScrollPhaseChange { _, phase in
+                if phase == .idle, let item = items.first(where: { visible.uris.contains($0.post.uri) }) {
+                    router.feedItem = item.id
+                }
                 guard phase == .interacting else { return }
                 if showingFeeds { closeFeeds() }
                 if router.showingQuickSettings {

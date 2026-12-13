@@ -6,7 +6,7 @@ import UserNotifications
 struct AppleSkyApp: App {
     @State private var session: SessionStore
     @State private var settings: AppSettings
-    @State private var router = Router()
+    @State private var router: Router
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -14,11 +14,15 @@ struct AppleSkyApp: App {
         if ProcessInfo.processInfo.arguments.contains("--uitest-reset"),
            let bundle = Bundle.main.bundleIdentifier {
             UserDefaults.standard.removePersistentDomain(forName: bundle)
+            NavigationResume.clear()
         }
         UNUserNotificationCenter.current().delegate = ActivityAlerts.shared
         let session = SessionStore()
         let settings = AppSettings()
         settings.accountDid = session.active?.did
+        let router = Router()
+        router.restore(for: session.active?.did)
+        _router = State(initialValue: router)
         _session = State(initialValue: session)
         _settings = State(initialValue: settings)
     }
@@ -38,6 +42,7 @@ struct AppleSkyApp: App {
                     await ImageLoader.shared.trimDisk()
                 }
                 .onChange(of: session.active?.did) { _, did in
+                    router.changeViewer(to: did)
                     settings.accountDid = did
                     InteractionStore.shared.activate(did: did)
                     ActivityAlerts.shared.accountChanged(to: did)

@@ -104,6 +104,7 @@ struct MasonryGrid<Item: Identifiable & Hashable, Cell: View>: View {
     /// Home's tab re-tap glides back up. Hiding read posts jumps instead: anything that scrolled
     /// past on the way would be marked read without ever being seen.
     var scrollToTopAnimated: Bool = true
+    var initialItem: (() -> Item.ID?)? = nil
     @ViewBuilder let cell: (Item, CGFloat) -> Cell
 
     var body: some View {
@@ -120,6 +121,12 @@ struct MasonryGrid<Item: Identifiable & Hashable, Cell: View>: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .background(PostSurface.backdrop)
+                .task {
+                    // Restore only a post still in the current feed. Never crawl pages for it.
+                    guard let id = initialItem?(), items.contains(where: { $0.id == id }) else { return }
+                    await Task.yield()
+                    if !Task.isCancelled { proxy.scrollTo(id, anchor: .top) }
+                }
                 .onChange(of: scrollToTopSignal) {
                     if scrollToTopAnimated {
                         withAnimation { proxy.scrollTo("masonry-top", anchor: .top) }

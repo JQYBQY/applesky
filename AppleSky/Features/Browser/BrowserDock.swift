@@ -5,6 +5,12 @@ enum BrowserDock {
     static let gap: CGFloat = 4
     static let minimumActionHeight: CGFloat = 48
 
+    /// Reply links start on the action row. The author and text can still be
+    /// revealed by pulling up without opening the entire conversation.
+    static func startsMinimized(_ post: PostView?) -> Bool {
+        post?.record?.reply != nil
+    }
+
     enum Pull: Equatable {
         case none, preview, thread, minimize, close
     }

@@ -34,21 +34,91 @@ enum Destination: Hashable {
     case translationSettings
 }
 
-/// The bottom bar, left to right. `compose` is a button that lives in the bar: tapping it
-/// opens the composer over whatever tab you're on, and it never becomes the selected tab.
-/// Messages, boards and settings stay behind the account button.
-enum AppTab: Hashable {
-    case home, search, compose, notifications, profile
-}
-
 @MainActor
 @Observable
 final class Router {
     var tab: AppTab = .home
+    var sidebar: SidebarItem? = .home
+    var homePane: HomePane = .feed
+    var feedItem: String?
+    var flowItem: String?
+    @ObservationIgnored var pendingFeedItem: String?
+    @ObservationIgnored var pendingFlowItem: String?
+
     var homePath: [Destination] = []
     var searchPath: [Destination] = []
     var notificationsPath: [Destination] = []
     var profilePath: [Destination] = []
+
+    private(set) var viewer: String?
+    var profileSection: NavigationResume.ProfileSection?
+    @ObservationIgnored var pendingProfileSection: NavigationResume.ProfileSection?
+    var notificationFilter: String?
+
+    /// Only the window router restores state. Sheets create their own empty routers.
+    func restore(for did: String?, from url: URL = NavigationResume.file) {
+        viewer = did
+        guard let state = NavigationResume.load(viewer: did, from: url) else { return }
+        profileSection = state.profileSection
+        pendingProfileSection = state.profileSection
+        notificationFilter = state.notificationFilter
+        tab = state.tab
+        sidebar = state.sidebar
+        homePane = state.pane
+        feedItem = state.feedItem
+        pendingFeedItem = state.feedItem
+        flowItem = state.flowItem
+        pendingFlowItem = state.flowItem
+        let path = state.screens.map { $0.destination(viewer: did) }
+        switch tab {
+        case .home, .compose: homePath = path
+        case .search: searchPath = path
+        case .profile: profilePath = path
+        case .notifications: notificationsPath = path
+        }
+    }
+
+    func location(wide: Bool) -> NavigationResume {
+        let selected = wide ? AppTab.home : tab
+        let path = switch selected {
+        case .home, .compose: homePath
+        case .search: searchPath
+        case .profile: profilePath
+        case .notifications: notificationsPath
+        }
+        var result = NavigationResume(viewer: viewer, tab: selected, sidebar: sidebar ?? .home,
+                                      pane: homePane, feedItem: feedItem, flowItem: flowItem,
+                                      path: path, browserPost: browserRequest?.post?.uri)
+        if let profileSection,
+           result.screens.contains(.profile(profileSection.actor)) ||
+            ((wide ? sidebar == .profile : selected == .profile) && profileSection.actor == viewer) {
+            result.profileSection = profileSection
+        }
+        if (wide ? sidebar == .notifications : selected == .notifications) || result.screens.contains(.notifications) {
+            result.notificationFilter = notificationFilter
+        }
+        return result
+    }
+
+    func changeViewer(to did: String?) {
+        guard did != viewer else { return }
+        NavigationResume.clear()
+        viewer = did
+        profileSection = nil
+        pendingProfileSection = nil
+        notificationFilter = nil
+        sidebar = .home
+        homePath = []
+        searchPath = []
+        notificationsPath = []
+        profilePath = []
+        browserRequest = nil
+        homePane = .feed
+        feedItem = nil
+        pendingFeedItem = nil
+        flowItem = nil
+        pendingFlowItem = nil
+    }
 
     /// Sheets presented app-wide.
     var showingLogin = false

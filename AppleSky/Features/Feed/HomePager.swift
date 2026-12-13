@@ -1,11 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// The three Home panes, left to right.
-enum HomePane: Hashable {
-    case threads, feed, immersive
-}
-
 /// Home as three side-by-side panes, the way Instagram moves between its feed and Reels.
 ///
 /// It's Apple's own paging: the panes follow your finger as you drag and settle on whichever
@@ -30,6 +25,7 @@ struct HomePager: View {
     @State private var onePostStore: FeedStore?
     @State private var visible = VisibleCards()
     @State private var pane: HomePane? = .feed
+    @State private var restoredPane = false
     /// Which post one-post mode is on; re-synced to the feed each time you head there.
     @State private var immersiveId: String?
     /// Saved threads only hit the network once you actually move toward them.
@@ -84,7 +80,17 @@ struct HomePager: View {
         // The comments panel runs to the bottom of the screen, where the tab bar would sit on it.
         .toolbar(onePostCommentsOpen ? .hidden : .visible, for: .tabBar)
         .ignoresSafeArea(edges: .horizontal)
+        .onAppear {
+            guard !restoredPane else { return }
+            restoredPane = true
+            pane = router.homePane
+            threadsReached = pane == .threads
+        }
+        .onChange(of: immersiveId) { _, id in
+            if current == .immersive, let id { router.flowItem = id }
+        }
         .onChange(of: pane) { _, new in
+            if let new { router.homePane = new }
             if new == .threads { threadsReached = true }
             if router.showingQuickSettings {
                 withAnimation(.snappy(duration: 0.18)) {
@@ -109,6 +115,8 @@ struct HomePager: View {
         // itself scrolls to the top.
         .onChange(of: router.homeRetapSignal) {
             router.homePath.removeAll()
+            router.pendingFeedItem = nil
+            router.feedItem = nil
             move(to: .feed)
         }
         // RootView scopes this pager to the active account. Rotating its access
@@ -130,6 +138,7 @@ struct HomePager: View {
             if s.items.isEmpty && !s.isLoading { await s.refresh() }
             guard !Task.isCancelled, s.isCurrentViewer else { return }
             if settings.onePostHasOwnFeeds, onePostStore == nil { reloadOnePostFeed() }
+            else if !settings.onePostHasOwnFeeds { restoreFlow(in: s) }
         }
     }
 
@@ -189,6 +198,15 @@ struct HomePager: View {
             guard onePostStore === s, s.isCurrentViewer else { return }
             // The post you were on belongs to the feed you just left.
             immersiveId = s.shownItems.first?.id
+            restoreFlow(in: s)
+        }
+    }
+
+    private func restoreFlow(in store: FeedStore) {
+        guard let id = router.pendingFlowItem else { return }
+        router.pendingFlowItem = nil
+        if current == .immersive, store.shownItems.contains(where: { $0.id == id }) {
+            immersiveId = id
         }
     }
 

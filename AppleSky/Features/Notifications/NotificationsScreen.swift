@@ -49,6 +49,7 @@ struct NotificationsScreen: View {
             if displayedAccount != session.activeDid {
                 clearPage()
                 displayedAccount = session.activeDid
+                filter = router.notificationFilter.flatMap(NotificationFilter.init(rawValue:)) ?? .all
             }
             guard let did = session.activeDid else { return }
             await load(reset: true)
@@ -70,6 +71,7 @@ struct NotificationsScreen: View {
                         guard filter != option else { return }
                         clearPage()
                         filter = option
+                        router.notificationFilter = option.rawValue
                         Task { await load(reset: true) }
                     } label: {
                         Text(option.label)
@@ -156,7 +158,7 @@ extension SessionStore {
 }
 
 /// The chips above the notifications list. Each maps to the `reasons` the server filters by.
-enum NotificationFilter: CaseIterable, Hashable {
+enum NotificationFilter: String, CaseIterable {
     case all, replies, mentions, likes, reposts, follows, subscribed
 
     var label: String {

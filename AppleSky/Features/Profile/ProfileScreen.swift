@@ -59,7 +59,7 @@ struct ProfileScreen: View {
     @State private var boardsError: String?
     @Namespace private var tabUnderline
 
-    enum ProfileTab: Hashable, CaseIterable {
+    enum ProfileTab: String, CaseIterable {
         case posts, text, replies, reposts, boards, likes
 
         var label: String {
@@ -262,6 +262,14 @@ struct ProfileScreen: View {
             if tab == .posts { Task { await loadFeed(.posts, reset: true) } }
         }
         .task(id: actor) {
+            if let saved = router.pendingProfileSection, saved.actor == actor {
+                router.pendingProfileSection = nil
+                if let restored = ProfileTab(rawValue: saved.section),
+                   restored != .likes || actor == session.activeDid {
+                    tab = restored
+                }
+            }
+            router.profileSection = .init(actor: actor, section: tab.rawValue)
             let firstOpen = openingFeed ? opening : nil
             boards = []
             boardCovers = [:]
@@ -330,6 +338,7 @@ struct ProfileScreen: View {
                 prefetchNeighbors()
             }
             .onChange(of: tab) {
+                router.profileSection = .init(actor: actor, section: tab.rawValue)
                 // Only once the header has scrolled away: then the new section starts at its top
                 // with the strip still pinned. With the header on screen the page stays exactly
                 // where it is — jumping it up and letting it fall back down was the flash.

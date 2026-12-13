@@ -131,6 +131,7 @@ struct SettingsScreen: View {
 
     private func clearAll() async {
         await ImageLoader.shared.clearDisk()
+        NavigationResume.clear()
         if let bundle = Bundle.main.bundleIdentifier {
             UserDefaults.standard.removePersistentDomain(forName: bundle)
         }

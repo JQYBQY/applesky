@@ -50,6 +50,7 @@ struct PostDetailScreen: View {
     /// Replies the thread's author has hidden, plus whether *I* am that author.
     @State private var hiddenReplies: Set<String> = []
     @State private var showingHidden = false
+    @State private var showingEarlier = false
     @State private var threadSort: ThreadSort = .hotness
     @State private var showingGate = false
     /// Comment subtrees the reader has collapsed, by post URI.
@@ -198,7 +199,9 @@ struct PostDetailScreen: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if !commentsOnly {
                         Color.clear.frame(height: 0).id("thread-top")
-                        ForEach(parents) { parent in
+                        // In a browser, start at the linked reply. A tall parent or
+                        // late-loading preview must not displace it under the grabber.
+                        ForEach(browserDocked && !showingEarlier ? [] : parents) { parent in
                             CompactPostRow(post: parent, indent: 0)
                                 .id(parent.uri)
                             Divider().padding(.leading, 52)
@@ -207,8 +210,12 @@ struct PostDetailScreen: View {
                         // initial scroll so it's obvious the conversation continues upward.
                         if let above = parents.last {
                             Button {
-                                withAnimation(.snappy(duration: 0.25)) {
-                                    proxy.scrollTo("thread-top", anchor: .top)
+                                if browserDocked && !showingEarlier {
+                                    withAnimation(.snappy(duration: 0.25)) { showingEarlier = true }
+                                } else {
+                                    withAnimation(.snappy(duration: 0.25)) {
+                                        proxy.scrollTo("thread-top", anchor: .top)
+                                    }
                                 }
                             } label: {
                                 HStack(spacing: 6) {
@@ -259,17 +266,20 @@ struct PostDetailScreen: View {
             }
             .task(id: thread.post?.uri) {
                 nextTopIndex = 0
-                guard !commentsOnly, thread.parent != nil else { return }
+                guard !commentsOnly, !browserDocked, !parents.isEmpty else { return }
                 // Let LazyVStack materialise the main post before scrolling to it.
                 await Task.yield()
                 try? await Task.sleep(for: .milliseconds(32))
                 var jump = Transaction()
                 jump.disablesAnimations = true
                 withTransaction(jump) {
-                    // Not flush to the top: leave the "Replying to…" cue (and a sliver of
-                    // the parent) on screen so it's clear you can move up.
-                    proxy.scrollTo("main", anchor: UnitPoint(x: 0.5, y: 0.22))
+                    // Anchor the short context row. A fractional anchor on a tall reply
+                    // can put the author's name above the visible area.
+                    proxy.scrollTo("thread-up-cue", anchor: .top)
                 }
+            }
+            .onChange(of: showingEarlier) { _, visible in
+                if visible { proxy.scrollTo("thread-top", anchor: .top) }
             }
             .onChange(of: threadSort) { _, _ in nextTopIndex = 0 }
         }

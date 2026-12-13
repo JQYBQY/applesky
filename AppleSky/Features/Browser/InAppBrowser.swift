@@ -137,10 +137,15 @@ struct InAppBrowser: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var model = WebViewModel()
-    @State private var minimized = false
+    @State private var minimized: Bool
     @State private var showingThread = false
     @State private var actions = Router()
     @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.22))) private var pullOffset: CGFloat = 0
+
+    init(request: BrowserRequest) {
+        self.request = request
+        _minimized = State(initialValue: BrowserDock.startsMinimized(request.post))
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -172,6 +177,8 @@ struct InAppBrowser: View {
                     PresentedThread(post: post, browserDocked: true)
                         .toolbar(.hidden, for: .navigationBar)
                 }
+                .safeAreaPadding(.top, 20)
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Color.canvas)
                 .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
@@ -181,7 +188,10 @@ struct InAppBrowser: View {
             }
         }
         .onAppear {
-            model.onPageScroll = { [minimized = $minimized] down in minimized.wrappedValue = down }
+            let reply = BrowserDock.startsMinimized(request.post)
+            model.onPageScroll = { [minimized = $minimized] down in
+                if down || !reply { minimized.wrappedValue = down }
+            }
         }
         .onDisappear { model.onPageScroll = nil }
     }

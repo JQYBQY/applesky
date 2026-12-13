@@ -10,7 +10,6 @@ struct RootView: View {
     /// iPad and a phone in landscape get a sidebar; a portrait phone gets the bottom bar.
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
-    @State private var sidebar: SidebarItem? = .home
     /// Badge on the Notifications tab.
     @State private var unreadNotifications = 0
     @State private var notificationVisit = 0
@@ -24,6 +23,16 @@ struct RootView: View {
         }
         .environment(\.openURL, OpenURLAction { url in router.handle(url: url) })
         .modifier(PostPresentations())
+        // Checkpoint navigation while visible as an update can replace the running process.
+        // Background refreshes must never overwrite the last foreground location.
+        .onChange(of: router.location(wide: horizontalSizeClass == .regular)) { _, location in
+            if scenePhase == .active, location.viewer == session.active?.did { location.save() }
+        }
+        .onChange(of: scenePhase) { previous, phase in
+            if previous == .active, phase != .active, router.viewer == session.active?.did {
+                router.location(wide: horizontalSizeClass == .regular).save()
+            }
+        }
         // A session the server ended opens sign-in by itself, with that account first in line.
         .onChange(of: session.endedSession) { _, ended in
             if ended != nil { router.showingLogin = true }
@@ -39,9 +48,10 @@ struct RootView: View {
             ActivityAlerts.shared.openFor = nil
             guard did == session.active?.did else { return }
             // A tap can resume a still-mounted tab with an old filter.
+            router.notificationFilter = nil
             notificationVisit += 1
             if horizontalSizeClass == .regular {
-                sidebar = .notifications
+                router.sidebar = .notifications
                 router.homePath.removeAll()
             } else {
                 router.notificationsPath.removeAll()
@@ -114,7 +124,7 @@ struct RootView: View {
     private var splitLayout: some View {
         @Bindable var router = router
         return NavigationSplitView {
-            List(selection: $sidebar) {
+            List(selection: $router.sidebar) {
                 Section {
                     ForEach(SidebarItem.primary, id: \.self) { item in
                         Label(item.title, systemImage: item.systemImage).tag(item)
@@ -140,7 +150,7 @@ struct RootView: View {
         } detail: {
             ZoomNavigationStack(path: $router.homePath) { sidebarRoot }
         }
-        .onChange(of: sidebar) {
+        .onChange(of: router.sidebar) {
             // Keep the tab in step so `router.push` targets the stack that's on screen.
             router.tab = .home
             router.homePath.removeAll()
@@ -149,7 +159,7 @@ struct RootView: View {
 
     @ViewBuilder
     private var sidebarRoot: some View {
-        switch sidebar ?? .home {
+        switch router.sidebar ?? .home {
         case .home: HomePager().id(session.active?.did)
         case .search: SearchScreen()
         case .notifications: NotificationsScreen().id(notificationVisit)
@@ -272,11 +282,7 @@ struct RootView: View {
         .environment(Router())
 }
 
-/// Rows in the iPad sidebar. On a phone the bottom bar carries the main destinations and
-/// the rest live behind the account button.
-enum SidebarItem: Hashable, CaseIterable {
-    case home, search, notifications, messages, profile, boards, savedThreads, lists, settings
-
+extension SidebarItem {
     static let primary: [SidebarItem] = [.home, .search, .savedThreads]
     static let secondary: [SidebarItem] = [.notifications, .messages, .profile, .boards, .lists, .settings]
 

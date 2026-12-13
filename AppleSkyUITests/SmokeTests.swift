@@ -167,6 +167,18 @@ final class SmokeTests: XCTestCase {
         XCTAssertNotEqual(filled, "pfraz", "Picking should complete what was typed")
     }
 
+    func testRelaunchResumesNestedSettings() {
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        app.buttons["Moderation settings"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Moderation settings"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Moderation settings"].waitForExistence(timeout: 10))
+    }
+
     func testModerationSettingsKeepsAdultContentAvailableToGuests() {
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 15))

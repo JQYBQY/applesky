@@ -32,6 +32,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | Card view modes | Full cards / Art Only / Minimalist | ✅ Model keeps all three; the quick toggle switches **Full Cards ↔ Art Only** (Minimalist has no control since 0.6.0) |
 | Media filter | All / Media / Video / Text posts | ✅ Model keeps all four; the quick toggle switches **All ↔ Media** only (Video/Text have no control since 0.6.0) |
 | NSFW modes | SFW / Blurred (tap to reveal) / NSFW, label-based | ✅ Same label set (`porn`, `sexual`, `nudity`, `graphic-media`) |
+| Return to the app | Navigation after a restart | The active account resumes its tab, Home pane and up to 12 screens. Profile sections and notification filters follow their screen. Home and Flow can resume a card if it appears in the first loaded page. An external link returns to the source post. The protected cache excludes web addresses, post bodies and message text. |
 | Seen posts | Track up to 2000 seen URIs; Home re-tap hides read; long-press restores | ✅ Hide/show read posts from the feed menu (the Home tab tap scrolls to the top instead) |
 | Hide reposts per-account | Local DID list | ✅ |
 | Repost visibility | Repost attribution chip | ✅ |
@@ -74,7 +75,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 | External link embeds / GIFs | GIFs play inline | ✅ An external embed whose URL path ends in `.gif` renders inline as a GIF, whatever host it came from |
 | Share / copy link | bsky.app URLs | ✅ ShareLink with bsky.app URL |
 | — *(AppleSky only)* | Post info: same-link discussion + reverse image search | ✅ `Post info` from any post menu (and the one-post action rail) opens a bottom drawer. Link posts open a Reddit-style list (`searchPosts` `url=` filter) with expandable replies; media opens Google Lens / TinEye / Yandex in the in-app browser via the CDN URL. Flow autoscroll is toggled here |
-| Opening links | Opens in a new browser tab | ✅ **In-app browser** keeps the link controls just above the sharing post. Scrolling leaves a full-width row for comments, repost, like, save and share. Tap the bubble or pull up for the thread without losing the page. |
+| Opening links | Opens in a new browser tab | ✅ **In-app browser** keeps the link controls just above the sharing post. Scrolling leaves a full-width row for comments, repost, like, save and share. Tap the bubble or pull up for the thread without losing the page. Links in replies start with just the action row. The thread shows earlier posts on request. |
 | Report post | Spam / Harassment / Misleading / Other | ✅ `createReport` same reason set |
 | Mute thread | | ✅ |
 | Delete own post | | ✅ |
