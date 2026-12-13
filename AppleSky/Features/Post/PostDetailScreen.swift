@@ -636,6 +636,11 @@ struct MainPostView: View {
                 ExternalLinkCard(external: ext, sourcePost: post)
             }
 
+            EarlierPostLink(post: post)
+            FindRelatedButton(post: post)
+                .font(.subheadline.weight(.medium))
+                .buttonStyle(.borderless)
+                .frame(minHeight: 36)
             // Quotes have their own button in the action row now, with the count on it.
             Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
                 .font(.caption)

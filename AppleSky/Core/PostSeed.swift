@@ -14,7 +14,7 @@ final class PostSeed {
     private var posts: [String: PostView] = [:]
     private var order: [String] = []
 
-    func store(_ post: PostView) {
+    func store(_ post: PostView, warmMedia: Bool = true) {
         if posts[post.uri] == nil {
             order.append(post.uri)
         }
@@ -22,7 +22,7 @@ final class PostSeed {
         while order.count > Self.cap {
             posts.removeValue(forKey: order.removeFirst())
         }
-        prefetch(post)
+        if warmMedia { prefetch(post) }
     }
 
     func post(for uri: String) -> PostView? { posts[uri] }

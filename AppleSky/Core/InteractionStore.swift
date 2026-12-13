@@ -32,6 +32,7 @@ final class InteractionStore {
     /// did → follow record uri ("" = explicitly unfollowed)
     var follows: [String: String] = [:]
 
+    private(set) var matches = PostMatchIndex()
     /// Which account's overrides are in memory; nil = guest.
     private var activeAccount: String?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
@@ -77,6 +78,7 @@ final class InteractionStore {
         flushSave()
         guard did != activeAccount else { return }
         activeAccount = did
+        matches = PostMatchIndex()
         if let did, let stored = Self.read(did: did) {
             posts = stored.posts
             follows = stored.follows
@@ -91,6 +93,7 @@ final class InteractionStore {
     func reset() {
         flushSave()
         activeAccount = nil
+        matches = PostMatchIndex()
         posts = [:]
         follows = [:]
     }
@@ -190,6 +193,7 @@ final class InteractionStore {
     }
 
     func hide(_ uri: String) {
+        matches.remove(uri)
         posts[uri, default: PostOverride()].hidden = true
         posts[uri]?.updatedAt = Date()
         scheduleSave()
@@ -210,6 +214,7 @@ final class InteractionStore {
     func reconcile(with posts: [PostView]) {
         var changed = false
         for post in posts {
+            matches.remember(post)
             guard var o = self.posts[post.uri], !o.hidden else { continue }
             let age = Date().timeIntervalSince(o.updatedAt)
             // `case .some(let mine)` unwraps only the outer layer: mine stays String?, so an

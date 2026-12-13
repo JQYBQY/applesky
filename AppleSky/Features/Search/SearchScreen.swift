@@ -217,9 +217,11 @@ struct SearchScreen: View {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return }
         do {
+            let matches = InteractionStore.shared.matches
             let page = try await session.withAuthRetry { [cursor, sort] t in
                 try await BskyAPI.searchPosts(t, q: q, sort: sort.rawValue, cursor: cursor)
             }
+            for post in page.posts { matches.remember(post) }
             let mapped = page.posts.map { FeedViewPost(post: $0) }
             if reset { posts = mapped } else {
                 let existing = Set(posts.map(\.id))
@@ -395,9 +397,11 @@ struct SearchResultsScreen: View {
         }
         pages[s] = page
         do {
+            let matches = InteractionStore.shared.matches
             let result = try await session.withAuthRetry { [query, tag, cursor = page.cursor] t in
                 try await BskyAPI.searchPosts(t, q: query, tag: tag, sort: s.rawValue, cursor: cursor)
             }
+            for post in result.posts { matches.remember(post) }
             let mapped = result.posts.map { FeedViewPost(post: $0) }
             if reset {
                 page.posts = mapped

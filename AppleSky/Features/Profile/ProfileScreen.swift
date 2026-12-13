@@ -527,6 +527,7 @@ struct ProfileScreen: View {
                     if p.viewer?.muted == true {
                         try? await session.withAuthRetry { t in try await BskyAPI.unmuteActor(t, actor: p.did) }
                     } else {
+                        InteractionStore.shared.matches.exclude(author: p.did)
                         try? await session.withAuthRetry { t in try await BskyAPI.muteActor(t, actor: p.did) }
                     }
                     await loadProfile()
@@ -539,6 +540,7 @@ struct ProfileScreen: View {
                     if let blockUri = p.viewer?.blocking {
                         try? await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: blockUri) }
                     } else if let did = session.activeDid {
+                        InteractionStore.shared.matches.exclude(author: p.did)
                         _ = try? await session.withAuthRetry { t in try await BskyAPI.block(t, did: did, subject: p.did) }
                     }
                     await loadProfile()

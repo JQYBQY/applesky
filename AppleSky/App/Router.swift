@@ -12,6 +12,7 @@ enum Destination: Hashable {
     case boardsOf(actor: String)
     case quotes(uri: String)
     case linkPosts(url: String)
+    case related(uri: String, account: String?)
     case followers(actor: String)
     case following(actor: String)
     case convo(id: String, title: String)
@@ -118,6 +119,11 @@ final class Router {
         }
     }
 
+    func showRelated(_ post: PostView, account: String?) {
+        PostSeed.shared.store(post, warmMedia: false)
+        push(.related(uri: post.uri, account: account))
+    }
+
     /// Open a post we already hold: seed the screen, pin a zoom source that outlives the
     /// lazy cell, then push on the next turn so the matched source is in the hierarchy
     /// before the transition reads it.
@@ -179,6 +185,7 @@ struct DestinationView: View {
         case .boards: BoardsScreen(actor: nil)
         case .boardsOf(let actor): BoardsScreen(actor: actor)
         case .quotes(let uri): QuotesScreen(uri: uri)
+        case .related(let uri, let account): RelatedPostsScreen(uri: uri, account: account)
         case .linkPosts(let url): LinkPostsScreen(urlString: url)
         case .followers(let actor): FollowListScreen(actor: actor, mode: .followers)
         case .following(let actor): FollowListScreen(actor: actor, mode: .following)

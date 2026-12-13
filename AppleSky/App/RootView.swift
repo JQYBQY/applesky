@@ -87,6 +87,8 @@ struct RootView: View {
         Binding {
             router.tab
         } set: { tapped in
+            // Ignore a trailing system selection while the hold sheet is presented.
+            if tapped == .profile && router.showingAccountSwitcher { return }
             // New post is a button, not a place: it opens the composer over the tab you're
             // on, and the bar's selection never moves to it.
             if tapped == .compose {

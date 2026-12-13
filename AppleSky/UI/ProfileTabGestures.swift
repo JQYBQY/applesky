@@ -4,8 +4,8 @@ import UIKit
 /// Double tap and press-and-hold on the Profile tab.
 ///
 /// The system tab bar has no per-tab gestures, so this finds the real `UITabBar` once the app is
-/// on screen and adds two recognizers to it. Both only watch — a tap still selects the tab as
-/// normal — and both only answer touches on the Profile tab, the last one in the bar.
+/// on screen and adds two recognizers to it. Only Profile touches participate. A short tap goes to the system
+/// when the hold fails. A completed hold belongs exclusively to the account switcher.
 struct ProfileTabGestures: UIViewRepresentable {
     let onDoubleTap: () -> Void
     let onLongPress: () -> Void
@@ -68,18 +68,16 @@ final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate 
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(handleHold(_:)))
         hold.minimumPressDuration = 0.45
 
+        doubleTap.cancelsTouchesInView = false
+        doubleTap.delaysTouchesEnded = false
+        // iOS can select on touch-down. Cancelling only on recognition is too late.
+        hold.delaysTouchesBegan = true
+        hold.cancelsTouchesInView = true
+        doubleTap.require(toFail: hold)
         for recognizer in [doubleTap, hold] as [UIGestureRecognizer] {
             recognizer.delegate = self
-            // Watch only: the tab bar keeps every touch it would have had.
-            recognizer.cancelsTouchesInView = false
-            recognizer.delaysTouchesBegan = false
-            recognizer.delaysTouchesEnded = false
             bar.addGestureRecognizer(recognizer)
         }
-        // The one exception: once a hold is recognised it *takes* the touch, so the tab
-        // bar never sees the touch-up that would have selected the Profile tab. Pressing
-        // and holding means "switch account", not "also open my profile".
-        hold.cancelsTouchesInView = true
         recognizers = [doubleTap, hold]
         tabBar = bar
     }
@@ -116,7 +114,14 @@ final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate 
 
     func gestureRecognizer(_ gesture: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        true
+        gesture is UITapGestureRecognizer && !(other is UILongPressGestureRecognizer)
+    }
+
+    // The system bar can also select through a recognizer instead of UIControl events.
+    func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard let tabBar, gesture is UILongPressGestureRecognizer else { return false }
+        return other.view?.isDescendant(of: tabBar) == true
     }
 
     /// The tab bar controller's own bar, found from the window's controllers.

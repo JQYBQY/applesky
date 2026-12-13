@@ -172,26 +172,32 @@ struct PostCardView: View {
     }
 
     var body: some View {
-        Group {
-            if usesListLayout {
-                listRow
-            } else {
-                Button(action: openPost) {
-                    cardLabel
+        VStack(spacing: 0) {
+            Group {
+                if usesListLayout {
+                    listRow
+                } else {
+                    Button(action: openPost) {
+                        cardLabel
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("feed-card")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(accessibilitySummary)
+                    .accessibilityHint("Opens the post")
+                    .accessibilityAddTraits(.isButton)
+                    .contextMenu { PostContextMenu(post: post) }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("feed-card")
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(accessibilitySummary)
-                .accessibilityHint("Opens the post")
-                .accessibilityAddTraits(.isButton)
-                .contextMenu { PostContextMenu(post: post) }
+            }
+            // While the media is blurred, double-tap-to-like steps aside: its pending
+            // double tap would hold the reveal tap back by a beat. One-column attaches
+            // the gesture on text and media separately so a video tap isn't swallowed.
+            .doubleTapToLike(post, enabled: !blurred && !usesListLayout)
+            .onAppear { interactions.matches.remember(post) }
+            if settings.cardView != .artOnly && item.reason?.isRepost != true {
+                EarlierPostLink(post: post, compact: true)
             }
         }
-        // While the media is blurred, double-tap-to-like steps aside: its pending
-        // double tap would hold the reveal tap back by a beat. One-column attaches
-        // the gesture on text and media separately so a video tap isn't swallowed.
-        .doubleTapToLike(post, enabled: !blurred && !usesListLayout)
         .postZoomSource(post.uri)
         .fullScreenCover(item: $lightbox) { media in
             MediaLightbox(media: media, startIndex: lightboxStart)
@@ -627,6 +633,7 @@ struct PostContextMenu: View {
                 Label("Post info", systemImage: "info.circle")
             }
         }
+        FindRelatedButton(post: post)
         if let primary = linkURLs.first {
             Button {
                 router.push(.linkPosts(url: PostLinks.canonical(primary).absoluteString))
@@ -721,6 +728,7 @@ struct PostContextMenu: View {
                 Button(role: .destructive) {
                     Task {
                         interactions.hide(post.uri)
+                        interactions.matches.exclude(author: post.author.did)
                         guard let did = session.activeDid else { return }
                         _ = try? await session.withAuthRetry { t in
                             try await BskyAPI.block(t, did: did, subject: post.author.did)

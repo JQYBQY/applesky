@@ -28,6 +28,23 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(app.buttons["Boards"].exists, "Boards should not be a tab")
     }
 
+    func testProfileHoldKeepsPreviousTab() {
+        let bar = app.tabBars.firstMatch
+        let profile = bar.buttons["Profile"]
+        XCTAssertTrue(profile.waitForExistence(timeout: 10))
+        for name in ["Home", "Search", "Notifications"] {
+            let previous = bar.buttons[name]
+            previous.tap()
+            profile.press(forDuration: 0.8)
+            XCTAssertTrue(app.navigationBars["Accounts"].waitForExistence(timeout: 4))
+            app.buttons["Close"].firstMatch.tap()
+            XCTAssertTrue(previous.wait(for: \.isSelected, toEqual: true, timeout: 3))
+            XCTAssertFalse(profile.isSelected)
+        }
+        profile.tap()
+        XCTAssertTrue(profile.wait(for: \.isSelected, toEqual: true, timeout: 3))
+    }
+
     /// New post is a button, not a place: a guest gets the sign-in sheet, and the bar stays
     /// on the tab they were on.
     func testNewPostButtonOpensComposerOrSignIn() {

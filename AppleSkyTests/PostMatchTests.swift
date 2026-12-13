@@ -1,0 +1,112 @@
+import Foundation
+import Testing
+@testable import AppleSky
+
+@MainActor struct PostMatchTests {
+    let blob = "bafkreie4ydnfnxethulm6hsprgczi2kpypivo2df5d65i2qwz7u4ehwa4m"
+    let phrase = "Cloud shadows race over the lavender mountains this afternoon."
+
+    func post(_ id: String, _ second: Int, text: String = "Art") -> PostView {
+        PostView(uri: "at://did:plc:\(id)/app.bsky.feed.post/\(id)", cid: id,
+                 author: ProfileViewBasic(did: "did:plc:\(id)", handle: "\(id).test"),
+                 record: PostRecord(text: text), indexedAt: "2026-03-10T11:00:0\(second).000Z")
+    }
+
+    func embed(_ json: String) throws -> RawEmbed {
+        try JSONDecoder().decode(RawEmbed.self, from: Data(json.utf8))
+    }
+
+    @Test func photoMatchInSecondSlotAndWrappedMedia() throws {
+        var first = post("first", 1), second = post("second", 2)
+        let photo = #"{"image":{"ref":{"$link":"\#(blob)"}}}"#
+        first.record?.embed = try embed(#"{"$type":"app.bsky.embed.images","images":[{},\#(photo)]}"#)
+        second.record?.embed = try embed(#"{"$type":"app.bsky.embed.recordWithMedia","media":{"images":[\#(photo)]}}"#)
+        let index = PostMatchIndex()
+        index.remember(second)
+        index.remember(first)
+        let match = try #require(index.earlier(than: second).first)
+        #expect(match.key == .image(blob))
+        #expect(match.attribution(in: second) == "No direct tag or post link found")
+        second.record?.text = "via @first.test."
+        #expect(match.attribution(in: second) == "Handle in text")
+        #expect(index.earlier(than: first).isEmpty)
+        #expect(try JSONDecoder().decode(PostView.self, from: JSONEncoder().encode(second)) == second)
+    }
+
+    @Test func videoCreditAndDifferentFileTypes() throws {
+        var a = post("a", 1), b = post("b", 2)
+        a.record?.embed = try embed(#"{"$type":"app.bsky.embed.video","video":{"ref":{"$link":"\#(blob)"}}}"#)
+        b.record?.embed = a.record?.embed
+        b.record?.facets = [Facet(index: .init(byteStart: 0, byteEnd: 1),
+                                  features: [FacetFeature(type: "app.bsky.richtext.facet#mention", did: a.author.did)])]
+        let index = PostMatchIndex()
+        index.remember(a)
+        let match = try #require(index.earlier(than: b).first)
+        #expect(match.key == .video(blob))
+        #expect(match.attribution(in: b) == "Author mentioned")
+        b.record?.embed = try embed(#"{"$type":"app.bsky.embed.images","images":[{"image":{"ref":{"$link":"\#(blob)"}}}]}"#)
+        #expect(index.earlier(than: b).isEmpty)
+    }
+
+    @Test func textOrderExclusionsAndEviction() {
+        let index = PostMatchIndex(limit: 2)
+        let a = post("a", 1, text: phrase), b = post("b", 2, text: phrase)
+        let c = post("c", 3, text: "  " + phrase.replacingOccurrences(of: " ", with: "\n"))
+        index.remember(b)
+        index.remember(a)
+        #expect(index.earlier(than: c).first?.earlier.uri == a.uri)
+        #expect(index.earlier(than: post("tie", 1, text: phrase)).isEmpty)
+        #expect(index.earlier(than: a).isEmpty)
+        var unsafe = a
+        unsafe.labels = [ATLabel(val: "hide")]
+        index.remember(unsafe)
+        #expect(index.earlier(than: c).first?.earlier.uri == b.uri)
+        index.remember(a)
+        index.remember(c)
+        #expect(index.recent.map(\.uri) == [c.uri, a.uri])
+        #expect(MatchKey.keys(post("d", 1, text: "Thanks!")).isEmpty)
+        #expect(MatchKey.keys(post("e", 1, text: "https://example.com/" + String(repeating: "x", count: 50))).isEmpty)
+    }
+
+    @Test func malformedBlobsAndQuotedMediaNeverMatch() throws {
+        for raw in [
+            #"{"$type":"app.bsky.embed.images","images":[{"image":{"ref":{"$link":"bad"}}}]}"#,
+            #"{"$type":"app.bsky.embed.record","record":{"images":[{"image":{"ref":{"$link":"\#(blob)"}}}]}}"#,
+            #"{"$type":"app.bsky.embed.images","images":42}"#
+        ] {
+            var a = post("a", 1)
+            a.record?.embed = try embed(raw)
+            #expect(MatchKey.keys(a).isEmpty)
+        }
+    }
+
+    @Test func excludedAuthorsStayOutOfRecentAndEarlierMatches() {
+        let index = PostMatchIndex()
+        let first = post("early", 1, text: phrase)
+        let second = post("later", 2, text: phrase)
+        index.remember(first)
+        #expect(index.earlier(than: second).count == 1)
+        index.exclude(author: first.author.did)
+        index.remember(first)
+        #expect(index.earlier(than: second).isEmpty)
+        #expect(index.recent.isEmpty)
+    }
+
+    @Test func sameURIAndMissingTimestampAreNotSources() {
+        let index = PostMatchIndex()
+        let a = post("a", 1, text: phrase)
+        index.remember(a)
+        #expect(index.earlier(than: post("a", 2, text: phrase)).isEmpty)
+        var later = post("b", 2, text: phrase)
+        later.indexedAt = nil
+        #expect(index.earlier(than: later).isEmpty)
+    }
+
+    @Test func changingAccountDropsHistory() {
+        let store = InteractionStore()
+        store.matches.remember(post("a", 1, text: phrase))
+        #expect(store.matches.recent.count == 1)
+        store.activate(did: "did:plc:example-\(UUID())")
+        #expect(store.matches.recent.isEmpty)
+    }
+}

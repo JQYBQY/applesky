@@ -21,6 +21,11 @@ struct PostInfoScreen: View {
             List {
                 autoscrollSection
                 if let post {
+                    Section("Earlier posts & inspiration") {
+                        EarlierPostLink(post: post)
+                        FindRelatedButton(post: post)
+                        NavigationLink("Try matching posts from ESA") { MatchExamples() }
+                    }
                     linkSection(post)
                     mediaSection(post)
                 } else if error == nil {

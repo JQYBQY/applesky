@@ -312,9 +312,26 @@ struct RawEmbed: Codable, Hashable, Sendable {
     /// The quoted record's URI, for `embed.record` and `embed.recordWithMedia`.
     var recordUri: String?
 
+    // Only the author's own blobs count. Neither a quoted post nor a link preview
+    // establishes that this post uploaded the same file.
+    struct Blob: Codable, Hashable, Sendable {
+        struct Ref: Codable, Hashable, Sendable {
+            let link: String
+            enum CodingKeys: String, CodingKey { case link = "$link" }
+        }
+        var ref: Ref?
+    }
+    struct Photo: Codable, Hashable, Sendable { var image: Blob? }
+    struct Media: Codable, Hashable, Sendable {
+        var images: [Photo]?
+        var items: [Photo]?
+        var video: Blob?
+    }
+    var media: Media?
+
     private enum CodingKeys: String, CodingKey {
         case type = "$type"
-        case record
+        case record, media
     }
 
     private enum RecordKeys: String, CodingKey { case uri, record }
@@ -327,6 +344,11 @@ struct RawEmbed: Codable, Hashable, Sendable {
     init(from decoder: Decoder) throws {
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
         type = (try? c.decodeIfPresent(String.self, forKey: .type)) ?? nil
+        if type == "app.bsky.embed.recordWithMedia" {
+            media = try? c.decode(Media.self, forKey: .media)
+        } else if ["app.bsky.embed.images", "app.bsky.embed.gallery", "app.bsky.embed.video"].contains(type ?? "") {
+            media = try? Media(from: decoder)
+        }
         guard let record = try? c.nestedContainer(keyedBy: RecordKeys.self, forKey: .record) else { return }
         recordUri = (try? record.decodeIfPresent(String.self, forKey: .uri)) ?? nil
         if recordUri == nil, let inner = try? record.nestedContainer(keyedBy: RecordKeys.self, forKey: .record) {
@@ -337,6 +359,11 @@ struct RawEmbed: Codable, Hashable, Sendable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(type, forKey: .type)
+        if type == "app.bsky.embed.recordWithMedia" {
+            try c.encodeIfPresent(media, forKey: .media)
+        } else {
+            try media?.encode(to: encoder)
+        }
         if let recordUri {
             var record = c.nestedContainer(keyedBy: RecordKeys.self, forKey: .record)
             try record.encode(recordUri, forKey: .uri)

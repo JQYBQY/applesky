@@ -63,6 +63,7 @@ struct ProfilePostRow: View {
                 } else if let external = post.embed?.external, media == nil {
                     ExternalLinkCard(external: external, sourcePost: post)
                 }
+                if item.reason?.isRepost != true { EarlierPostLink(post: post, compact: true) }
                 PostActionCluster(post: post, onReply: toggleReply, compact: true)
                 if replying {
                     QuickReplyBar(post: post) {
@@ -82,6 +83,7 @@ struct ProfilePostRow: View {
             MediaLightbox(media: media, startIndex: lightboxStart)
         }
         .accessibilityElement(children: .contain)
+        .onAppear { InteractionStore.shared.matches.remember(post) }
         .accessibilityIdentifier("profile-post-row")
     }
 
