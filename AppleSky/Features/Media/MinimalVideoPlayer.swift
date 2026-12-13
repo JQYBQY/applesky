@@ -12,12 +12,13 @@ final class PlayerLayerView: UIView {
 struct PlayerSurface: UIViewRepresentable {
     let player: AVPlayer
     var gravity: AVLayerVideoGravity = .resizeAspect
+    var clearLetterbox = false
     /// Called once the surface exists so frame capture can hold onto it.
     var onView: (PlayerLayerView) -> Void = { _ in }
 
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
-        view.backgroundColor = .black
+        view.backgroundColor = clearLetterbox ? .clear : .black
         view.playerLayer.player = player
         view.playerLayer.videoGravity = gravity
         onView(view)
@@ -498,9 +499,10 @@ struct MinimalVideoPlayer: View {
             video.setMuted(muted)
         }
         .fullScreenCover(isPresented: $fullScreen) {
-            FullscreenVideo(url: url, aspect: clampedAspect, poster: posterURL, post: post,
-                            original: video, exit: { fullScreen = false })
-                .interactiveDismissDisabled()
+            MediaCover { motion in
+                FullscreenVideo(url: url, aspect: clampedAspect, poster: posterURL, post: post,
+                                motion: motion, original: video)
+            }
         }
         .onChange(of: fullScreen) { _, on in
             // One AVPlayer only draws into one layer; hand it over and take it back.
@@ -528,6 +530,7 @@ struct VideoStage: View {
     /// Stands in over the picture until the player has drawn its first frame.
     var posterURL: URL? = nil
     var onSwipeUp: (() -> Void)? = nil
+    var motion: MediaDismissal? = nil
     var onLayer: (AVPlayerLayer) -> Void = { _ in }
 
     @State private var frameReady = FrameReadiness()
@@ -543,18 +546,20 @@ struct VideoStage: View {
                 VideoControlBar(video: video, isFullScreen: isFullScreen,
                                 onFullScreen: onFullScreen,
                                 showsStageControls: showsStageControls)
+                    .opacity(motion?.controlsOpacity ?? 1)
                 if bottomInset > 0 { Color.black.frame(height: bottomInset) }
             }
             VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight)
                 .padding(.bottom, MinimalVideoPlayer.barHeight + bottomInset
                          - Self.scrubZoneHeight / 2)
+                .opacity(motion?.controlsOpacity ?? 1)
         }
         .overlay(alignment: .top) { boostChip }
     }
 
     @ViewBuilder
     private var picture: some View {
-        let surface = PlayerSurface(player: video.player) { view in
+        let surface = PlayerSurface(player: video.player, clearLetterbox: isFullScreen) { view in
             frameReady.watch(view.playerLayer)
             video.attachSurface(view)
             onLayer(view.playerLayer)
@@ -567,14 +572,16 @@ struct VideoStage: View {
             // The letterbox belongs to the fullscreen gesture area too. Flow's
             // native vertical pager takes swipe-up and Home handles swipe-right.
             surface
+                .scaleEffect(motion?.scale ?? 1)
+                .offset(motion?.offset ?? .zero)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.black)
+                .background(isFullScreen ? Color.clear : Color.black)
                 .overlay {
                     FullscreenVideoTouches(video: video, post: post, exit: onFullScreen,
-                                           onSwipeUp: isFullScreen ? onSwipeUp : {})
+                                           onSwipeUp: isFullScreen ? onSwipeUp : {}, motion: motion)
                 }
                 .modifier(VideoSpeedZones(video: video))
-                .overlay { pauseChrome }
+                .overlay { pauseChrome.opacity(motion?.controlsOpacity ?? 1) }
         } else {
             surface
                 .modifier(VideoSpeedZones(video: video))

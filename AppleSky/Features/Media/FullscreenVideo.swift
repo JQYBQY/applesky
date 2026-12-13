@@ -8,9 +8,9 @@ struct FullscreenVideo: View {
     let aspect: Double
     let poster: URL?
     let post: PostView?
+    let motion: MediaDismissal
     var original: VideoPlayback? = nil
     var onAdvance: (PostMedia.Item) -> Void = { _ in }
-    let exit: () -> Void
 
     @Environment(\.profileVideos) private var profileVideos
     @State private var owned: VideoPlayback?
@@ -23,13 +23,12 @@ struct FullscreenVideo: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
             if let player = owned ?? original {
                 stage(player)
             }
-            if request != nil {
+            if request != nil && !motion.closing {
                 ProgressView().tint(.white).allowsHitTesting(false)
-            } else if endNotice {
+            } else if endNotice && !motion.closing {
                 Text("No more videos here")
                     .font(.subheadline.weight(.medium))
                     .padding(.horizontal, 16).padding(.vertical, 10)
@@ -61,8 +60,8 @@ struct FullscreenVideo: View {
         let swipe: (() -> Void)? = canAdvance ? { advance() } : nil
         return VideoStage(video: player, aspect: min(2.5, max(0.4, ratio)),
                           fillsHeight: true, bottomInset: 0, isFullScreen: true,
-                          onFullScreen: exit, post: current, posterURL: thumbnail,
-                          onSwipeUp: swipe)
+                          onFullScreen: { motion.close() }, post: current, posterURL: thumbnail,
+                          onSwipeUp: swipe, motion: motion)
             .id(current?.uri ?? url.absoluteString)
             .transition(.asymmetric(insertion: .move(edge: .bottom), removal: .opacity))
     }
@@ -70,7 +69,7 @@ struct FullscreenVideo: View {
     private func loadNext() async {
         guard let request, let profileVideos, let uri = current?.uri else { return }
         let next = await profileVideos.next(uri)
-        guard !Task.isCancelled, request == self.request else { return }
+        guard !Task.isCancelled, !motion.closing, request == self.request else { return }
         self.request = nil
         guard let next, let item = PostMedia.from(next)?.items.first, let url = item.playlistURL else {
             endNotice = true
@@ -104,6 +103,8 @@ struct FullscreenVideoTouches: View {
     let post: PostView?
     let exit: () -> Void
     let onSwipeUp: (() -> Void)?
+    let motion: MediaDismissal?
+    @GestureState private var dragging = false
     @State private var reservedDrag = false
 
     var body: some View {
@@ -117,21 +118,45 @@ struct FullscreenVideoTouches: View {
         }
         .environment(\.layoutDirection, .leftToRight)
         .simultaneousGesture(
-            DragGesture(minimumDistance: 14)
-                .onChanged { _ in
+            DragGesture(minimumDistance: 14, coordinateSpace: .global)
+                .updating($dragging) { _, active, _ in active = true }
+                .onChanged { value in
                     if video.scrubbing || video.boosting { reservedDrag = true }
+                    guard let motion else { return }
+                    if !reservedDrag, VideoSwipe.direction(value.translation, hasNextSource: onSwipeUp != nil) == .exit {
+                        motion.track(value.translation)
+                    } else {
+                        motion.cancel()
+                    }
                 }
                 .onEnded { value in
                     defer { reservedDrag = false }
-                    guard !reservedDrag, !video.scrubbing, !video.boosting else { return }
+                    guard !reservedDrag, !video.scrubbing, !video.boosting else {
+                        motion?.cancel()
+                        return
+                    }
                     switch VideoSwipe.action(translation: value.translation, predicted: value.predictedEndTranslation,
-                                             hasNextSource: onSwipeUp != nil) {
-                    case .exit: exit()
-                    case .next: onSwipeUp?()
-                    case nil: break
+                                             hasNextSource: onSwipeUp != nil, inFlow: motion == nil) {
+                    case .exit:
+                        if let motion {
+                            motion.close(along: value.translation)
+                        } else {
+                            exit()
+                        }
+                    case .next:
+                        motion?.cancel()
+                        onSwipeUp?()
+                    case nil:
+                        motion?.cancel()
                     }
                 }
         )
+        .onChange(of: dragging) {
+            if !dragging {
+                reservedDrag = false
+                motion?.cancel()
+            }
+        }
     }
 
     private func togglePlayback() {

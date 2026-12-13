@@ -22,12 +22,72 @@ struct VideoGestureTests {
         for hasSource in [true, false] {
             #expect(action(8, 110, hasSource: hasSource) == .exit)
             #expect(action(100, -18, hasSource: hasSource) == .exit)
-            #expect(action(-100, 9, hasSource: hasSource) == nil)
+            #expect(action(-100, 9, hasSource: hasSource) == .exit)
             #expect(action(4, -10, hasSource: hasSource) == nil)
             #expect(action(85, 85, hasSource: hasSource) == nil)
         }
         #expect(VideoSwipe.action(translation: CGSize(width: 30, height: 0),
                                   predicted: CGSize(width: 180, height: 0), hasNextSource: true) == .exit)
+    }
+
+    @Test func leftFlickClosesFullscreenButKeepsFlowNavigation() {
+        let left = CGSize(width: -30, height: 3)
+        let flick = CGSize(width: -180, height: 20)
+        #expect(VideoSwipe.action(translation: left, predicted: flick, hasNextSource: true) == .exit)
+        #expect(VideoSwipe.action(translation: left, predicted: flick, hasNextSource: true, inFlow: true) == nil)
+        #expect(VideoSwipe.action(translation: left, predicted: CGSize(width: 180, height: 0),
+                                  hasNextSource: false) == nil)
+        #expect(VideoSwipe.direction(CGSize(width: 0, height: -25), hasNextSource: true) == .next)
+        #expect(VideoSwipe.direction(CGSize(width: 0, height: -25), hasNextSource: false) == .exit)
+    }
+
+    @Test func zoomAndGalleryPagingKeepTheirDrags() {
+        let side = CGSize(width: -145, height: 12)
+        let up = CGSize(width: 4, height: -158)
+        #expect(MediaSwipe.photoCanDrag(side, count: 1, zoomed: false))
+        #expect(!MediaSwipe.photoCanDrag(side, count: 3, zoomed: false))
+        #expect(MediaSwipe.photoCanDrag(up, count: 3, zoomed: false))
+        #expect(!MediaSwipe.photoCanDrag(up, count: 1, zoomed: true))
+        #expect(!MediaSwipe.photoCanDrag(side, count: 1, zoomed: true))
+        #expect(MediaSwipe.closesPhoto(up, predicted: .zero))
+        let pull = CGSize(width: 0, height: -35)
+        #expect(!MediaSwipe.closesPhoto(pull, predicted: CGSize(width: 0, height: 260)))
+        #expect(MediaSwipe.closesPhoto(pull, predicted: CGSize(width: 0, height: -260)))
+    }
+
+    @MainActor @Test func pictureContinuesAlongDragAndBackgroundFadesInPlace() {
+        for (x, y) in [(0, -140), (0, 140), (-140, 0), (140, 0), (-84, -112)] {
+            let motion = MediaDismissal()
+            let delta = CGSize(width: x, height: y)
+            motion.track(delta)
+            #expect(motion.offset == delta)
+            #expect(motion.backdropOpacity == 0.5)
+            motion.close(along: delta)
+            let end = motion.offset
+            #expect(abs(end.width * delta.height - end.height * delta.width) < 0.001)
+            #expect(end.width * delta.width + end.height * delta.height > 140 * 140)
+            #expect(motion.backdropOpacity == 0)
+            #expect(motion.controlsOpacity == 0)
+            motion.cancel()
+            #expect(motion.offset == end)
+        }
+    }
+
+    @MainActor @Test func cancelledSwipeRestoresPictureAndReduceMotionSkipsThrow() {
+        let motion = MediaDismissal()
+        let drag = CGSize(width: -144, height: 0)
+        motion.track(drag)
+        motion.cancel()
+        #expect(motion.offset == .zero)
+        #expect(motion.backdropOpacity == 1)
+        #expect(motion.controlsOpacity == 1)
+        #expect(motion.scale == 1)
+        motion.reduceMotion = true
+        motion.track(drag)
+        motion.close(along: drag)
+        #expect(motion.offset == drag)
+        #expect(motion.scale == 1)
+        #expect(motion.backdropOpacity == 0)
     }
 
     @Test func profileOrderSkipsHiddenPhotosAndUnplayableVideos() {

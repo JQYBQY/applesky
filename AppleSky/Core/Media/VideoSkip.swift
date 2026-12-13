@@ -14,14 +14,23 @@ enum VideoSkip {
 enum VideoSwipe: Equatable {
     case exit, next
 
-    static func action(translation: CGSize, predicted: CGSize, hasNextSource: Bool) -> Self? {
+    static func direction(_ translation: CGSize, hasNextSource: Bool) -> Self? {
         let x = translation.width, y = translation.height
-        if abs(x) > abs(y) * 1.2 {
-            return x >= 76 || (x >= 24 && predicted.width >= 160) ? .exit : nil
-        }
-        guard abs(y) > abs(x) * 1.2,
-              abs(y) >= 76 || (abs(y) >= 24 && (y < 0 ? -predicted.height : predicted.height) >= 160) else { return nil }
+        if abs(x) > abs(y) * 1.2 { return .exit }
+        guard abs(y) > abs(x) * 1.2 else { return nil }
         return y < 0 && hasNextSource ? .next : .exit
+    }
+
+    static func action(translation: CGSize, predicted: CGSize, hasNextSource: Bool,
+                       inFlow: Bool = false) -> Self? {
+        guard let action = direction(translation, hasNextSource: hasNextSource) else { return nil }
+        let horizontal = abs(translation.width) > abs(translation.height)
+        // Flow is the Home pager, where left already opens the author.
+        if inFlow && horizontal && translation.width < 0 { return nil }
+        let travel = horizontal ? translation.width : translation.height
+        let projected = horizontal ? predicted.width : predicted.height
+        let flick = abs(travel) >= 24 && (travel < 0 ? -projected : projected) >= 160
+        return abs(travel) >= 76 || flick ? action : nil
     }
 }
 

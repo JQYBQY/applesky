@@ -182,7 +182,6 @@ struct MediaLightbox: View {
     var startIndex: Int = 0
     var post: PostView? = nil
     @State private var advancedVideo: PostMedia.Item?
-    @Environment(\.dismiss) private var dismiss
     @State private var index = 0
     @State private var saved = false
     @State private var savingVideo = false
@@ -191,89 +190,90 @@ struct MediaLightbox: View {
     @State private var zoomed = false
     /// Chrome (close / save) hides while zoomed so nothing covers the picture.
     @State private var showChrome = true
-    /// Interactive dismiss: how far the page has been dragged away.
-    @State private var dragOffset: CGSize = .zero
-
-    private var dismissProgress: CGFloat {
-        let distance = hypot(dragOffset.width, dragOffset.height)
-        return min(1, distance / 280)
-    }
+    @GestureState private var dragging = false
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color.black
-                    .opacity(1 - dismissProgress * 0.85)
-                    .ignoresSafeArea()
-
-                if let item = media.items.first, item.isVideo, let url = item.playlistURL {
-                    FullscreenVideo(url: url, aspect: item.aspect, poster: item.thumbURL,
-                                    post: post, onAdvance: { next in
-                                        advancedVideo = next
-                                        saved = false
-                                        saveError = nil
-                                    }, exit: { dismiss() })
-                } else {
-                    TabView(selection: $index) {
-                        ForEach(Array(media.items.enumerated()), id: \.offset) { i, item in
-                            ZoomableImage(url: item.fullURL ?? item.thumbURL,
-                                          containerSize: geo.size,
-                                          onZoomChange: { zooming in
-                                              zoomed = zooming
-                                              if !zooming {
-                                                  withAnimation(.snappy(duration: 0.2)) {
-                                                      showChrome = true
-                                                  }
-                                              }
-                                          },
-                                          onTap: { withAnimation(.snappy(duration: 0.2)) {
-                                              showChrome.toggle()
-                                          } })
-                                .tag(i)
-                        }
+        MediaCover { motion in
+            GeometryReader { geo in
+                ZStack {
+                    if let item = media.items.first, item.isVideo, let url = item.playlistURL {
+                        FullscreenVideo(url: url, aspect: item.aspect, poster: item.thumbURL,
+                                        post: post, motion: motion, onAdvance: { next in
+                                            advancedVideo = next
+                                            saved = false
+                                            saveError = nil
+                                        })
+                    } else {
+                        photos(size: geo.size)
+                            .scaleEffect(motion.scale)
+                            .offset(motion.offset)
                     }
-                    .tabViewStyle(.page(indexDisplayMode: media.items.count > 1 ? .automatic : .never))
-                    .scrollDisabled(zoomed)
-                    .offset(dragOffset)
-                    .scaleEffect(1 - dismissProgress * 0.12)
+                    if showChrome && !zoomed {
+                        chrome(safeTop: geo.safeAreaInsets.top, safeBottom: geo.safeAreaInsets.bottom,
+                               motion: motion)
+                            .opacity(motion.controlsOpacity)
+                            .transition(.opacity)
+                    }
+                    if let saveError {
+                        Text(saveError)
+                            .font(.caption)
+                            .foregroundStyle(.white)
+                            .padding(10)
+                            .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
+                            .padding(.bottom, geo.safeAreaInsets.bottom + 24)
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                            .opacity(motion.controlsOpacity)
+                    }
                 }
-
-                if showChrome && !zoomed {
-                    chrome(safeTop: geo.safeAreaInsets.top,
-                           safeBottom: geo.safeAreaInsets.bottom)
-                        .transition(.opacity)
-                }
-
-                if let saveError {
-                    Text(saveError)
-                        .font(.caption)
-                        .foregroundStyle(.white)
-                        .padding(10)
-                        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
-                        .padding(.bottom, geo.safeAreaInsets.bottom + 24)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .contentShape(Rectangle())
             }
-            .frame(width: geo.size.width, height: geo.size.height)
+            .ignoresSafeArea(.container, edges: media.isVideo ? [] : .all)
+            .simultaneousGesture(dismissDrag(motion), isEnabled: !media.isVideo)
+            .onChange(of: dragging) { if !dragging { motion.cancel() } }
+            .onChange(of: zoomed) { if zoomed { motion.cancel() } }
+            .onChange(of: index) {
+                saved = false
+                saveError = nil
+                zoomed = false
+                motion.cancel()
+            }
         }
-        .ignoresSafeArea(.container, edges: media.isVideo ? [] : .all)
         .statusBarHidden(!showChrome || zoomed)
-        .simultaneousGesture(dismissDrag, isEnabled: !media.isVideo)
         .onAppear { index = startIndex }
-        .onChange(of: index) {
-            saved = false
-            saveError = nil
-            zoomed = false
-            dragOffset = .zero
-        }
         .preferredColorScheme(.dark)
     }
 
+    @ViewBuilder
+    private func photos(size: CGSize) -> some View {
+        // A single photo has no pager to rubber-band against a sideways exit.
+        if media.items.count == 1, let item = media.items.first {
+            photo(item, size: size)
+        } else {
+            TabView(selection: $index) {
+                ForEach(Array(media.items.enumerated()), id: \.offset) { i, item in
+                    photo(item, size: size).tag(i)
+                }
+            }
+            .tabViewStyle(.page)
+            .scrollDisabled(zoomed)
+        }
+    }
+
+    private func photo(_ item: PostMedia.Item, size: CGSize) -> some View {
+        ZoomableImage(url: item.fullURL ?? item.thumbURL, containerSize: size,
+                      onZoomChange: { zooming in
+                          zoomed = zooming
+                          if !zooming { withAnimation(.snappy(duration: 0.2)) { showChrome = true } }
+                      },
+                      onTap: { withAnimation(.snappy(duration: 0.2)) { showChrome.toggle() } })
+    }
+
     /// Close and Save float over the picture — never a solid bar that covers it.
-    private func chrome(safeTop: CGFloat, safeBottom: CGFloat) -> some View {
+    private func chrome(safeTop: CGFloat, safeBottom: CGFloat, motion: MediaDismissal) -> some View {
         VStack {
             HStack {
-                Button { dismiss() } label: {
+                Button { motion.close() } label: {
                     Image(systemName: "xmark")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.white)
@@ -314,33 +314,22 @@ struct MediaLightbox: View {
 
     /// Swipe to leave when not zoomed. One image: any direction. Several: keep horizontal
     /// swipes for paging, and dismiss on a clearly vertical (or diagonal) flick.
-    private var dismissDrag: some Gesture {
-        DragGesture(minimumDistance: 12)
+    private func dismissDrag(_ motion: MediaDismissal) -> some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($dragging) { _, active, _ in active = true }
             .onChanged { value in
-                guard !zoomed else { return }
-                if media.items.count > 1,
-                   abs(value.translation.width) > abs(value.translation.height) + 8 {
-                    dragOffset = .zero
+                guard MediaSwipe.photoCanDrag(value.translation, count: media.items.count, zoomed: zoomed) else {
+                    motion.cancel()
                     return
                 }
-                dragOffset = value.translation
+                motion.track(value.translation)
             }
             .onEnded { value in
-                guard !zoomed else { return }
-                if media.items.count > 1,
-                   abs(value.translation.width) > abs(value.translation.height) + 8 {
-                    dragOffset = .zero
-                    return
-                }
-                let distance = hypot(value.translation.width, value.translation.height)
-                let projected = hypot(value.predictedEndTranslation.width,
-                                      value.predictedEndTranslation.height)
-                if distance > 120 || projected > 220 {
-                    dismiss()
+                if MediaSwipe.photoCanDrag(value.translation, count: media.items.count, zoomed: zoomed),
+                   MediaSwipe.closesPhoto(value.translation, predicted: value.predictedEndTranslation) {
+                    motion.close(along: value.translation)
                 } else {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
-                        dragOffset = .zero
-                    }
+                    motion.cancel()
                 }
             }
     }
