@@ -146,7 +146,7 @@ struct RootView: View {
     @ViewBuilder
     private var sidebarRoot: some View {
         switch sidebar ?? .home {
-        case .home: HomePager()
+        case .home: HomePager().id(session.activeDid)
         case .search: SearchScreen()
         case .notifications: NotificationsScreen()
         case .messages: ChatListScreen()
@@ -162,7 +162,7 @@ struct RootView: View {
         @Bindable var router = router
         return TabView(selection: tabSelection) {
             Tab("Home", systemImage: "house", value: AppTab.home) {
-                stack($router.homePath) { HomePager() }
+                stack($router.homePath) { HomePager().id(session.activeDid) }
             }
             // No `role: .search`: that turns the tab into a search field, and Search here is a
             // whole screen of its own.

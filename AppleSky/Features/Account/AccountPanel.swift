@@ -31,6 +31,7 @@ struct AccountPanel: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var notifications: [NotificationView] = []
+    @State private var subjects: [String: PostView] = [:]
     @State private var loading = true
     @State private var profile: ProfileViewDetailed?
 
@@ -51,7 +52,7 @@ struct AccountPanel: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
-            .task { await load() }
+            .task(id: session.activeDid) { await load() }
         }
         .presentationDetents([.medium, .large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
@@ -129,14 +130,8 @@ struct AccountPanel: View {
             } else if notifications.isEmpty {
                 Text("No notifications yet").foregroundStyle(.secondary)
             } else {
-                ForEach(notifications.prefix(Self.previewCount)) { n in
-                    Button {
-                        open(n)
-                    } label: {
-                        NotificationRow(notification: n, subject: nil)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(n.isRead == false ? Color.accentColor.opacity(0.06) : nil)
+                NotificationRows(notifications: notifications, subjects: subjects) {
+                    router.pushDismissingSheets($0)
                 }
                 Button {
                     router.pushDismissingSheets(.notifications)
@@ -206,32 +201,25 @@ struct AccountPanel: View {
         .buttonStyle(.plain)
     }
 
-    private func open(_ n: NotificationView) {
-        switch n.reason {
-        case "follow":
-            router.pushDismissingSheets(.profile(actor: n.author.did))
-        case "like", "repost":
-            if let subject = n.reasonSubject { router.pushDismissingSheets(.post(uri: subject)) }
-        default:
-            router.pushDismissingSheets(.post(uri: n.uri))
-        }
-    }
-
     private func load() async {
-        guard session.isLoggedIn else {
-            notifications = []
-            profile = nil
-            loading = false
-            return
-        }
+        notifications = []
+        subjects = [:]
+        profile = nil
+        loading = false
+        guard let did = session.activeDid else { return }
         loading = true
-        defer { loading = false }
-        notifications = (try? await session.withAuthRetry { t in
-            try await BskyAPI.notifications(t, limit: 25)
-        })?.notifications ?? []
-        if let did = session.activeDid {
-            profile = try? await session.withAuthRetry { t in try await BskyAPI.profile(t, actor: did) }
+        defer { if !Task.isCancelled { loading = false } }
+        let page = try? await session.withAuthRetry { t in
+            try await BskyAPI.notifications(t, limit: Self.previewCount)
         }
+        guard !Task.isCancelled, session.activeDid == did else { return }
+        notifications = Array((page?.notifications ?? []).prefix(Self.previewCount))
+        let posts = await session.notificationPreviews(for: notifications)
+        guard !Task.isCancelled, session.activeDid == did else { return }
+        for post in posts { subjects[post.uri] = post }
+        let account = try? await session.withAuthRetry { t in try await BskyAPI.profile(t, actor: did) }
+        guard !Task.isCancelled, session.activeDid == did else { return }
+        profile = account
         // Opening the panel counts as seeing them, matching the notifications screen.
         try? await session.withAuthRetry { t in try await BskyAPI.updateSeenNotifications(t) }
     }

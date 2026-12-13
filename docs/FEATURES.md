@@ -11,7 +11,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 
 | artsky | Detail | AppleSky |
 |---|---|---|
-| Bluesky OAuth login | `@atproto/oauth-client-browser`, browser redirect flow | ✅ AT Protocol OAuth with DPoP + PAR + PKCE against hosted client metadata ([docs/OAUTH.md](OAUTH.md)); app passwords remain as a fallback |
+| Bluesky OAuth login | `@atproto/oauth-client-browser`, browser redirect flow | ✅ AT Protocol OAuth with DPoP + PAR + PKCE against hosted client metadata ([docs/OAUTH.md](OAUTH.md)) |
 | Create an account | Handled by bsky.app | ✅ `describeServer` + `createAccount` on any PDS, with the server's available domains and invite-code requirement. bsky.social gates signup behind a captcha no native client can answer, so that one hands off to their web signup |
 | Multi-account | Stored per-DID, account switcher in nav | ✅ Multi-account in Keychain, switcher in Profile tab |
 | Account management | Handled by bsky.app | ✅ Settings → Account: change handle (`updateHandle`), change email (with the confirmation code the PDS mails), app passwords (list / create / revoke, including the DM-access flag), export your repo as a CAR file, deactivate, and delete |
@@ -135,7 +135,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 
 | artsky | Detail | AppleSky |
 |---|---|---|
-| Notifications panel | like, repost, follow, mention, reply, quote; grouped display, unread count, mark seen | ✅ Notifications tab, with **filter chips** (All / Replies / Mentions & quotes / Likes / Reposts / Follows) that filter **server-side** via the `reasons` parameter, so a quiet type doesn't burn a page of results |
+| Notifications panel | like, repost, follow, mention, reply, quote; grouped display, unread count, mark seen | ✅ Notifications tab, with **filter chips** (All / Replies / Mentions & quotes / Likes / Reposts / Follows / Subscribed) that filter on the server. The tab and account panel group notifications by author and reason, with a separate tap target and photo or video preview for each available post. |
 | Notification preferences | Per-type control | ✅ `getPreferences` + `putPreferencesV2`: for each of the twelve types, whether it reaches the list and whether it would push, plus "only from people I follow" on the filterable ones. Stored on the account, so it applies in every client. *(There is no per-notification "mark read" in the protocol — `updateSeen` marks everything seen as of a timestamp, which is what the app already does.)* |
 | Web push | Requires self-hosted backend (`PUSH_NOTIFICATIONS.md`) | 📋 Same: needs a backend + APNs; documented in [docs/PUSH.md](PUSH.md). In-app polling badge works out of the box |
 

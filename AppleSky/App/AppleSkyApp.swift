@@ -16,11 +16,11 @@ struct AppleSkyApp: App {
         }
         _session = State(initialValue: SessionStore())
         _settings = State(initialValue: AppSettings())
-        // Lists, collections and scroll views pick up the pink canvas instead of system white.
+        // A focused text field creates its own scrolling editor. A global UIScrollView
+        // appearance would paint that editor pink over the form row, too.
         if let canvas = UIColor(named: "Canvas") {
             UITableView.appearance().backgroundColor = canvas
             UICollectionView.appearance().backgroundColor = canvas
-            UIScrollView.appearance().backgroundColor = canvas
         }
     }
 

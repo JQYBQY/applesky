@@ -31,6 +31,46 @@ enum TranslationState: Equatable {
     case failed
 }
 
+/// A tap owns one SwiftUI translation session. A view update may invoke its task
+/// more than once, and a cancelled task may finish after the next tap.
+struct TranslationPrompt {
+    struct Request: Identifiable {
+        let id = UUID()
+        let postID: String
+        let source: String
+        let target: String
+
+        var configuration: TranslationSession.Configuration {
+            .init(source: Locale.Language(identifier: source), target: Locale.Language(identifier: target))
+        }
+    }
+
+    private(set) var request: Request?
+    private var claimed = false
+
+    mutating func begin(postID: String, source: String) {
+        request = Request(postID: postID, source: source, target: TranslationPolicy.targetLanguage)
+        claimed = false
+    }
+
+    mutating func claim(_ attempt: Request) -> Bool {
+        guard request?.id == attempt.id, !claimed else { return false }
+        claimed = true
+        return true
+    }
+
+    mutating func finish(_ attempt: Request) -> Bool {
+        guard request?.id == attempt.id, claimed else { return false }
+        cancel()
+        return true
+    }
+
+    mutating func cancel() {
+        request = nil
+        claimed = false
+    }
+}
+
 /// Post text translated into the reader's own language.
 ///
 /// One shared store rather than per-view state: a post keeps its translation (and its
@@ -113,10 +153,6 @@ final class TranslationStore {
         start(key: key, text: text, source: source)
     }
 
-    /// The reader tapped "Translate" on a language iOS hadn't downloaded yet. The session itself
-    /// stays in the view — it can't cross to the main actor — so only the finished text arrives.
-    func downloadStarted(id: String) { set(cacheKey(id), .pending) }
-
     /// Runs the download prompt and the translation that follows it.
     ///
     /// SwiftUI hands `translationTask` its session on the main actor while `TranslationSession`'s
@@ -129,23 +165,22 @@ final class TranslationStore {
     }
 
     nonisolated static func runDownload(_ box: SessionBox, text: String) async -> String? {
-        do {
-            try await box.session.prepareTranslation()
-            return try await box.session.translate(text).targetText
-        } catch {
-            return nil
+        // translate already asks for missing languages. Calling prepareTranslation
+        // first gives the system a second opportunity to prompt after dismissal.
+        await withTaskCancellationHandler {
+            guard !Task.isCancelled else { return nil }
+            return try? await box.session.translate(text).targetText
+        } onCancel: {
+            box.session.cancel()
         }
     }
 
-    func downloadFinished(id: String, text: String?, source: String) {
-        let key = cacheKey(id)
-        guard let text else {
-            // Declining the download lands here too, which is why it reverts to the button
-            // rather than showing an error.
-            set(key, .needsDownload(source: source))
-            return
-        }
-        set(key, .translated(TranslatedText(text: text, source: source, engine: .apple)))
+    /// Keep needsDownload until success. Cancellation, dismissal and an interrupted
+    /// session leave every copy of this post with a working Translate button.
+    func downloadFinished(_ request: TranslationPrompt.Request, text: String) {
+        guard isEnabled, engine == .apple, request.target == TranslationPolicy.targetLanguage,
+              state(for: request.postID) == .needsDownload(source: request.source) else { return }
+        set(cacheKey(request.postID), .translated(TranslatedText(text: text, source: request.source, engine: .apple)))
     }
 
     private func start(key: String, text: String, source: String) {
@@ -244,7 +279,7 @@ enum TranslationPolicy {
 
         let recognizer = NLLanguageRecognizer()
         if !declaredCodes.isEmpty {
-            recognizer.languageHints = Dictionary(uniqueKeysWithValues: declaredCodes.map { (NLLanguage($0), 0.4) })
+            recognizer.languageHints = Dictionary(uniqueKeysWithValues: Set(declaredCodes).map { (NLLanguage($0), 0.4) })
         }
         recognizer.processString(body)
         let guesses = recognizer.languageHypotheses(withMaximum: 1)

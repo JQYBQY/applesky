@@ -39,25 +39,17 @@ struct Account: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// How to sign an account back in without asking: who it is and where it signs in — and, for
-/// app-password accounts, the app password. Kept after signing out too, so the login screen can
-/// offer "Continue as @you" the way Instagram remembers accounts on a phone.
+/// Account picker metadata only. Decoding older entries ignores legacy login secrets.
 struct SavedLogin: Codable, Identifiable, Hashable, Sendable {
     var did: String
     var handle: String
     var avatar: String?
-    /// Where app-password sign-in goes: bsky.social, or a self-hosted PDS.
-    var service: URL
-    var authType: Account.AuthType
-    /// App-password accounts only. OAuth never hands the app a password.
-    var appPassword: String?
     var id: String { did }
-}
 
-extension SavedLogin {
     init(account: Account) {
-        self.init(did: account.did, handle: account.handle, avatar: account.avatar, service: account.pds,
-                  authType: account.authType ?? .appPassword, appPassword: nil)
+        did = account.did
+        handle = account.handle
+        avatar = account.avatar
     }
 }
 
@@ -245,9 +237,8 @@ enum KeychainStore {
 let publicAppView = URL(string: "https://public.api.bsky.app")!
 let defaultPDS = URL(string: "https://bsky.social")!
 
-/// Session manager: multi-account, OAuth and app-password login, token refresh, guest mode —
-/// and staying signed in: sessions survive re-signed installs, refreshes never race, and a
-/// session that does end signs itself back in when it can.
+/// Multi-account OAuth sign-in, token refresh and guest access. Existing bearer
+/// sessions keep working until they expire or the reader signs out.
 @MainActor
 @Observable
 final class SessionStore {
@@ -255,8 +246,7 @@ final class SessionStore {
     private(set) var activeDid: String? = nil
     /// Bumped whenever auth state changes so dependent views can reload.
     private(set) var generation = 0
-    /// Accounts remembered on this device, most recent first — signed-out ones included, so
-    /// getting back in is one tap.
+    /// Remembered accounts, most recent first. Each entry starts an OAuth flow.
     private(set) var savedLogins: [SavedLogin] = []
     /// A session the server ended that couldn't be renewed silently. Sign-in opens by itself to
     /// offer continuing as this account.
@@ -333,7 +323,7 @@ final class SessionStore {
         remember(account)
     }
 
-    // MARK: Login / logout
+    // MARK: Account storage and bearer session responses
 
     struct SessionResponse: Decodable {
         var did: String
@@ -341,30 +331,6 @@ final class SessionStore {
         var accessJwt: String
         var refreshJwt: String
         var didDoc: JSONValue?
-    }
-
-    /// Sign in with handle/email + app password. `service` allows custom PDS hosts.
-    func login(identifier: String, password: String, service: URL = defaultPDS) async throws {
-        var account = try await openSession(identifier: identifier, password: password, service: service)
-        // Best-effort avatar for the account switcher.
-        if let profile: ProfileViewDetailed = try? await XRPCTransport(service: account.pds, accessToken: account.accessJwt)
-            .get("app.bsky.actor.getProfile", params: ["actor": account.did]) {
-            account.avatar = profile.avatar
-        }
-        store(account)
-        remember(account, appPassword: password, service: service)
-    }
-
-    /// `com.atproto.server.createSession`, without touching any state.
-    private func openSession(identifier: String, password: String, service: URL) async throws -> Account {
-        struct In: Encodable { var identifier: String; var password: String }
-        let t = XRPCTransport(service: service)
-        let res: SessionResponse = try await t.post("com.atproto.server.createSession",
-                                                   input: In(identifier: identifier.trimmingCharacters(in: .whitespaces),
-                                                             password: password))
-        let pds = BskyAPI.pdsEndpoint(res.didDoc, did: res.did) ?? service
-        return Account(did: res.did, handle: res.handle, pds: pds,
-                       accessJwt: res.accessJwt, refreshJwt: res.refreshJwt, refreshedAt: Date())
     }
 
     /// Adds or replaces an account, makes it the active one and saves.
@@ -417,8 +383,7 @@ final class SessionStore {
         let account = Account(did: res.did, handle: res.handle, pds: pds,
                               accessJwt: res.accessJwt, refreshJwt: res.refreshJwt, refreshedAt: Date())
         store(account)
-        // Remembered without the password: that's the account's real password, not an app password.
-        remember(account, service: service)
+        remember(account)
     }
 
     /// The account that was active before the last switch — what double-tapping the Profile tab
@@ -445,11 +410,10 @@ final class SessionStore {
         generation += 1
     }
 
-    /// Signs out. The account stays remembered on this device, so the login screen can put it
-    /// straight back — `forgetLogin` is what removes it.
+    /// Signing out keeps the account in the picker until the reader forgets it.
     func logout(did: String) async {
         if let a = accounts.first(where: { $0.did == did }), !a.isOAuth {
-            // App-password sessions are revoked server-side; OAuth tokens are simply
+            // Bearer sessions are revoked server-side. OAuth tokens are simply
             // discarded (they're DPoP-bound to a key that dies with this Keychain entry).
             let t = XRPCTransport(service: a.pds, accessToken: a.refreshJwt)
             _ = try? await t.post("com.atproto.server.deleteSession", as: EmptyResponse.self)
@@ -461,19 +425,17 @@ final class SessionStore {
 
     // MARK: Remembered logins
 
-    private func remember(_ account: Account, appPassword: String? = nil, service: URL? = nil) {
+    private func remember(_ account: Account) {
         guard !KeychainStore.readFromSharedGroup else { return }
         let previous = savedLogins.first { $0.did == account.did }
         var login = SavedLogin(account: account)
         login.avatar = account.avatar ?? previous?.avatar
-        login.service = service ?? previous?.service ?? account.pds
-        login.appPassword = account.isOAuth ? nil : (appPassword ?? previous?.appPassword)
         savedLogins.removeAll { $0.did == account.did }
         savedLogins.insert(login, at: 0)
         KeychainStore.saveLogins(savedLogins)
     }
 
-    /// Removes an account from this device's login screen, password and all.
+    /// Removes an account from this device's login screen.
     func forgetLogin(did: String) {
         savedLogins.removeAll { $0.did == did }
         if endedSession?.did == did { endedSession = nil }
@@ -484,25 +446,6 @@ final class SessionStore {
         savedLogins = []
         endedSession = nil
         KeychainStore.saveLogins([])
-    }
-
-    private func forgetPassword(did: String) {
-        guard let i = savedLogins.firstIndex(where: { $0.did == did }) else { return }
-        savedLogins[i].appPassword = nil
-        KeychainStore.saveLogins(savedLogins)
-    }
-
-    /// Signs a remembered account back in with its saved app password. False when there's no
-    /// password to use — or it was turned down, in which case it's forgotten.
-    func signInSilently(_ login: SavedLogin) async throws -> Bool {
-        guard let password = login.appPassword else { return false }
-        do {
-            try await self.login(identifier: login.did, password: password, service: login.service)
-            return true
-        } catch let e as XRPCError where e.status == 401 {
-            forgetPassword(did: login.did)
-            return false
-        }
     }
 
     // MARK: Token refresh
@@ -547,8 +490,7 @@ final class SessionStore {
             // A new login or an extension refresh may have completed during the exchange.
             guard accounts.contains(where: { $0.did == did && $0.refreshJwt == a.refreshJwt }),
                   !adoptNewerSharedTokens(for: a) else { return }
-            try await recover(account: a)
-            return
+            try endSession(account: a)
         }
         guard let i = accounts.firstIndex(where: { $0.did == did && $0.refreshJwt == a.refreshJwt }) else { return }
         var saved = updated
@@ -582,40 +524,10 @@ final class SessionStore {
         return e.status == 401 || (e.status == 400 && ["ExpiredToken", "InvalidToken", "AuthenticationRequired"].contains(e.code ?? ""))
     }
 
-    /// A session the server won't renew. An account that kept its app password signs straight
-    /// back in, and you never notice. Otherwise it steps aside and sign-in opens, offering to
-    /// continue as it.
-    private func recover(account: Account) async throws {
+    /// Called only after the failed refresh is confirmed to belong to this session.
+    private func endSession(account: Account) throws -> Never {
         let did = account.did
-        func stillCurrent() -> Bool {
-            accounts.contains { $0.did == did && $0.refreshJwt == account.refreshJwt }
-        }
-        if let login = savedLogins.first(where: { $0.did == did }), let password = login.appPassword {
-            do {
-                var fresh = try await openSession(identifier: did, password: password, service: login.service)
-                guard stillCurrent() else { return }
-                if fresh.did == did, let i = accounts.firstIndex(where: { $0.did == did }) {
-                    fresh.avatar = accounts[i].avatar
-                    accounts[i] = fresh
-                    KeychainStore.save(accounts)
-                    generation += 1
-                    return
-                }
-            } catch let e as XRPCError where e.status == 401 {
-                guard stillCurrent() else { return }
-                // The app password itself was revoked. Stop trying it.
-                forgetPassword(did: did)
-            } catch let e as XRPCError where e.status == 400 {
-                // Taken down, deactivated, or a second factor is now required: needs a person.
-                _ = e
-            } catch {
-                // Offline, or the server's down: keep the account and try again later.
-                throw error
-            }
-        }
-        guard stillCurrent() else { return }
-        let login = savedLogins.first { $0.did == did }
-            ?? accounts.first { $0.did == did }.map(SavedLogin.init(account:))
+        let login = savedLogins.first { $0.did == did } ?? SavedLogin(account: account)
         accounts.removeAll { $0.did == did }
         KeychainStore.save(accounts)
         if activeDid == did { setActive(accounts.first?.did) } else { generation += 1 }

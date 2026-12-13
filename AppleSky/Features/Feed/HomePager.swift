@@ -93,7 +93,7 @@ struct HomePager: View {
             }
         }
         .onScrollPhaseChange { _, phase in
-            guard phase != .idle else { return }
+            guard phase == .interacting else { return }
             // Everything the side panes need happens as the swipe *begins*, while they're
             // still off screen: Flow re-points at the card you were looking at, so
             // it's already on that post when it comes into view instead of scrolling there.
@@ -111,10 +111,13 @@ struct HomePager: View {
             router.homePath.removeAll()
             move(to: .feed)
         }
-        .task(id: session.generation) {
+        // RootView scopes this pager to the active account. Rotating its access
+        // token should not cancel a refresh already using the renewed session.
+        .task {
             let s = store ?? FeedStore(session: session, settings: settings)
             if store == nil { store = s }
-            if s.items.isEmpty { await s.refresh() }
+            if s.items.isEmpty && !s.isLoading { await s.refresh() }
+            guard !Task.isCancelled else { return }
             if settings.onePostHasOwnFeeds, onePostStore == nil { reloadOnePostFeed() }
         }
     }

@@ -22,9 +22,7 @@ struct PostTextView: View {
 
     @Environment(Router.self) private var router
     @State private var revealed = false
-    /// Set when the reader taps "Translate" on a language iOS hasn't downloaded: handing a
-    /// configuration to `translationTask` is what brings up the system download prompt.
-    @State private var downloadConfig: TranslationSession.Configuration?
+    @State private var prompt = TranslationPrompt()
     @State private var expanded = false
     @State private var truncated = false
 
@@ -92,13 +90,25 @@ struct PostTextView: View {
             translationFooter(id: id, state: store.state(for: id), isTranslated: shown.translation != nil)
         }
         .onAppear { store.translateIfNeeded(id: id, text: text, langs: translationLangs) }
-        .translationTask(downloadConfig) { session in
-            guard case .needsDownload(let source) = await store.state(for: id) else { return }
-            await store.downloadStarted(id: id)
-            let translated = await TranslationStore.runDownload(.init(session), text: text)
-            await store.downloadFinished(id: id, text: translated, source: source)
-            await MainActor.run { downloadConfig = nil }
+        .background {
+            if let request = prompt.request, request.postID == id,
+               store.state(for: id) == .needsDownload(source: request.source) {
+                // Mount a fresh task for each explicit tap, even for the same language.
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .translationTask(request.configuration) { session in
+                        guard !Task.isCancelled, prompt.claim(request) else { return }
+                        let result = await TranslationStore.runDownload(.init(session), text: text)
+                        guard prompt.finish(request), !Task.isCancelled, let result else { return }
+                        store.downloadFinished(request, text: result)
+                    }
+                    .id(request.id)
+            }
         }
+        .onDisappear { prompt.cancel() }
+        .onChange(of: id) { prompt.cancel() }
+        .onChange(of: text) { prompt.cancel() }
     }
 
     @ViewBuilder
@@ -120,9 +130,7 @@ struct PostTextView: View {
         case .needsDownload(let source):
             // Only Apple's engine gets here: a DeepL key means nothing is ever downloaded.
             Button {
-                downloadConfig = TranslationSession.Configuration(
-                    source: Locale.Language(identifier: source),
-                    target: Locale.Language(identifier: TranslationPolicy.targetLanguage))
+                prompt.begin(postID: id, source: source)
             } label: {
                 Label("Translate from \(TranslationPolicy.name(for: source))", systemImage: "translate")
             }

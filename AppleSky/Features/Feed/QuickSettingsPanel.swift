@@ -22,6 +22,20 @@ enum CardScrubLayout {
     }
 }
 
+/// Let a short tap trigger the button as soon as the hold fails. Once the
+/// hold wins, releasing (even outside the menu) cannot also fire the tap.
+private struct ScrubButtonStyle<Hold: Gesture>: PrimitiveButtonStyle {
+    let hold: Hold
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .gesture(hold.exclusively(before: TapGesture()).onEnded { result in
+                if case .second = result { configuration.trigger() }
+            })
+            .accessibilityAction { configuration.trigger() }
+    }
+}
+
 /// Feed view settings, iOS 26 style: an eye button in the bottom-right corner that morphs open
 /// into a Liquid Glass panel. Every choice for each setting is laid out at once with the current
 /// one lit, so you go straight to the one you want instead of tapping through a cycle.
@@ -129,7 +143,8 @@ struct QuickSettingsPanel: View {
                 .accessibilityHidden(true)
             HStack(spacing: 4) {
                 ForEach(options, id: \.self) { option in
-                    choiceButton(name: name, title: label(option), short: short(option),
+                    choiceButton(scrubbable: Value.self == CardViewMode.self, name: name,
+                                 title: label(option), short: short(option),
                                  icon: icon(option), on: option == selected) {
                         choose(option)
                     }
@@ -138,9 +153,10 @@ struct QuickSettingsPanel: View {
         }
     }
 
-    private func choiceButton(name: String, title: String, short: String, icon: String, on: Bool,
+    @ViewBuilder
+    private func choiceButton(scrubbable: Bool, name: String, title: String, short: String, icon: String, on: Bool,
                               action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let button = Button(action: action) {
             VStack(spacing: 2) {
                 Image(systemName: icon)
                     .font(.system(size: 13, weight: .medium))
@@ -156,10 +172,15 @@ struct QuickSettingsPanel: View {
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.plain)
         .animation(.snappy(duration: 0.15), value: on)
         .accessibilityLabel("\(name): \(title)")
         .accessibilityAddTraits(on ? .isSelected : [])
+
+        if scrubbable {
+            button.buttonStyle(ScrubButtonStyle(hold: cardHold(from: .cards)))
+        } else {
+            button.buttonStyle(.plain)
+        }
     }
 
     private func readPostsButton(_ control: ReadPostsControl) -> some View {
@@ -184,36 +205,37 @@ struct QuickSettingsPanel: View {
 
     // MARK: Hold and slide
 
+    private func cardHold(from anchor: ScrubAnchor) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.4, maximumDistance: 12)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+            .updating($cardScrub) { value, state, _ in
+                guard case .second(true, let drag) = value else { return }
+                state = CardScrub(anchor: anchor, location: drag?.location)
+            }
+            .onChanged { value in
+                guard case .second(true, let drag?) = value else { return }
+                if abs(drag.translation.width) >= 12 || abs(drag.translation.height) >= 12 {
+                    movedDuringHold = true
+                }
+            }
+            .onEnded { value in
+                guard case .second(true, let drag) = value else { return }
+                if let mode = drag.flatMap({ CardScrubLayout.mode(at: $0.location, in: menuFrame) }) {
+                    if settings.cardView != mode {
+                        settings.cardView = mode
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    }
+                } else if anchor == .eye, !movedDuringHold,
+                          abs(drag?.translation.width ?? 0) < 12,
+                          abs(drag?.translation.height ?? 0) < 12 {
+                    holdEye()
+                }
+            }
+    }
+
     private func scrubCards<Trigger: View>(from anchor: ScrubAnchor,
                                           @ViewBuilder trigger: () -> Trigger) -> some View {
         trigger()
-            .highPriorityGesture(
-                LongPressGesture(minimumDuration: 0.4, maximumDistance: 12)
-                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
-                    .updating($cardScrub) { value, state, _ in
-                        guard case .second(true, let drag) = value else { return }
-                        state = CardScrub(anchor: anchor, location: drag?.location)
-                    }
-                    .onChanged { value in
-                        guard case .second(true, let drag?) = value else { return }
-                        if abs(drag.translation.width) >= 12 || abs(drag.translation.height) >= 12 {
-                            movedDuringHold = true
-                        }
-                    }
-                    .onEnded { value in
-                        guard case .second(true, let drag) = value else { return }
-                        if let mode = drag.flatMap({ CardScrubLayout.mode(at: $0.location, in: menuFrame) }) {
-                            if settings.cardView != mode {
-                                settings.cardView = mode
-                                UISelectionFeedbackGenerator().selectionChanged()
-                            }
-                        } else if anchor == .eye, !movedDuringHold,
-                                  abs(drag?.translation.width ?? 0) < 12,
-                                  abs(drag?.translation.height ?? 0) < 12 {
-                            holdEye()
-                        }
-                    }
-            )
             .overlay(alignment: .topTrailing) {
                 if let cardScrub, cardScrub.anchor == anchor {
                     cardScrubMenu(from: anchor, highlighted: cardScrub.location.flatMap {
@@ -265,7 +287,7 @@ struct QuickSettingsPanel: View {
                              in: .circle)
                 .glassEffectID("eye", in: glass)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ScrubButtonStyle(hold: cardHold(from: .eye)))
         .accessibilityLabel(isOpen ? "Hide view settings" : "View settings")
         .accessibilityValue(settings.cardView.label)
         .accessibilityAddTraits(.isButton)

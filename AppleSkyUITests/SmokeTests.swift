@@ -134,7 +134,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["Settings"].exists, "Settings should be reachable from the account panel")
     }
 
-    func testLoginSheetOpensWithOAuthFirst() {
+    func testLoginSheetOffersOAuthOnly() {
         app.buttons["Search"].firstMatch.tap()
         app.buttons["Account"].firstMatch.tap()
         let signIn = app.buttons["Sign in with Bluesky"].firstMatch
@@ -142,10 +142,9 @@ final class SmokeTests: XCTestCase {
         signIn.tap()
         XCTAssertTrue(app.textFields["you.bsky.social"].waitForExistence(timeout: 5),
                       "Login sheet should show the handle field")
-        // App password is tucked behind the advanced disclosure, not shown by default.
-        XCTAssertFalse(app.secureTextFields["App password"].isHittable)
-        app.staticTexts["App password (advanced)"].firstMatch.tap()
-        XCTAssertTrue(app.secureTextFields["App password"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.secureTextFields["App password"].exists)
+        XCTAssertFalse(app.staticTexts["App password (advanced)"].exists)
+        XCTAssertTrue(app.buttons["Create a new account"].exists)
     }
 
     /// The handle field suggests accounts as you type — including custom domains, which
@@ -234,7 +233,9 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(eye.waitForExistence(timeout: 15))
         let start = eye.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.55, thenDragTo: start.withOffset(CGVector(dx: -225, dy: -56)))
+        XCTAssertFalse(app.buttons["Hide view settings"].exists)
         eye.press(forDuration: 0.65)
+        XCTAssertFalse(app.buttons["Hide view settings"].exists)
         eye.tap()
         XCTAssertTrue(app.buttons["Show read posts"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Cards: Full Cards"].firstMatch.waitForSelection(timeout: 5))

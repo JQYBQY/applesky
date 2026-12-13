@@ -211,7 +211,7 @@ struct RelatedPostsScreen: View {
                     searchNote = "Included recent posts by @\(post.author.handle)."
                 } catch {
                     if Task.isCancelled || sample.isEmpty { throw error }
-                    searchNote = "Using recent posts only. " + friendlyError(error)
+                    searchNote = friendlyError(error).map { "Using recent posts only. " + $0 }
                 }
             }
             guard !sample.isEmpty else {

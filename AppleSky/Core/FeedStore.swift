@@ -127,10 +127,11 @@ final class FeedStore {
     /// `keepingLoaded` merges the fresh page ahead of the posts already served instead of
     /// replacing them, so a refresh never costs you your scroll history.
     func refresh(hidingRead: Bool = false, keepingLoaded: Bool = false) async {
-        if hidingRead {
-            settings.hideSeen = true
-            hiddenRead = Set(settings.seenPostUris)
-        }
+        guard !Task.isCancelled else { return }
+        // Hiding the last visible card removes the refresh control and cancels
+        // its task. Apply the visible snapshot only once the replacement arrives.
+        let readSnapshot = hidingRead ? Set(settings.seenPostUris) : nil
+        if hidingRead { settings.hideSeen = true }
         generation += 1
         let gen = generation
         isLoading = true
@@ -139,6 +140,7 @@ final class FeedStore {
         do {
             let page = try await loadPage(gen)
             guard gen == generation else { return }
+            if let readSnapshot, settings.hideSeen { hiddenRead = readSnapshot }
             let sameMix = itemsMix == mixSignature
             if keepingLoaded, sameMix, !items.isEmpty {
                 items = mergedItems(page)
@@ -148,10 +150,14 @@ final class FeedStore {
             }
             InteractionStore.shared.reconcile(with: page.map(\.post))
             Self.prefetchMedia(page)
-        } catch is CancellationError {
         } catch {
             guard gen == generation else { return }
-            self.error = friendlyError(error)
+            guard let message = friendlyError(error), !Task.isCancelled else {
+                isLoading = false
+                isLoadingMore = false
+                return
+            }
+            self.error = message
         }
         // Clear loading before any top-up: `loadMore` refuses to run while `isLoading`.
         // A refresh that has been superseded leaves the flags to the one that replaced it.
@@ -176,7 +182,7 @@ final class FeedStore {
         // The panel's − / + changed the mix under us: start over rather than paginating a
         // mix that no longer exists.
         guard loadedMix == mixSignature else { return await refresh() }
-        guard !isLoading, !isLoadingMore, !reachedEnd else { return }
+        guard !Task.isCancelled, !isLoading, !isLoadingMore, !reachedEnd else { return }
         // Sources parked after failures get another go on every new page — "dropped" is a
         // breather, not a sentence.
         if !dropped.isEmpty {
@@ -200,10 +206,9 @@ final class FeedStore {
                 Self.prefetchMedia(page)
             }
             error = nil
-        } catch is CancellationError {
         } catch {
-            guard gen == generation else { return }
-            self.error = friendlyError(error)
+            guard gen == generation, !Task.isCancelled, let message = friendlyError(error) else { return }
+            self.error = message
             scheduleBottomRetry(gen)
         }
     }
@@ -276,7 +281,9 @@ final class FeedStore {
         var emptyStreak = 0
         while out.count < Self.pageTarget, rounds < roundLimit, !reachedEnd {
             rounds += 1
+            try Task.checkCancellation()
             let batch = try await nextBatch(gen)
+            try Task.checkCancellation()
             guard gen == generation else { return [] }
             if batch.isEmpty {
                 // A filter-wiped fetch is not the end — keep asking until sources exhaust
@@ -310,7 +317,8 @@ final class FeedStore {
             return !exhausted.contains(k) && !dropped.contains(k) && (pending[k]?.count ?? 0) < Self.lowWater
         }
         if !hungry.isEmpty {
-            let fetched = await fetchConcurrently(hungry)
+            let fetched = try await fetchConcurrently(hungry)
+            try Task.checkCancellation()
             guard gen == generation else { return [] }
             var failed = 0
             var lastMessage: String?
@@ -357,8 +365,8 @@ final class FeedStore {
         return out
     }
 
-    private func fetchConcurrently(_ entries: [FeedMixEntry]) async -> [SourceFetch] {
-        await withTaskGroup(of: SourceFetch.self) { group in
+    private func fetchConcurrently(_ entries: [FeedMixEntry]) async throws -> [SourceFetch] {
+        try await withThrowingTaskGroup(of: SourceFetch.self) { group in
             for entry in entries {
                 let k = key(entry.source)
                 let source = entry.source
@@ -367,12 +375,15 @@ final class FeedStore {
                     do {
                         return SourceFetch(key: k, page: try await self.page(source, cursor: cursor))
                     } catch {
-                        return SourceFetch(key: k, message: friendlyError(error))
+                        // Preserve cancellation through the group. Converting it to
+                        // a message here used to count a cancelled source as failed.
+                        guard let message = friendlyError(error) else { throw CancellationError() }
+                        return SourceFetch(key: k, message: message)
                     }
                 }
             }
             var out: [SourceFetch] = []
-            for await result in group { out.append(result) }
+            for try await result in group { out.append(result) }
             return out
         }
     }
@@ -672,7 +683,10 @@ extension AppSettings {
     }
 }
 
-func friendlyError(_ error: Error) -> String {
+/// A cancelled task or dismissed user interaction has no error to present.
+func friendlyError(_ error: Error) -> String? {
+    if error is CancellationError || (error as? URLError)?.code == .cancelled ||
+        (error as? CocoaError)?.code == .userCancelled { return nil }
     if let e = error as? XRPCError {
         if e.code == "RateLimitExceeded" { return "Rate limited by Bluesky — try again in a moment." }
         return e.errorDescription ?? "Request failed"

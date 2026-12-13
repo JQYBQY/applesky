@@ -1,7 +1,8 @@
 # OAuth (implemented)
 
-AppleSky signs in with **AT Protocol OAuth** — the same standard artsky uses on the web — with
-app passwords kept only as an "advanced" fallback for servers that don't support OAuth yet.
+AppleSky uses **AT Protocol OAuth** for all sign-ins, including remembered accounts.
+A remembered account supplies its DID for discovery. Existing bearer sessions can still
+refresh until the server requires sign-in again. Registration remains separate.
 
 ## Security model
 

@@ -92,8 +92,7 @@ every tab as a guest.
 
 Sign up for a new account on bsky.social or any other AT Protocol server, or sign in with
 **Bluesky OAuth** (opens the official login page in a secure browser sheet; DPoP-bound
-tokens, PKCE, PAR — details in [docs/OAUTH.md](docs/OAUTH.md)). App passwords remain as an advanced
-fallback for PDS hosts without OAuth.
+tokens, PKCE, PAR — details in [docs/OAUTH.md](docs/OAUTH.md)). Signing in requires an OAuth-capable server.
 
 ## Architecture
 
@@ -101,7 +100,7 @@ fallback for PDS hosts without OAuth.
 - Hand-rolled ~small XRPC layer (`Core/ATProto/`): transport, tolerant Codable models, typed
   endpoint wrappers, chat service proxy.
 - Auth: AT Protocol OAuth (DPoP + PAR + PKCE, dependency-free — `Core/ATProto/OAuth.swift`,
-  `DPoP.swift`); app-password fallback. Multi-account, tokens + DPoP keys in the Keychain,
+  `DPoP.swift`). Multi-account, tokens + DPoP keys in the Keychain,
   automatic refresh.
 - Custom lexicon shared with artsky: `app.purplesky.collection` (artboards).
 - Push notifications need a backend (same as artsky) — design in [docs/PUSH.md](docs/PUSH.md).
