@@ -79,6 +79,16 @@ struct InteractionRegressionTests {
         #expect(stored == ["did": "did:plc:a", "handle": "a.example", "avatar": "a"])
     }
 
+    @Test func emailSkipsHandleDiscoveryAndLoginHint() {
+        for input in ["user@example.org", "user@", "  @user@example.org "] {
+            #expect(LoginIdentifier(input).isEmail)
+            #expect(LoginIdentifier(input).value.isEmpty)
+        }
+        #expect(LoginIdentifier(" @user.example ").value == "user.example")
+        #expect(LoginIdentifier("did:plc:a").value == "did:plc:a")
+        #expect(LoginIdentifier(nil).value.isEmpty)
+    }
+
     private func item(_ key: String, _ author: String, _ reason: String = "subscribed-post",
                       collection: String = "post", subject: String? = nil) -> NotificationView {
         let profile = ProfileViewBasic(did: author, handle: "user.example", displayName: "Same name")
@@ -86,13 +96,15 @@ struct InteractionRegressionTests {
                                 author: profile, reason: reason, reasonSubject: subject)
     }
 
-    @Test func notificationsGroupAcrossPagesWithoutMixingPeopleOrReasons() {
+    @Test func notificationsGroupOnlyAdjacentEvents() {
         let a = item("new", "did:plc:a")
         let b = item("other", "did:plc:b")
         let reply = item("reply", "did:plc:a", "reply", subject: a.uri)
         let old = item("old", "did:plc:a")
-        let groups = NotificationGroup.group([a, b, reply, a, old])
-        #expect(groups.map(\.items) == [[a, old], [b], [reply]])
+        let second = item("second", "did:plc:a")
+        let groups = NotificationGroup.group([a, second, second, b, old, reply, a])
+        #expect(groups.map(\.items) == [[a, second], [b], [old], [reply]])
+        #expect(Set(groups.map(\.id)).count == groups.count)
         #expect(groups.first?.summary == "posted 2 times")
         #expect(reply.postURI == reply.uri)
     }

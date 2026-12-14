@@ -112,7 +112,12 @@ struct ProfilePostRow: View {
         HStack(spacing: 4) {
             AuthorNameView(author: post.author, font: .subheadline.weight(.semibold), badgeSize: 12)
                 .layoutPriority(1)
-            Text("@\(post.author.handle) · \(relativeTime(post.record?.createdAt ?? post.indexedAt))")
+            Text("@\(post.author.handle)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text("· \(relativeTime(post.record?.createdAt ?? post.indexedAt))")
+                .layoutPriority(2)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

@@ -142,6 +142,7 @@ final class SmokeTests: XCTestCase {
         signIn.tap()
         XCTAssertTrue(app.textFields["you.bsky.social"].waitForExistence(timeout: 5),
                       "Login sheet should show the handle field")
+        XCTAssertTrue(app.buttons["Sign in with email"].exists)
         XCTAssertFalse(app.secureTextFields["App password"].exists)
         XCTAssertFalse(app.staticTexts["App password (advanced)"].exists)
         XCTAssertTrue(app.buttons["Create a new account"].exists)

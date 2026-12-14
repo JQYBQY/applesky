@@ -137,7 +137,7 @@ Legend: ✅ implemented · 🚧 partial / planned · 📋 documented design, nee
 
 | artsky | Detail | AppleSky |
 |---|---|---|
-| Notifications panel | like, repost, follow, mention, reply, quote; grouped display, unread count, mark seen | ✅ Notifications tab, with **filter chips** (All / Replies / Mentions & quotes / Likes / Reposts / Follows / Subscribed) that filter on the server. The tab and account panel group notifications by author and reason, with a separate tap target and photo or video preview for each available post. |
+| Notifications panel | like, repost, follow, mention, reply, quote; grouped display, unread count, mark seen | ✅ Notifications tab, with **filter chips** (All / Replies / Mentions & quotes / Likes / Reposts / Follows / Subscribed) that filter on the server. Only consecutive notifications from the same author with the same reason group together. Subscriptions, replies, mentions and quotes use full feed rows in Notifications. Reactions and the account panel keep compact previews. |
 | Notification preferences | Per-type control | ✅ Expand a category to adjust the Bluesky list, alerts and audience. Changes sync to the account. |
 | Background alerts | Web push | ✅ Optional [local alerts](PUSH.md) for new unread activity. iOS schedules the checks. Native remote push requires a different signing profile. |
 

@@ -93,8 +93,13 @@ struct LoginScreen: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("handle-suggestion")
                     }
+
+                    Button("Sign in with email", systemImage: "envelope") {
+                        Task { await signInOAuth(email: true) }
+                    }
+                    .disabled(busy)
                 } footer: {
-                    Text("Enter your handle or leave blank to choose an account.")
+                    Text("For email, enter your address on Bluesky’s sign-in page.")
                 }
 
                 if let error {
@@ -180,9 +185,8 @@ struct LoginScreen: View {
     /// servers the AppView has never indexed still turn up.
     private func suggest(_ typed: String) {
         lookup?.cancel()
-        let query = typed.trimmingCharacters(in: .whitespaces)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-            .lowercased()
+        let query = LoginIdentifier(typed).value.lowercased()
+        guard !query.hasPrefix("did:") else { suggestions = []; return }
         guard query.count >= 2 else { suggestions = []; return }
         // Picking a suggestion writes it into the field; don't turn around and re-suggest it.
         guard query != picked?.lowercased() else { suggestions = []; return }
@@ -210,17 +214,21 @@ struct LoginScreen: View {
         suggestions = []
     }
 
-    private func signInOAuth() async {
+    private func signInOAuth(email: Bool = false) async {
         guard !busy else { return }
+        lookup?.cancel()
+        suggestions = []
+        let viaEmail = email || LoginIdentifier(continuing ?? identifier).isEmail
         busy = true
         error = nil
         defer { busy = false }
         do {
             let pending = try await session.beginOAuth(
-                identifier: continuing ?? identifier)
+                identifier: viaEmail ? nil : (continuing ?? identifier))
             let callback = try await webAuthenticationSession.authenticate(
                 using: pending.authorizeURL,
-                callbackURLScheme: ATOAuth.Config.production.callbackScheme)
+                callbackURLScheme: ATOAuth.Config.production.callbackScheme,
+                preferredBrowserSession: viaEmail ? .ephemeral : nil)
             try await session.completeOAuth(pending: pending, callback: callback)
             finishLogin()
         } catch is CancellationError {

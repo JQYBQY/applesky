@@ -1,40 +1,81 @@
 import SwiftUI
 
-/// Lightweight rows shared by the account preview and the Notifications tab.
+/// Use the feed layout for authored posts and compact rows for reactions and the account sheet.
 struct NotificationRows: View {
     let notifications: [NotificationView]
     let subjects: [String: PostView]
+    var compact = false
     let open: (Destination) -> Void
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
         ForEach(NotificationGroup.group(notifications)) { group in
             ForEach(group.items) { item in
-                Button {
-                    if let uri = item.postURI {
-                        open(.post(uri: uri))
-                    } else {
-                        open(.profile(actor: item.author.did))
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if item.id == group.first.id { header(group) }
-                        preview(item)
-                            .padding(.leading, 46)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(item.isRead == false ? Color.accentColor.opacity(0.06) : nil)
-                .accessibilityHint(item.postURI == nil ? "Opens the profile" : "Opens this post")
+                row(item, in: group)
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden, edges: .top)
+                    .listRowSeparator(item.id == group.items.last?.id ? .visible : .hidden, edges: .bottom)
+                    .listRowBackground(item.isRead == false ? Color.accentColor.opacity(0.06) : nil)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ item: NotificationView, in group: NotificationGroup) -> some View {
+        let post = item.postURI.flatMap { subjects[$0] }
+        let hidden = isHidden(item, post)
+        if !compact, !hidden, let post, post.uri == item.uri, post.author.did == item.author.did {
+            VStack(alignment: .leading, spacing: 0) {
+                if item.id == group.first.id {
+                    let style = Self.style(item.reason)
+                    Button {
+                        open(.profile(actor: item.author.did))
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: style.icon).foregroundStyle(style.color)
+                                .frame(width: 40)
+                            Text("\(item.author.name) \(group.summary)")
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.footnote.weight(.medium))
+                        .padding(.horizontal, 14)
+                        .padding(.top, 10)
+                    }
+                }
+                ProfilePostRow(item: FeedViewPost(post: post))
+                    .overlay(alignment: .topLeading) {
+                        if item.isRead == false {
+                            Circle().fill(.tint).frame(width: 6, height: 6)
+                                .padding(.leading, 4).padding(.top, 27)
+                                .accessibilityLabel("Unread").allowsHitTesting(false)
+                        }
+                    }
+            }
+        } else {
+            Button {
+                if let uri = item.postURI {
+                    open(.post(uri: uri))
+                } else {
+                    open(.profile(actor: item.author.did))
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    if item.id == group.first.id { header(group) }
+                    preview(item, post: post, hidden: hidden).padding(.leading, 46)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .accessibilityHint(item.postURI == nil ? "Opens the profile" : "Opens this post")
         }
     }
 
     private func header(_ group: NotificationGroup) -> some View {
         let author = group.first.author
-        let style = Self.style(group.id.reason)
+        let style = Self.style(group.first.reason)
         return HStack(spacing: 10) {
             AvatarView(url: author.avatar, size: 36)
                 .overlay(alignment: .bottomTrailing) {
@@ -47,15 +88,17 @@ struct NotificationRows: View {
         }
     }
 
-    private func preview(_ item: NotificationView) -> some View {
-        let post = item.postURI.flatMap { subjects[$0] }
-        let media = post.flatMap { PostMedia.from($0) }
-        let hidden = item.author.viewer?.muted == true || item.author.viewer?.blockedBy == true ||
+    private func isHidden(_ item: NotificationView, _ post: PostView?) -> Bool {
+        item.author.viewer?.muted == true || item.author.viewer?.blockedBy == true ||
             item.author.viewer?.blocking != nil || (post.map {
                 InteractionStore.shared.isHidden($0.uri) || $0.author.viewer?.muted == true ||
                 $0.author.viewer?.blockedBy == true || $0.author.viewer?.blocking != nil ||
                 (settings.nsfw != .nsfw && ContentLabels.isNsfw($0))
             } ?? false)
+    }
+
+    private func preview(_ item: NotificationView, post: PostView?, hidden: Bool) -> some View {
+        let media = post.flatMap { PostMedia.from($0) }
         let text = PostImagePolicy.text(post?.text ?? item.record?.text ?? "")
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {

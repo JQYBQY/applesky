@@ -130,7 +130,7 @@ struct AccountPanel: View {
             } else if notifications.isEmpty {
                 Text("No notifications yet").foregroundStyle(.secondary)
             } else {
-                NotificationRows(notifications: notifications, subjects: subjects) {
+                NotificationRows(notifications: notifications, subjects: subjects, compact: true) {
                     router.pushDismissingSheets($0)
                 }
                 Button {

@@ -17,28 +17,21 @@ extension NotificationView {
     }
 }
 
-/// Notifications arrive newest first. Keep first-occurrence order across pages
-/// and distinct post actions even when other authors appear between them.
+/// Preserve the newest-first server order, including across overlapping pages.
 struct NotificationGroup: Identifiable {
-    struct Key: Hashable {
-        let did: String
-        let reason: String
-    }
-    let id: Key
+    var id: String { first.id }
     let first: NotificationView
     private(set) var items: [NotificationView]
 
     static func group(_ notifications: [NotificationView]) -> [Self] {
         var result: [Self] = []
-        var positions: [Key: Int] = [:]
         var seen: Set<String> = []
         for n in notifications where seen.insert(n.id).inserted {
-            let key = Key(did: n.author.did, reason: n.reason)
-            if let i = positions[key] {
-                result[i].items.append(n)
+            if let previous = result.last?.first,
+               previous.author.did == n.author.did, previous.reason == n.reason {
+                result[result.count - 1].items.append(n)
             } else {
-                positions[key] = result.count
-                result.append(Self(id: key, first: n, items: [n]))
+                result.append(Self(first: n, items: [n]))
             }
         }
         return result
@@ -46,7 +39,7 @@ struct NotificationGroup: Identifiable {
 
     var summary: String {
         let count = items.count
-        switch id.reason {
+        switch first.reason {
         case "subscribed-post": return count == 1 ? "posted" : "posted \(count) times"
         case "like": return count == 1 ? "liked your post" : "liked \(count) posts"
         case "repost": return count == 1 ? "reposted your post" : "reposted \(count) posts"
@@ -59,7 +52,7 @@ struct NotificationGroup: Identifiable {
         case "starterpack-joined": return "joined via your starter pack"
         case "verified": return "verified you"
         case "unverified": return "removed your verification"
-        default: return id.reason.replacingOccurrences(of: "-", with: " ")
+        default: return first.reason.replacingOccurrences(of: "-", with: " ")
         }
     }
 }

@@ -169,8 +169,7 @@ enum ATOAuth {
     /// Start the flow: resolve identity (optional), discover the AS, push the authorization
     /// request (PAR, DPoP-signed), and return the browser URL + state to finish later.
     static func begin(config: Config, identifier: String?) async throws -> PendingAuth {
-        var identifier = identifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if identifier.hasPrefix("@") { identifier.removeFirst() }
+        let identifier = LoginIdentifier(identifier).value
         let (did, pds): (String?, URL)
         if !identifier.isEmpty {
             let r = try await resolveIdentity(identifier)

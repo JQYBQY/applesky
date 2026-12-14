@@ -72,7 +72,7 @@ On XOX, 51 tests passed in a temporary macOS Swift package using the earlier por
 
 - OAuth handles both new and remembered sign-ins. Removed manual and automatic app-password sign-in. Existing sessions retain their refresh paths. The live Pages metadata matched the checked-in client document.
 - A cancelled Home request previously became a source failure inside the concurrent feed loader. Cancellation now stays silent through the group. Changing the active account resets Home, while rotating a token leaves the current feed in place.
-- Notifications group by author DID and reason across loaded pages. Each available post gets its own link. Preview lookups share the existing batched getPosts path, skip non-post records and reuse known subjects. Missing media or an unavailable post can leave a text-only row.
+- Notifications keep server order and group adjacent events by author DID and reason across page boundaries. Each available post gets its own link. Preview lookups share the existing batched getPosts path, skip non-post records and reuse known subjects. Missing media or an unavailable post can leave a text-only row.
 - A tap on Translate starts one Apple translation request. Dismissing a download leaves the post eligible for another tap. There is no separate preparatory download request.
 - On XOX, 63 tests passed in a temporary macOS Swift package with isolated storage, fixture networking and media prefetch disabled. The [regression tests](../AppleSkyTests/InteractionRegressionTests.swift) cover retrying translation, cancellation, legacy identity decoding, grouping and distinct photo and video thumbnails. The OAuth fixture also cancelled Home requests after both blank and entered-handle sign-in and checked that loading stopped without errors or dropped sources.
 - The generic iOS test build compiles the app and test targets. Interactive checks remain open for the eye tap and hold gestures, VoiceOver, field focus, the native translation sheet and the live notification list. No simulator runtime was installed and no UI tests ran on the personal phone.
@@ -84,3 +84,9 @@ The 0.8.18 cancellation checks covered native Swift errors and cancelled URLs. A
 A signed-in fixture returned three Following posts without another cursor and a continuing discovery feed. The old mixer hid all three Following posts while discovery kept paging. The mixer now serves buffered posts even after a source has no further cursor. Home binds the account's preferences before loading, rejects stale guest stores and retains visible IDs when a refresh is interrupted.
 
 On XOX, 70 tests passed in the isolated macOS package, including three fullscreen video tests for seeking, swipe routing and profile order. The fixture checked the guest-to-account transition, authenticated timeline and generator requests, a single cancelled source, the Foundation retry banner, pagination after cancellation, viewer changes and Following alone. These checks used synthetic accounts and responses. No personal feed contents were read.
+
+### Email sign-in and notifications (build 75)
+
+- **Sign in with email** starts the [server-first OAuth flow](https://atproto.com/specs/oauth) with Bluesky and no login hint. Email entry happens on the provider page. Use a handle for another host.
+- Eleven offline Swift tests passed, including email routing, adjacent groups with overlapping pages, distinct preview requests and per-post media. The deployed metadata matched the checkout, including the redirect URI. Bluesky discovery returned the expected issuer.
+- Live email authentication, callback completion and visual checks of the notification list remain untested.
