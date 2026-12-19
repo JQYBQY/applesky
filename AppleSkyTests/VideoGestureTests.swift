@@ -4,14 +4,60 @@ import Testing
 @testable import AppleSky
 
 struct VideoGestureTests {
+    private func silentClip() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
+        let silence = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 40000))
+        silence.frameLength = 40000
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: silence)
+        return url
+    }
+
+    @MainActor @Test func feedPlayIconTracksPlaybackAndPlayerReuse() async throws {
+        let url = try silentClip()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let manager = VideoPlaybackManager()
+        let preview = AVPlayer(url: url)
+        let focus = AVPlayer()
+        let indicator = FeedPlaybackIndicator()
+        defer {
+            indicator.reset()
+            manager.deactivate(preview)
+            manager.deactivate(focus)
+        }
+
+        func expectPlayback(_ expected: Bool) async throws {
+            for _ in 0..<150 {
+                if (preview.timeControlStatus == .playing) == expected && indicator.isPlaying == expected { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect((preview.timeControlStatus == .playing) == expected)
+            #expect(indicator.isPlaying == expected)
+        }
+
+        indicator.watch(preview)
+        #expect(!indicator.isPlaying)
+        manager.activate(preview)
+        try await expectPlayback(true)
+        manager.makeCurrent(focus)
+        try await expectPlayback(false)
+        manager.deactivate(focus)
+        try await expectPlayback(true)
+
+        indicator.watch(focus)
+        #expect(!indicator.isPlaying)
+        indicator.watch(preview)
+        #expect(indicator.isPlaying)
+        preview.pause()
+        indicator.reset()
+        await Task.yield()
+        #expect(!indicator.isPlaying)
+    }
+
     @MainActor @Test func openingPreviewSharesOnlyMatchingActiveAsset() throws {
         let manager = VideoPlaybackManager()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        let url = try silentClip()
         defer { try? FileManager.default.removeItem(at: url) }
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
-        let silence = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 800))
-        silence.frameLength = 800
-        try AVAudioFile(forWriting: url, settings: format.settings).write(from: silence)
         let preview = manager.makeItem(for: url)
         preview.preferredForwardBufferDuration = 3
         let player = AVPlayer(playerItem: preview)

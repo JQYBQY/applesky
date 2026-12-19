@@ -95,8 +95,7 @@ struct FeedVideoView: View {
     }
 
     @State private var frameReady = FrameReadiness()
-    @State private var isPlaying = false
-    @State private var playObservation: NSKeyValueObservation?
+    @State private var indicator = FeedPlaybackIndicator()
     @State private var endObserver: NSObjectProtocol?
 
     var body: some View {
@@ -117,8 +116,7 @@ struct FeedVideoView: View {
                 .font(.title)
                 .foregroundStyle(.white.opacity(0.85))
                 .shadow(radius: 4)
-                .opacity(isPlaying ? 0 : 1)
-                .animation(.easeOut(duration: 0.15), value: isPlaying)
+                .opacity(indicator.isPlaying ? 0 : 1)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -157,7 +155,7 @@ struct FeedVideoView: View {
 
     private func releasePlayer() {
         guard let player else { return }
-        playObservation = nil
+        indicator.reset()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         VideoPlaybackManager.shared.deactivate(player)
@@ -165,7 +163,6 @@ struct FeedVideoView: View {
         self.player = nil
         frameReady.reset()
         playingURL = nil
-        isPlaying = false
     }
 
     private func start(_ url: URL) {
@@ -187,25 +184,39 @@ struct FeedVideoView: View {
             }
             player = p
             playingURL = url
-            watchPlaying(p)
+            indicator.watch(p)
         }
         if let player { VideoPlaybackManager.shared.activate(player) }
     }
+}
 
-    /// `timeControlStatus` is the truth for "is there motion on screen" — pause, exclusive
-    /// takeover, and still-buffering before the first frame all keep the play glyph up.
-    private func watchPlaying(_ player: AVPlayer) {
-        // A new preview is paused. Switching between paused and buffering
-        // doesn't change the play glyph, so skip that main-actor hop.
-        playObservation = player.observe(\.timeControlStatus, options: [.old, .new]) { p, change in
-            let playing = change.newValue == .playing
-            guard playing != (change.oldValue == .playing) else { return }
-            let id = ObjectIdentifier(p)
-            Task { @MainActor in
-                guard let active = self.player, ObjectIdentifier(active) == id else { return }
-                if isPlaying != playing { isPlaying = playing }
-            }
+/// KVO can deliver nil old and new values for AVPlayer.TimeControlStatus.
+/// Use notifications only as a signal. Read the current player on the main
+/// actor so queued callbacks cannot restore stale state after a pause or reuse.
+@MainActor
+@Observable
+final class FeedPlaybackIndicator {
+    private(set) var isPlaying = false
+    @ObservationIgnored private weak var player: AVPlayer?
+    @ObservationIgnored private var observation: NSKeyValueObservation?
+
+    func watch(_ player: AVPlayer) {
+        self.player = player
+        observation = player.observe(\.timeControlStatus, options: []) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.refresh() }
         }
+        refresh()
+    }
+
+    func reset() {
+        observation = nil
+        player = nil
+        refresh()
+    }
+
+    private func refresh() {
+        let playing = player?.timeControlStatus == .playing
+        if playing != isPlaying { isPlaying = playing }
     }
 }
 
