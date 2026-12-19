@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Run AppleSky's Swift Testing suites headlessly on an Apple silicon Mac."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# These suites exercise persistence, including removal of test credentials.
+# Isolate both the file system and the Keychain from installed applications.
+RUNNER = """
+import Foundation
+import Testing
+
+@main struct TestRunner {
+    static func main() async {
+        let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"]!)
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        guard support.resolvingSymlinksInPath().path.hasPrefix(home.resolvingSymlinksInPath().path + "/") else {
+            fatalError("Test files would escape the temporary home")
+        }
+        await Testing.__swiftPMEntryPoint() as Never
+    }
+}
+"""
+
+
+def sources(folder):
+    namespace = "AppleSkyTests." + uuid.uuid4().hex
+    inputs = []
+    for path in sorted((ROOT / "AppleSky").rglob("*.swift")):
+        if path.name == "AppleSkyApp.swift":
+            continue  # No application or window in a logic test run.
+        if path.name in ("SessionStore.swift", "DeepL.swift"):
+            text = path.read_text()
+            services = ("translation",) if path.name == "DeepL.swift" else ("accounts", "shared")
+            for service in services:
+                name = '"art.purplesky.applesky.' + service + '"'
+                if name not in text:
+                    raise ValueError(f"Check test Keychain isolation for {path.name}")
+                text = text.replace(name, f'"{namespace}.{service}"')
+            path = folder / path.name
+            path.write_text(text)
+        inputs.append(path)
+    return inputs
+
+
+def main(folder):
+    developer = Path(subprocess.check_output(["xcode-select", "-p"], text=True).strip())
+    platform = developer / "Platforms/MacOSX.platform/Developer"
+    sdk = Path(subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip())
+    ios = sdk / "System/iOSSupport"
+    frameworks = platform / "Library/Frameworks"
+    libraries = platform / "usr/lib"
+    compiler = [
+        "xcrun", "swiftc", "-sdk", sdk, "-target", "arm64-apple-ios26.0-macabi",
+        "-plugin-path", developer / "Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing",
+        "-swift-version", "6", "-parse-as-library", "-whole-module-optimization", "-num-threads", "4",
+        "-F", ios / "System/Library/Frameworks", "-I", ios / "usr/include", "-L", ios / "usr/lib",
+        "-F", frameworks, "-I", libraries, "-L", libraries,
+    ]
+    for path in (frameworks, libraries, "@executable_path"):
+        compiler.extend(["-Xlinker", "-rpath", "-Xlinker", path])
+
+    subprocess.run(compiler + [
+        "-enable-testing", "-emit-library", "-emit-module", "-module-name", "AppleSky",
+        "-emit-module-path", "AppleSky.swiftmodule", "-o", "libAppleSky.dylib",
+        "-Xlinker", "-install_name", "-Xlinker", "@rpath/libAppleSky.dylib",
+        *sources(folder),
+    ], cwd=folder, check=True)
+    (folder / "Runner.swift").write_text(RUNNER)
+    subprocess.run(compiler + [
+        "-I", ".", "-L", ".", "-lAppleSky", "-module-name", "AppleSkyTests",
+        "-o", "Check", "Runner.swift", *sorted((ROOT / "AppleSkyTests").rglob("*.swift")),
+    ], cwd=folder, check=True)
+
+    home = folder / "Home"
+    (home / "Library/Application Support").mkdir(parents=True)
+    env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home))
+    return subprocess.run(["./Check", "--no-parallel", *sys.argv[1:]], cwd=folder, env=env).returncode
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="AppleSkyTests-") as temp:
+        sys.exit(main(Path(temp).resolve()))

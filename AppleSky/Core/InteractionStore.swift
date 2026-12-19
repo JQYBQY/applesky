@@ -49,6 +49,17 @@ final class InteractionStore {
     // lookup itself on account changes also invalidates observers of the old keys.
     private var overrides = PostLookup<String, PostOverride>()
 
+    // Only completed writes belong in the per-account snapshot. Keep the
+    // optimistic layer separate so failure can't roll back an unrelated tap.
+    enum Reaction { case like, repost }
+    private final class PendingReaction {
+        let adding: Bool
+        init(adding: Bool) { self.adding = adding }
+    }
+    private var pendingLikes = PostLookup<String, PendingReaction>()
+    private var pendingReposts = PostLookup<String, PendingReaction>()
+    @ObservationIgnored private var pendingFollows = Set<String>()
+
     /// A thread can confirm a write while Home still owns a pre-write PostView.
     /// Remember only reactions we changed, in memory for this account. A double
     /// optional distinguishes "confirmed absent" from "use the card's value".
@@ -75,6 +86,8 @@ final class InteractionStore {
         get { overrides.storage }
         set {
             overrides = PostLookup(newValue)
+            pendingLikes = PostLookup()
+            pendingReposts = PostLookup()
             confirmed = PostLookup()
             confirmedOrder.removeAll()
             hiddenURIs = Set(newValue.compactMap { $0.value.hidden ? $0.key : nil })
@@ -82,7 +95,10 @@ final class InteractionStore {
     }
     var follows: [String: String] {
         get { followOverrides.storage }
-        set { followOverrides = PostLookup(newValue) }
+        set {
+            pendingFollows.removeAll()
+            followOverrides = PostLookup(newValue)
+        }
     }
 
     private subscript(uri: String) -> PostOverride? {
@@ -112,34 +128,36 @@ final class InteractionStore {
     func override(for uri: String) -> PostOverride? { self[uri] }
 
     func likeUri(for post: PostView) -> String? {
+        if pendingLikes[post.uri] != nil { return nil }
         if let uri = self[post.uri]?.likeUri ?? confirmed[post.uri]?.like { return uri }
         return post.viewer?.like
     }
 
     func likeCount(for post: PostView) -> Int {
         let change = self[post.uri]
-        let value = change?.likeUri ?? confirmed[post.uri]?.like
-        return Self.count(post.likeCount, viewer: post.viewer?.like, value: value,
-                          pending: change?.likeUri == nil ? change?.likeDelta ?? 0 : 0)
+        let pending = pendingLikes[post.uri]?.adding
+        return Self.count(post.likeCount, viewer: post.viewer?.like, pending: pending,
+                          value: change?.likeUri ?? confirmed[post.uri]?.like)
     }
 
     func repostUri(for post: PostView) -> String? {
+        if pendingReposts[post.uri] != nil { return nil }
         if let uri = self[post.uri]?.repostUri ?? confirmed[post.uri]?.repost { return uri }
         return post.viewer?.repost
     }
 
     func repostCount(for post: PostView) -> Int {
         let change = self[post.uri]
-        let value = change?.repostUri ?? confirmed[post.uri]?.repost
-        return Self.count(post.repostCount, viewer: post.viewer?.repost, value: value,
-                          pending: change?.repostUri == nil ? change?.repostDelta ?? 0 : 0)
+        let pending = pendingReposts[post.uri]?.adding
+        return Self.count(post.repostCount, viewer: post.viewer?.repost, pending: pending,
+                          value: change?.repostUri ?? confirmed[post.uri]?.repost)
     }
 
     // Each snapshot already includes its own viewer's reaction. Adjust only
     // the difference, including a create that's still waiting for a record URI.
-    private static func count(_ base: Int?, viewer: String?, value: String??, pending: Int) -> Int {
+    private static func count(_ base: Int?, viewer: String?, pending: Bool?, value: String??) -> Int {
         let original = viewer == nil ? 0 : 1
-        let desired = pending > 0 ? 1 : (value.map { $0 == nil ? 0 : 1 } ?? original)
+        let desired = pending.map { $0 ? 1 : 0 } ?? value.map { $0 == nil ? 0 : 1 } ?? original
         return max(0, (base ?? 0) + desired - original)
     }
 
@@ -192,6 +210,7 @@ final class InteractionStore {
 
     /// Called only after the Forum transaction has committed on the PDS.
     func confirmForumLike(post: PostView, uri: String?) {
+        pendingLikes[post.uri] = nil
         var value = self[post.uri] ?? PostOverride()
         value.likeUri = .some(uri)
         value.likeDelta = (uri == nil ? 0 : 1) - (post.viewer?.like == nil ? 0 : 1)
@@ -202,96 +221,89 @@ final class InteractionStore {
 
     func toggleLike(post: PostView, session: SessionStore) async {
         guard let did = session.activeDid else { return }
-        let before = self[post.uri]
-        var o = before ?? PostOverride()
-        if let current = likeUri(for: post) {
-            o.likeUri = .some(nil)
-            o.likeDelta = -1
-            o.updatedAt = Date()
-            self[post.uri] = o
-            do {
-                try await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: current) }
-            } catch {
-                // The unlike didn't land — leave the server's truth standing rather than
-                // showing an unlike that will silently revert on the next launch.
-                restore(post.uri, to: before)
-                return
-            }
-        } else {
-            o.likeUri = nil
-            o.likeDelta = 1
-            o.updatedAt = Date()
-            self[post.uri] = o
-            do {
-                let uri = try await session.withAuthRetry { t in
-                    try await BskyAPI.like(t, did: did, uri: post.uri, cid: post.cid)
+        await changeReaction(.like, post: post) { current in
+            try await session.withAuthRetry { t in
+                if let current {
+                    try await BskyAPI.deleteRecord(t, atUri: current)
+                    return nil
                 }
-                self[post.uri]?.likeUri = .some(uri)
-            } catch {
-                restore(post.uri, to: before)
-                return
+                return try await BskyAPI.like(t, did: did, uri: post.uri, cid: post.cid)
             }
         }
-        scheduleSave()
     }
 
     func toggleRepost(post: PostView, session: SessionStore) async {
         guard let did = session.activeDid else { return }
-        let before = self[post.uri]
-        var o = before ?? PostOverride()
-        if let current = repostUri(for: post) {
-            o.repostUri = .some(nil)
-            o.repostDelta = -1
-            o.updatedAt = Date()
-            self[post.uri] = o
-            do {
-                try await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: current) }
-            } catch {
-                restore(post.uri, to: before)
-                return
-            }
-        } else {
-            o.repostUri = nil
-            o.repostDelta = 1
-            o.updatedAt = Date()
-            self[post.uri] = o
-            do {
-                let uri = try await session.withAuthRetry { t in
-                    try await BskyAPI.repost(t, did: did, uri: post.uri, cid: post.cid)
+        await changeReaction(.repost, post: post) { current in
+            try await session.withAuthRetry { t in
+                if let current {
+                    try await BskyAPI.deleteRecord(t, atUri: current)
+                    return nil
                 }
-                self[post.uri]?.repostUri = .some(uri)
-            } catch {
-                restore(post.uri, to: before)
-                return
+                return try await BskyAPI.repost(t, did: did, uri: post.uri, cid: post.cid)
             }
         }
-        scheduleSave()
+    }
+
+    func changeReaction(_ reaction: Reaction, post: PostView,
+                        write: (String?) async throws -> String?) async {
+        let key = post.uri
+        let pending = reaction == .like ? pendingLikes : pendingReposts
+        guard pending[key] == nil else { return }
+        let current = reaction == .like ? likeUri(for: post) : repostUri(for: post)
+        let request = PendingReaction(adding: current == nil)
+        pending[key] = request
+        defer { if pending[key] === request { pending[key] = nil } }
+        do {
+            let uri = try await write(current)
+            // Account switches replace both lookups. A Forum vote can also
+            // supersede a like while its network request is in flight.
+            guard pending === (reaction == .like ? pendingLikes : pendingReposts),
+                  pending[key] === request else { return }
+            var value = self[key] ?? PostOverride()
+            switch reaction {
+            case .like:
+                value.likeUri = .some(uri)
+                value.likeDelta = current == nil ? 1 : -1
+            case .repost:
+                value.repostUri = .some(uri)
+                value.repostDelta = current == nil ? 1 : -1
+            }
+            value.updatedAt = .now
+            self[key] = value
+            scheduleSave()
+        } catch {
+            // Removing this request in defer restores the last known value.
+        }
     }
 
     func toggleFollow(profile: ProfileViewBasic, session: SessionStore) async {
         guard let did = session.activeDid else { return }
-        let before = followOverrides[profile.did]
+        let owner = followOverrides
+        guard pendingFollows.insert(profile.did).inserted else { return }
+        defer { if owner === followOverrides { pendingFollows.remove(profile.did) } }
+        let before = owner[profile.did]
         if let current = followUri(for: profile) {
-            followOverrides[profile.did] = ""
+            owner[profile.did] = ""
             do {
                 try await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: current) }
             } catch {
-                followOverrides[profile.did] = before
+                owner[profile.did] = before
                 return
             }
         } else {
-            followOverrides[profile.did] = "pending"
+            owner[profile.did] = "pending"
             do {
                 let uri = try await session.withAuthRetry { t in
                     try await BskyAPI.follow(t, did: did, subject: profile.did)
                 }
-                followOverrides[profile.did] = uri
+                owner[profile.did] = uri
             } catch {
-                followOverrides[profile.did] = before
+                owner[profile.did] = before
                 return
             }
         }
-        scheduleSave()
+        if owner === followOverrides { scheduleSave() }
     }
 
     func hide(_ uri: String) {
@@ -300,12 +312,6 @@ final class InteractionStore {
         value.hidden = true
         value.updatedAt = Date()
         self[uri] = value
-        scheduleSave()
-    }
-
-    /// Put back what was there before an optimistic change whose write failed.
-    private func restore(_ uri: String, to before: PostOverride?) {
-        self[uri] = before
         scheduleSave()
     }
 

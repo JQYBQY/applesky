@@ -565,6 +565,45 @@ struct InteractionStoreTests {
                         indexedAt: isoNow(), viewer: viewer)
     }
 
+    @Test func failedLikeDoesNotUndoRepostOrHide() async {
+        let store = InteractionStore()
+        let post = makePost(uri: "concurrent")
+        await store.changeReaction(.like, post: post) { current in
+            #expect(current == nil)
+            #expect(store.likeCount(for: post) == 1)
+            #expect(store.posts.isEmpty)
+            await store.changeReaction(.like, post: post) { _ in
+                Issue.record("duplicate request")
+                return "duplicate"
+            }
+            await store.changeReaction(.repost, post: post) { _ in "repost" }
+            store.hide(post.uri)
+            throw URLError(.notConnectedToInternet)
+        }
+        #expect(store.likeCount(for: post) == 0)
+        #expect(store.repostUri(for: post) == "repost")
+        #expect(store.repostCount(for: post) == 1)
+        #expect(store.isHidden(post.uri))
+    }
+
+    @Test func lateReactionsCannotOverwriteAnotherAccountOrForumVote() async {
+        let store = InteractionStore()
+        let post = makePost(uri: "same")
+        await store.changeReaction(.like, post: post) { _ in
+            store.reset()
+            store.confirmForumLike(post: post, uri: "second-account")
+            return "first-account"
+        }
+        #expect(store.likeUri(for: post) == "second-account")
+        await store.changeReaction(.like, post: post) { current in
+            #expect(current == "second-account")
+            #expect(store.likeUri(for: post) == nil)
+            store.confirmForumLike(post: post, uri: "new-vote")
+            return nil
+        }
+        #expect(store.likeUri(for: post) == "new-vote")
+    }
+
     @Test func returningFromDetailKeepsReactionsOnOlderCards() {
         let store = InteractionStore()
         var home = makePost(uri: "post")

@@ -23,11 +23,19 @@ struct PostTextView: View {
     @State private var prompt = TranslationPrompt()
     private var store: TranslationStore { TranslationStore.shared }
 
+    // A Bluesky edit keeps the URI but replaces the record. Late results
+    // for the previous CID must stay attached to that version only.
+    var translationVersion: String? {
+        guard let translationID else { return nil }
+        guard let cid = sourcePost?.cid, !cid.isEmpty else { return translationID }
+        return translationID + "|" + cid
+    }
+
     var body: some View {
         if RichText.hasSpoilers(text) {
             spoilerBody
-        } else if let translationID {
-            translatableBody(id: translationID)
+        } else if let translationVersion {
+            translatableBody(id: translationVersion)
         } else {
             plain(text: text, facets: facets)
         }
@@ -62,7 +70,7 @@ struct PostTextView: View {
                   translated: translated != nil)
             translationFooter(id: id, state: state, isTranslated: translated != nil)
         }
-        .onChange(of: store.target, initial: true) {
+        .onChange(of: store.trigger(for: id), initial: true) {
             store.translateIfNeeded(id: id, text: text, langs: translationLangs)
         }
         .background {

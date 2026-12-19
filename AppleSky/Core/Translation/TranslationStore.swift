@@ -153,6 +153,17 @@ final class TranslationStore {
 
     // MARK: Reading state
 
+    struct Trigger: Equatable {
+        let id: String
+        let generation: ObjectIdentifier
+    }
+
+    // Revisit visible cards when the store clears for a language, engine
+    // or key change, and when translation is turned back on.
+    func trigger(for id: String) -> Trigger? {
+        isEnabled ? Trigger(id: id, generation: ObjectIdentifier(states)) : nil
+    }
+
     func state(for id: String) -> TranslationState {
         states[cacheKey(id)]
     }

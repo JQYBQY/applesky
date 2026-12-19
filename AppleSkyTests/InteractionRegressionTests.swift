@@ -48,6 +48,24 @@ struct InteractionRegressionTests {
         #expect(store.likeUri(for: parentPost) == "pending")
     }
 
+    @Test func editedPostCannotDisplayThePreviousTranslation() throws {
+        let author = ProfileViewBasic(did: "did:plc:artist", handle: "artist.example")
+        let original = PostView(uri: "same-post", cid: "before", author: author)
+        var edited = original
+        edited.cid = "after"
+        func key(_ post: PostView) throws -> String {
+            let view = PostTextView(text: "Bonjour", facets: nil, sourcePost: post, translationID: post.uri)
+            return try #require(view.translationVersion)
+        }
+        let cache = TranslationResults()
+        let first = try key(original)
+        let next = try key(edited)
+        cache.set(next, .pending)
+        cache.set(first, .translated(.init(text: "Hello", source: "fr", engine: .apple)))
+        #expect(cache[next] == .pending)
+        #expect(try key(original) == first)
+    }
+
     @Test func unchangedTextDoesNotInvalidateTheCard() {
         let cache = TranslationResults(limit: 2)
         let changed = Mutex(false)
