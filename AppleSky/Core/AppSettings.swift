@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: - Feed source model (parity with artsky's FeedSource / FeedMixEntry)
 
-enum FeedKind: String, Codable, Sendable { case timeline, custom }
+enum FeedKind: String, Codable, Sendable { case timeline, custom, orbit }
 
 struct FeedSource: Codable, Hashable, Identifiable, Sendable {
     var kind: FeedKind
@@ -12,7 +12,7 @@ struct FeedSource: Codable, Hashable, Identifiable, Sendable {
     var acceptsInteractions: Bool?
     /// The feed generator's own picture, when it has one — the badge its posts carry in a mix.
     var avatar: String? = nil
-    var id: String { uri ?? "timeline" }
+    var id: String { kind == .orbit ? "orbit" : (uri ?? "timeline") }
 }
 
 /// Where a set of feeds is being read. Home's grid and one post at a time keep their own, so you
@@ -61,7 +61,26 @@ struct FeedMixEntry: Codable, Hashable, Sendable {
     }
 }
 
+/// One snapshot per presentation of the feed controls.
+struct FeedShares {
+    private let weights: [String: Int]
+    private let total: Int
+
+    init(_ mix: [FeedMixEntry]) {
+        weights = Dictionary(mix.map { ($0.source.id, $0.weight) }, uniquingKeysWith: { first, _ in first })
+        total = mix.reduce(0) { $0 + $1.weight }
+    }
+
+    var hasMultiple: Bool { weights.count > 1 }
+    func share(_ feed: FeedSource) -> Int { weights[feed.id] ?? 0 }
+    func percent(_ feed: FeedSource) -> Int {
+        guard total > 0 else { return 0 }
+        return Int((Double(share(feed)) * 100 / Double(total)).rounded())
+    }
+}
+
 enum BuiltinFeeds {
+    static let trendingPosts = FeedSource(kind: .orbit, label: "Trending Posts")
     static let following = FeedSource(kind: .timeline, label: "Following")
     /// spacecowboy17's personalized For You — home's default discovery half.
     static let forYou = FeedSource(kind: .custom, label: "For You",
@@ -130,36 +149,45 @@ enum CardViewMode: String, CaseIterable, Codable {
     case full, oneColumn, artOnly, minimalist
     var label: String {
         switch self {
-        case .full: "Full Cards"
-        case .oneColumn: "One Column"
-        case .artOnly: "Art Only"
-        case .minimalist: "Minimalist"
+        case .full: "Grid"
+        case .oneColumn: "Timeline"
+        case .artOnly: "Photo Feed"
+        case .minimalist: "Compact"
         }
     }
     var icon: String {
         switch self {
         // Two columns side by side, which is what the grid actually looks like.
-        case .full: "rectangle.split.2x1"
-        case .oneColumn: "rectangle.grid.1x2"
-        case .artOnly: "photo"
-        case .minimalist: "rectangle"
+        case .full: "square.grid.2x2"
+        case .oneColumn: "list.bullet.rectangle"
+        case .artOnly: "photo.on.rectangle"
+        case .minimalist: "square.grid.3x3"
         }
     }
     /// Full cards — author row, text and actions. One column is a full-width list
     /// (identity and text above the media, narrow gap between posts).
     var isFull: Bool { self == .full || self == .oneColumn }
     /// Columns this mode insists on, or nil to let the screen's width decide.
-    var forcedColumns: Int? { self == .oneColumn ? 1 : nil }
+    var forcedColumns: Int? { self == .oneColumn || self == .artOnly ? 1 : nil }
 }
 
 enum MediaMode: String, CaseIterable, Codable {
     case all, media, video, text
+
+    static let viewOptions: [MediaMode] = [.all, .media, .text]
+
+    static func savedViewOption(_ value: String?) -> MediaMode {
+        // Older versions offered a video-only filter in the eye menu.
+        guard let mode = MediaMode(rawValue: value ?? "") else { return .all }
+        return mode == .video ? .media : mode
+    }
+
     var label: String {
         switch self {
         case .all: "All Posts"
         case .media: "Media Posts"
         case .video: "Video Posts"
-        case .text: "Text Posts"
+        case .text: "Text Only"
         }
     }
     var icon: String {
@@ -171,6 +199,7 @@ enum MediaMode: String, CaseIterable, Codable {
         }
     }
     /// Modes that show only posts carrying media — cards let the media speak and drop the text.
+    var postFilter: MediaMode { self == .text ? .all : self }
     var isMediaOnly: Bool { self == .media || self == .video }
 }
 
@@ -194,7 +223,7 @@ enum NsfwPreference: String, CaseIterable, Codable {
 
 enum ThemeMode: String, CaseIterable, Codable {
     case system, light, dark
-    var label: String { rawValue.capitalized }
+    var label: String { self == .system ? "Auto" : rawValue.capitalized }
     var colorScheme: ColorScheme? {
         switch self {
         case .system: nil
@@ -243,19 +272,35 @@ final class AppSettings {
     // Global
     var accent: AppAccent { didSet { d.set(accent.rawValue, forKey: "appAccent") } }
     var theme: ThemeMode { didSet { d.set(theme.rawValue, forKey: "theme") } }
-    var mediaMode: MediaMode { didSet { d.set(mediaMode.rawValue, forKey: "mediaMode") } }
+    var mediaMode: MediaMode {
+        didSet {
+            if mediaMode == .text, oldValue != .text {
+                d.set(oldValue.rawValue, forKey: "beforeTextOnly")
+            }
+            d.set(mediaMode.rawValue, forKey: "mediaMode")
+        }
+    }
+    // Settings and the eye panel share one selection, including after a relaunch.
+    var textOnly: Bool {
+        get { mediaMode == .text }
+        set {
+            guard newValue != textOnly else { return }
+            let previous = MediaMode.savedViewOption(d.string(forKey: "beforeTextOnly"))
+            mediaMode = newValue ? .text : (previous == .text ? .all : previous)
+        }
+    }
     var hideRepostsFromDids: [String] { didSet { d.set(hideRepostsFromDids, forKey: "hideRepostsFrom") } }
 
     // Per-account (falls back to guest keys when logged out)
     var cardView: CardViewMode { didSet { d.set(cardView.rawValue, forKey: key("cardView")) } }
     var nsfw: NsfwPreference { didSet { d.set(nsfw.rawValue, forKey: key("nsfw")) } }
     var activeBoardUri: String? { didSet { d.set(activeBoardUri, forKey: key("activeBoard")) } }
-    var feedMix: [FeedMixEntry] {
+    private(set) var feedMix: [FeedMixEntry] {
         didSet { d.set(try? JSONEncoder().encode(feedMix), forKey: key("feedMix")) }
     }
     var feedMixEnabled: Bool { didSet { d.set(feedMixEnabled, forKey: key("feedMixEnabled")) } }
     /// One post at a time keeps its own feeds. Empty means it simply reads Home's.
-    var onePostMix: [FeedMixEntry] {
+    private(set) var onePostMix: [FeedMixEntry] {
         didSet { d.set(try? JSONEncoder().encode(onePostMix), forKey: key("onePostMix")) }
     }
     var selectedFeed: FeedSource {
@@ -274,27 +319,42 @@ final class AppSettings {
         }
     }
 
-    // Seen posts (capped ring, parity with artsky's 2000-URI cap)
+    // Scrolling should neither redraw every card nor rebuild the entire read
+    // history. Persist the same oldest-first array when the write settles.
     static let seenPostsMax = 2000
+    @ObservationIgnored private var history: SeenPostHistory
     var seenPostUris: [String] {
-        didSet {
-            if seenPostUris.count > Self.seenPostsMax {
-                seenPostUris.removeFirst(seenPostUris.count - Self.seenPostsMax)
-                seenLookup = Set(seenPostUris)
-            }
-            // Coalesce disk writes — Flow marks posts seen on every page turn.
+        get { history.ordered }
+        set {
+            history = SeenPostHistory(newValue, capacity: Self.seenPostsMax)
             scheduleSeenPersist()
         }
     }
-    /// `seenPostUris` as a set, for each card's "have I read this?" check. Untracked on purpose:
-    /// marking a post read as it scrolls by must not redraw every card on screen.
-    @ObservationIgnored private var seenLookup: Set<String> = []
+    var seenSnapshot: Set<String> { history.members }
     @ObservationIgnored private var seenPersistTask: Task<Void, Never>?
     /// "Hide read posts", from the eye button's panel or by pressing and holding the eye.
-    var hideSeen = false
+    // Previous builds automatically saved false on every first launch, even
+    // without a tap. Store an explicit opt-out from the new default per account.
+    private var hidesReadPosts = true
+    var hideSeen: Bool {
+        get { hidesReadPosts }
+        set {
+            hidesReadPosts = newValue
+            d.set(!newValue, forKey: key("showReadPosts"))
+        }
+    }
 
-    /// Flow (full-screen one-at-a-time): advance to the next post when a video ends, or after a
-    /// short pause on images and text.
+    /// Fullscreen outside Reels. Reels always start automatically.
+    var videoAutoplay: Bool {
+        didSet { d.set(videoAutoplay, forKey: "videoAutoplay") }
+    }
+
+    /// Playing the current clip and scrolling away from it are independent choices.
+    var videoAutoscroll: Bool {
+        didSet { d.set(videoAutoscroll, forKey: "videoAutoscroll") }
+    }
+
+    /// Advance after a short pause on images and text in Flow.
     var flowAutoscroll: Bool {
         didSet { d.set(flowAutoscroll, forKey: "flowAutoscroll") }
     }
@@ -305,11 +365,12 @@ final class AppSettings {
         d = defaults
         accent = AppAccent(rawValue: defaults.string(forKey: "appAccent") ?? "") ?? .blue
         theme = ThemeMode(rawValue: d.string(forKey: "theme") ?? "") ?? .system
-        mediaMode = MediaMode(rawValue: d.string(forKey: "mediaMode") ?? "") ?? .all
+        mediaMode = MediaMode.savedViewOption(d.string(forKey: "mediaMode"))
         hideRepostsFromDids = d.stringArray(forKey: "hideRepostsFrom") ?? []
         let seen = d.stringArray(forKey: "seenPosts") ?? []
-        seenPostUris = seen
-        seenLookup = Set(seen)
+        history = SeenPostHistory(seen, capacity: Self.seenPostsMax)
+        videoAutoplay = d.object(forKey: "videoAutoplay") as? Bool ?? true
+        videoAutoscroll = d.bool(forKey: "videoAutoscroll")
         flowAutoscroll = d.object(forKey: "flowAutoscroll") as? Bool ?? false
         // account-scoped defaults; loadAccountScoped() re-reads once the DID is known
         cardView = .full
@@ -323,6 +384,7 @@ final class AppSettings {
     }
 
     private func loadAccountScoped() {
+        hidesReadPosts = !d.bool(forKey: key("showReadPosts"))
         cardView = CardViewMode(rawValue: d.string(forKey: key("cardView")) ?? "") ?? .full
         nsfw = NsfwPreference(rawValue: d.string(forKey: key("nsfw")) ?? "") ?? .blurred
         activeBoardUri = d.string(forKey: key("activeBoard"))
@@ -330,10 +392,15 @@ final class AppSettings {
         // Missing key → first launch for this account: Following + For You. An explicit empty
         // array is still treated as "use defaults" so upgrades from older builds that never
         // wrote a mix land on the new home split.
-        if let data = d.data(forKey: key("feedMix")),
-           let mix = try? JSONDecoder().decode([FeedMixEntry].self, from: data),
-           !Self.sanitized(mix).isEmpty {
-            feedMix = Self.migrated(Self.sanitized(mix))
+        func restoredMix(_ name: String) -> [FeedMixEntry]? {
+            guard let data = d.data(forKey: key(name)),
+                  let mix = try? JSONDecoder().decode([FeedMixEntry].self, from: data) else { return nil }
+            // A legacy URI and its replacement can resolve to the same feed.
+            let clean = Self.sanitized(mix, migrate: true)
+            return clean.isEmpty ? nil : clean
+        }
+        if let mix = restoredMix("feedMix") {
+            feedMix = mix
             feedMixEnabled = d.object(forKey: key("feedMixEnabled")) as? Bool ?? true
         } else {
             feedMix = BuiltinFeeds.defaultHomeMix
@@ -342,10 +409,8 @@ final class AppSettings {
             d.set(true, forKey: key("feedMixEnabled"))
         }
 
-        if let data = d.data(forKey: key("onePostMix")),
-           let mix = try? JSONDecoder().decode([FeedMixEntry].self, from: data),
-           !Self.sanitized(mix).isEmpty {
-            onePostMix = Self.migrated(Self.sanitized(mix))
+        if let mix = restoredMix("onePostMix") {
+            onePostMix = mix
         } else {
             // Never customized, or still on the old "follow Home" empty mix → Videos For You.
             onePostMix = BuiltinFeeds.defaultOnePostMix
@@ -373,8 +438,8 @@ final class AppSettings {
     /// otherwise. Never empty — there is always something to read.
     var activeFeeds: [FeedMixEntry] {
         guard feedMixEnabled else { return [FeedMixEntry(source: selectedFeed)] }
-        let on = feedMix.filter { $0.weight > 0 }
-        return on.isEmpty ? [FeedMixEntry(source: selectedFeed)] : on
+        // All assignments go through apply, account migration or the built-in defaults.
+        return feedMix.isEmpty ? [FeedMixEntry(source: selectedFeed)] : feedMix
     }
 
     /// The feeds a channel is reading. One post at a time follows Home's until you pick feeds
@@ -383,13 +448,12 @@ final class AppSettings {
         switch channel {
         case .home: return activeFeeds
         case .onePost:
-            let own = Self.sanitized(onePostMix)
-            return own.isEmpty ? activeFeeds : own
+            return onePostHasOwnFeeds ? onePostMix : activeFeeds
         }
     }
 
-    /// True once one-post mode has feeds of its own rather than following Home.
-    var onePostHasOwnFeeds: Bool { !Self.sanitized(onePostMix).isEmpty }
+    /// Text Only changes the presentation, never the chosen sources.
+    var onePostHasOwnFeeds: Bool { !onePostMix.isEmpty }
 
     /// Puts one-post mode back on Home's feeds.
     func matchHomeFeeds() { onePostMix = [] }
@@ -401,10 +465,7 @@ final class AppSettings {
 
     /// The slice of this channel's feed the one takes, as a percentage of the whole.
     func percent(of feed: FeedSource, in channel: FeedChannel = .home) -> Int {
-        let entries = activeFeeds(for: channel)
-        let total = entries.reduce(0) { $0 + $1.weight }
-        guard total > 0, let weight = entries.first(where: { $0.source.id == feed.id })?.weight else { return 0 }
-        return Int((Double(weight) * 100 / Double(total)).rounded())
+        FeedShares(activeFeeds(for: channel)).percent(feed)
     }
 
     /// − / +. Zero switches the feed off; switching one on gives it the same weight as
@@ -459,27 +520,25 @@ final class AppSettings {
     /// Drops anything a half-written or migrated mix could leave behind — duplicate
     /// sources, feeds that were switched off, weights out of range — so a bad entry can't
     /// skew the split or show a feed twice.
-    private static func sanitized(_ mix: [FeedMixEntry]) -> [FeedMixEntry] {
+    private static func sanitized(_ mix: [FeedMixEntry], migrate: Bool = false) -> [FeedMixEntry] {
         var seen = Set<String>()
         return mix.compactMap { entry in
-            guard entry.weight > 0, seen.insert(entry.source.id).inserted else { return nil }
-            var source = entry.source
-            source.label = source.kind == .custom
-                ? FeedSource.cleanLabel(source.label)
-                : source.label
+            guard entry.weight > 0 else { return nil }
+            let source = migrate ? migratedSource(entry.source) : cleanedSource(entry.source)
+            guard seen.insert(source.id).inserted else { return nil }
             return FeedMixEntry(source: source, weight: entry.weight)
         }
     }
 
     /// Bluesky Discover → spacecowboy For You; strip emoji left in older saved labels.
-    private static func migrated(_ mix: [FeedMixEntry]) -> [FeedMixEntry] {
-        mix.map { FeedMixEntry(source: migratedSource($0.source), weight: $0.weight) }
-    }
-
     private static func migratedSource(_ source: FeedSource) -> FeedSource {
         if source.uri == BuiltinFeeds.legacyDiscoverURI {
             return BuiltinFeeds.forYou
         }
+        return cleanedSource(source)
+    }
+
+    private static func cleanedSource(_ source: FeedSource) -> FeedSource {
         var source = source
         if source.kind == .custom {
             source.label = FeedSource.cleanLabel(source.label)
@@ -488,17 +547,13 @@ final class AppSettings {
     }
 
     func markSeen(_ uri: String) {
-        guard seenLookup.insert(uri).inserted else { return }
-        seenPostUris.append(uri)
+        if history.insert(uri) { scheduleSeenPersist() }
     }
 
-    /// Whether this post has been read. Untracked — see `seenLookup`.
-    func hasSeen(_ uri: String) -> Bool { seenLookup.contains(uri) }
+    func hasSeen(_ uri: String) -> Bool { history.members.contains(uri) }
 
     func clearSeen() {
-        seenLookup = []
-        seenPostUris = []
-        hideSeen = false
+        history = SeenPostHistory([], capacity: Self.seenPostsMax)
         seenPersistTask?.cancel()
         seenPersistTask = nil
         d.set([] as [String], forKey: "seenPosts")
@@ -511,5 +566,37 @@ final class AppSettings {
             guard !Task.isCancelled else { return }
             d.set(seenPostUris, forKey: "seenPosts")
         }
+    }
+}
+
+/// FIFO of distinct post URIs. Only persistence needs a linearized copy.
+struct SeenPostHistory {
+    let capacity: Int
+    private var ring: [String] = []
+    private var head = 0
+    private(set) var members = Set<String>()
+
+    init(_ values: [String], capacity: Int) {
+        precondition(capacity > 0)
+        self.capacity = capacity
+        for uri in values { insert(uri) }
+    }
+
+    @discardableResult
+    mutating func insert(_ uri: String) -> Bool {
+        guard members.insert(uri).inserted else { return false }
+        if ring.count == capacity {
+            members.remove(ring[head])
+            ring[head] = uri
+            head = (head + 1) % capacity
+        } else {
+            ring.append(uri)
+        }
+        return true
+    }
+
+    var ordered: [String] {
+        guard head != 0 else { return ring }
+        return Array(ring[head...] + ring[..<head])
     }
 }

@@ -1,11 +1,29 @@
 import SwiftUI
 
+struct ConversationInbox {
+    private(set) var requests: [ConvoView] = []
+    private(set) var accepted: [ConvoView] = []
+    var isEmpty: Bool { requests.isEmpty && accepted.isEmpty }
+
+    init(_ conversations: [ConvoView] = []) {
+        for convo in conversations {
+            if convo.status == "request" { requests.append(convo) }
+            else { accepted.append(convo) }
+        }
+    }
+
+    mutating func remove(id: String) {
+        requests.removeAll { $0.id == id }
+        accepted.removeAll { $0.id == id }
+    }
+}
+
 /// The DM inbox: conversations, message requests waiting to be accepted, a way to start a new
 /// one, and the setting that decides who can send you a request in the first place.
 struct ChatListScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
-    @State private var convos: [ConvoView] = []
+    @State private var convos = ConversationInbox()
     @State private var loading = false
     @State private var error: String?
     @State private var showingNewMessage = false
@@ -64,9 +82,8 @@ struct ChatListScreen: View {
         router.push(.convo(id: convo.id, title: peerName(convo)))
     }
 
-    private var requests: [ConvoView] { convos.filter { $0.status == "request" } }
-    private var accepted: [ConvoView] { convos.filter { $0.status != "request" } }
-    private var shown: [ConvoView] { inbox == .requests ? requests : accepted }
+    private var requests: [ConvoView] { convos.requests }
+    private var shown: [ConvoView] { inbox == .requests ? requests : convos.accepted }
 
     private var list: some View {
         VStack(spacing: 0) {
@@ -192,7 +209,7 @@ struct ChatListScreen: View {
                 Text("No one").tag("none")
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: "ellipsis.circle").rotationEffect(.degrees(90))
         }
         .accessibilityLabel("Who can message you")
     }
@@ -215,7 +232,7 @@ struct ChatListScreen: View {
         working.insert(convo.id)
         defer { working.remove(convo.id) }
         try? await session.withChatRetry { t in try await BskyAPI.leaveConvo(t, convoId: convo.id) }
-        convos.removeAll { $0.id == convo.id }
+        convos.remove(id: convo.id)
         if requests.isEmpty { inbox = .messages }
     }
 
@@ -224,7 +241,8 @@ struct ChatListScreen: View {
         loading = true
         defer { loading = false }
         do {
-            convos = try await session.withChatRetry { t in try await BskyAPI.listConvos(t) }.convos
+            let page = try await session.withChatRetry { t in try await BskyAPI.listConvos(t) }
+            convos = ConversationInbox(page.convos)
             error = nil
         } catch {
             self.error = friendlyError(error)
@@ -357,7 +375,8 @@ struct ConvoScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     /// Who you're talking to, for the header.
     @State private var peer: ProfileViewBasic?
-    @State private var messages: [MessageView] = []
+    @State private var transcript = ChatTranscript()
+    private var messages: [MessageView] { transcript.messages }
     @State private var text = ""
     @State private var sending = false
     @State private var error: String?
@@ -390,17 +409,16 @@ struct ConvoScreen: View {
             ToolbarItem(placement: .principal) { header }
         }
         .safeAreaInset(edge: .bottom) { composer }
-        .task {
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else { return }
             await loadPeer()
-            guard await load() else { return }
+            guard !Task.isCancelled, await load(), !Task.isCancelled else { return }
             try? await session.withChatRetry { t in try await BskyAPI.updateRead(t, convoId: convoId) }
-            // Poll for new messages while the conversation is open. Quiet conversations
-            // and a backgrounded app back off — the convo catches up the moment you're back.
+            // Scene changes cancel the sleep and refresh immediately on return.
             var quietPolls = 0
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(scenePhase == .active ? (quietPolls >= 3 ? 12 : 6) : 15))
+                try? await Task.sleep(for: .seconds(quietPolls >= 3 ? 12 : 6))
                 guard !Task.isCancelled else { return }
-                guard scenePhase == .active else { continue }
                 let before = messages.count
                 guard await load() else { return }
                 quietPolls = messages.count > before ? 0 : quietPolls + 1
@@ -514,7 +532,7 @@ struct ConvoScreen: View {
     /// The message this one replies to, when it's still in the loaded page.
     private func repliedMessage(_ msg: MessageView) -> MessageView? {
         guard let id = msg.replyTo?.messageId else { return nil }
-        return messages.first { $0.id == id }
+        return transcript.message(id: id)
     }
 
     private func toggleReaction(_ msg: MessageView, value: String) async {
@@ -575,7 +593,8 @@ struct ConvoScreen: View {
             let page = try await session.withChatRetry { [convoId] t in
                 try await BskyAPI.messages(t, convoId: convoId)
             }
-            messages = page.messages
+            guard !Task.isCancelled else { return false }
+            if messages != page.messages { transcript = ChatTranscript(page.messages) }
             return true
         } catch let failure as XRPCError where failure.status == 429 || failure.status == 503 {
             error = "Chat updates paused. Reopen this conversation later to resume."
@@ -595,7 +614,9 @@ struct ConvoScreen: View {
                 try await BskyAPI.sendMessage(t, convoId: convoId, text: body,
                                               quoting: nil, replyTo: replyId)
             }
-            messages.insert(sent, at: 0)
+            if transcript.message(id: sent.id) == nil {
+                transcript = ChatTranscript([sent] + messages)
+            }
             text = ""
             replyingTo = nil
         } catch {

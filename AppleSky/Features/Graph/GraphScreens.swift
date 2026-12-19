@@ -30,7 +30,7 @@ struct PostFeedScreen: View {
             } else {
                 MasonryGrid(items: posts,
                             estimatedHeight: { item, w in
-                                PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
+                                PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
                             },
                             onReachEnd: { Task { await loadMore() } }) { item, width in
                     PostCardView(item: item, width: width)
@@ -300,7 +300,7 @@ struct ListScreen: View {
                 ShareLink(item: url) { Label("Share list", systemImage: "square.and.arrow.up") }
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: "ellipsis.circle").rotationEffect(.degrees(90))
         }
     }
 

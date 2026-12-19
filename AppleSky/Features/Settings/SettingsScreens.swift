@@ -6,6 +6,7 @@ struct SettingsScreen: View {
     @Environment(AppSettings.self) private var settings
 
     @State private var diskBytes = 0
+    @State private var choosingAccent = false
     @State private var copiedVersion = false
     @State private var clearing = false
     @State private var confirmClearAll = false
@@ -27,23 +28,69 @@ struct SettingsScreen: View {
             }
 
             Section("Appearance") {
-                Picker("Theme", selection: $settings.theme) {
-                    ForEach(ThemeMode.allCases, id: \.self) { Text($0.label).tag($0) }
-                }
-                Picker("Accent color", selection: $settings.accent) {
-                    ForEach(AppAccent.allCases, id: \.self) { accent in
-                        Label {
-                            Text(accent.label)
-                        } icon: {
-                            Image(systemName: "circle.fill")
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(accent.color)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Theme").accessibilityHidden(true)
+                    Picker("Theme", selection: $settings.theme) {
+                        ForEach(ThemeMode.allCases, id: \.self) { mode in
+                            Text(mode.label).tag(mode)
                         }
-                        .tag(accent)
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityHint("Auto follows your device appearance.")
+                    .accessibilityIdentifier("theme-mode")
                 }
-                .pickerStyle(.menu)
+                .padding(.vertical, 4)
+                Toggle(isOn: $settings.textOnly) {
+                    Text("Text Only")
+                    Text("Hide photos and videos while keeping their posts.")
+                }
+                .accessibilityIdentifier("text-only")
+                Button {
+                    choosingAccent = true
+                } label: {
+                    HStack {
+                        Text("Accent color")
+                        Spacer()
+                        Circle().fill(settings.accent.color).frame(width: 18, height: 18)
+                        Text(settings.accent.label).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("accent-color")
+                .popover(isPresented: $choosingAccent) {
+                    // Native menus template their icons with the selected tint.
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(AppAccent.allCases, id: \.self) { accent in
+                                Button {
+                                    settings.accent = accent
+                                    choosingAccent = false
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Circle().fill(accent.color).frame(width: 18, height: 18)
+                                            .overlay(Circle().strokeBorder(.primary.opacity(0.12)))
+                                        Text(accent.label)
+                                        Spacer()
+                                        if settings.accent == accent {
+                                            Image(systemName: "checkmark").foregroundStyle(accent.color)
+                                        }
+                                    }
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(accent.label)
+                                .accessibilityAddTraits(settings.accent == accent ? .isSelected : [])
+                            }
+                        }
+                        .padding(.horizontal, 20).padding(.vertical, 6)
+                    }
+                    .frame(width: 240, height: 320)
+                    .presentationCompactAdaptation(.popover)
+                }
             }
 
             Section {
@@ -62,12 +109,13 @@ struct SettingsScreen: View {
                         })) {
                         ForEach(ThreadSort.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
+                    .menuOrder(.fixed)
                 }
             } header: {
                 Text("Preferences")
             } footer: {
                 if session.isLoggedIn, threadSort == .hotness {
-                    Text("Replies appear in the order Bluesky sends them.")
+                    Text("For You shows replies in the order Bluesky sends them. Choose Most liked to see replies with the most likes first.")
                 }
             }
 
@@ -164,7 +212,6 @@ struct SettingsScreen: View {
         // The reader's own DeepL key is data too — "clear all data" means it.
         DeepL.saveKey(nil)
         BoardsStore.shared.reset()
-        SavedThreadsStore.shared.reset()
         diskBytes = ImageLoader.diskUsageBytes()
     }
 }
@@ -215,7 +262,9 @@ struct FeedManagerScreen: View {
             }
 
             Section("Mix") {
-                ForEach(settings.activeFeeds(for: channel), id: \.source.id) { entry in
+                let mix = settings.activeFeeds(for: channel)
+                let shares = FeedShares(mix)
+                ForEach(mix, id: \.source.id) { entry in
                     let share = Binding(
                         get: { settings.share(of: entry.source, in: channel) },
                         set: { settings.setShare($0, for: entry.source, in: channel) }
@@ -224,7 +273,7 @@ struct FeedManagerScreen: View {
                         HStack {
                             Text(entry.source.label)
                             Spacer()
-                            Text("\(settings.percent(of: entry.source, in: channel))%")
+                            Text("\(shares.percent(entry.source))%")
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                         }
@@ -233,7 +282,7 @@ struct FeedManagerScreen: View {
             }
 
             Section("Your feeds") {
-                ForEach(feeds) { feed in
+                ForEach(session.isLoggedIn ? [BuiltinFeeds.trendingPosts] + feeds : feeds) { feed in
                     Button {
                         settings.toggleFeed(feed, in: channel)
                     } label: {

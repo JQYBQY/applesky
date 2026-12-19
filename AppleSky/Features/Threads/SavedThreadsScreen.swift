@@ -1,172 +1,1049 @@
 import SwiftUI
 
-/// Saved posts as a forum: one row per thread, bumped to the top by its most recent reply.
-/// The left pane of `HomePager` (swipe right from the feed), and a pushed screen from Boards.
-struct SavedThreadsScreen: View {
-    /// As a pane it draws its own header and only loads once you swipe toward it; pushed
-    /// from Boards it uses the navigation bar and loads on appear.
-    var embedded = false
-    var isActive = true
+enum ForumFilter: String, CaseIterable {
+    case all = "All", watched = "Watched", upvoted = "Upvoted", unread = "Unread", pinned = "Pinned"
+}
 
-    @Environment(SessionStore.self) private var session
-    @Environment(Router.self) private var router
-    @State private var store = SavedThreadsStore.shared
+struct ForumFilterPicker: View {
+    @Binding var filter: ForumFilter
+    var discover = true
 
     var body: some View {
-        if embedded {
-            body(embedded: true)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    PaneHeader {
-                        Text("Threads")
-                            .font(.headline)
-                            .padding(.horizontal, 18)
-                            .frame(height: 38)
-                            .glassEffect(in: .capsule)
-                    }
-                }
-        } else {
-            body(embedded: false)
-                .navigationTitle("Threads")
-                .navigationBarTitleDisplayMode(.inline)
-        }
-    }
-
-    @ViewBuilder
-    private func body(embedded: Bool) -> some View {
-        Group {
-            if !session.isLoggedIn {
-                SignInPrompt(feature: "Saved threads")
-            } else if store.threads.isEmpty && store.isLoading {
-                ProgressView("Checking for new replies…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = store.error, store.threads.isEmpty {
-                ErrorRetryView(message: error) { await store.refresh(session: session) }
-            } else if store.threads.isEmpty {
-                RefreshablePlaceholder(refresh: { await store.refresh(session: session) }) {
-                    ContentUnavailableView("No saved threads", systemImage: "bookmark",
-                                           description: Text("Save a post to a board and it shows up here, bumped up whenever someone replies."))
-                }
-            } else {
-                list
+        Picker("Show threads", selection: $filter) {
+            ForEach(discover ? ForumFilter.allCases : [.all, .unread, .pinned], id: \.self) { option in
+                Text(option.rawValue).tag(option)
             }
         }
-        .task(id: "\(session.generation)-\(isActive)") {
-            guard isActive else { return }
-            await store.loadIfNeeded(session: session)
-        }
-    }
-
-    private var list: some View {
-        List {
-            ForEach(store.threads) { thread in
-                Button {
-                    store.markRead(thread)
-                    router.open(thread.root)
-                } label: {
-                    SavedThreadRow(thread: thread)
-                }
-                .buttonStyle(.plain)
-                .postZoomSource(thread.root.uri)
-                .listRowInsets(EdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14))
-                .contextMenu { PostContextMenu(post: thread.root) }
-            }
-            if store.isLoading {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                    Spacer()
-                }
-                .listRowSeparator(.hidden)
-            } else if store.savedCount > store.threads.count {
-                Text("Showing the \(store.threads.count) most recently saved of \(store.savedCount). The rest are on their boards.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .listRowSeparator(.hidden)
-            }
-        }
-        .listStyle(.plain)
-        .refreshable { await store.refresh(session: session) }
     }
 }
 
-/// One forum row: thumbnail, subject line, and the thread's activity on the right.
-private struct SavedThreadRow: View {
+/// Home includes public discovery. The standalone route stays watch-only.
+struct SavedThreadsScreen: View {
+    var embedded = false
+    var isActive = true
+    var paneFilter: Binding<ForumFilter>? = nil
+    @State private var standaloneFilter: ForumFilter = .all
+    @Environment(SessionStore.self) private var session
+
+    var body: some View {
+        Group {
+            if embedded {
+                content
+            } else {
+                content.navigationTitle("Watched Threads").navigationBarTitleDisplayMode(.inline)
+            }
+        }
+        .threadPostSurface()
+    }
+
+    @ViewBuilder private var content: some View {
+        if session.isLoggedIn, let watch = session.forum {
+            ForumPane(watch: watch, isActive: isActive, embedded: embedded, filter: paneFilter ?? $standaloneFilter)
+                .id(ObjectIdentifier(watch))
+        } else {
+            VStack {
+                SignInPrompt(feature: embedded ? "Forum" : "Watched Threads")
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+/// Split the original post once so the preview never repeats its title.
+struct ForumPreview {
+    let title: String
+    let excerpt: String
+
+    let items: [PostMedia.Item]
+
+    init(_ post: PostView, textOnly: Bool = false) {
+        // ForumVisibility has already checked the post. A viewable embed
+        // doesn't need to qualify for export or have a video poster.
+        items = textOnly ? [] : (PostMedia.from(post)?.items ?? []).filter {
+            $0.thumbURL != nil || $0.fullURL != nil || $0.playlistURL != nil
+        }
+        let text = PostImagePolicy.text(post.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            if !items.isEmpty || post.embed?.quotedRecord != nil {
+                title = ""
+            } else if textOnly, let media = PostMedia.source(post.embed) {
+                title = media.textAlternative(sensitive: ContentLabels.isNsfw(post))
+            } else {
+                title = post.forumSubject
+            }
+            excerpt = ""
+            return
+        }
+        // Prefer a written heading. A long single paragraph can lead with a sentence.
+        let end = text.firstIndex(where: \.isNewline) ?? text.endIndex
+        var split = end
+        if text[..<end].count > 90 {
+            for i in text[..<end].indices where ".?!。！？".contains(text[i]) {
+                let after = text.index(after: i)
+                if after < end, text[after].isWhitespace, text[..<i].count >= 12 {
+                    split = after
+                    break
+                }
+            }
+        }
+        title = String(text[..<split])
+        excerpt = text[split...].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+extension View {
+    /// Resolve a tap on the topic itself exactly once. Menu, vote and reply
+    /// buttons are siblings and keep their normal immediate response.
+    func forumTopicTaps(open: @escaping () -> Void, upvote: @escaping () -> Void) -> some View {
+        contentShape(Rectangle())
+            .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { result in
+                switch result {
+                case .first: upvote()
+                case .second: open()
+                }
+            })
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { open() }
+            .accessibilityAction(named: "Upvote") { upvote() }
+    }
+}
+
+struct ForumCount: View {
+    let count: Int
+    var body: some View {
+        Text(count > 0 ? compactCount(count) : "0")
+            .font(.footnote.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
+    }
+}
+
+struct SavedThreadRow<Options: View>: View {
     let thread: SavedThread
-
+    let unread: Bool
+    let pinned: Bool
+    let watch: ForumWatch
+    let ballot: ForumBallot
+    let discover: Bool
+    let tag: String?
+    let browse: (String) -> Void
+    let beforeVote: () -> Void
+    let openTopic: () -> Void
+    let reply: () -> Void
+    var communityLabel: String? = nil
+    @ViewBuilder let options: () -> Options
+    @State private var upvoteRequest = 0
+    @State private var revealedCID: String?
+    @Environment(SessionStore.self) private var session
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.colorScheme) private var scheme
     private var post: PostView { thread.root }
-    private var media: PostMedia? { PostMedia.from(post) }
+    private var interactions: InteractionStore { .shared }
+    private var liked: Bool { interactions.likeUri(for: post) != nil }
 
-    /// Forum subject line: first line of the post, its alt text, or a placeholder.
-    private var subject: String {
-        let text = post.text.split(separator: "\n").first.map(String.init)?
-            .trimmingCharacters(in: .whitespaces) ?? ""
-        if !text.isEmpty { return text }
-        if let alt = media?.items.first?.alt, !alt.isEmpty { return alt }
-        return media?.isVideo == true ? "Video post" : (media != nil ? "Image post" : "Post")
+    var body: some View {
+        let preview = ForumPreview(post, textOnly: settings.textOnly)
+        let hasContext = discover && (tag != nil || communityLabel != nil)
+        let mediaFirst = preview.title.isEmpty && !hasContext
+        let blurred = !preview.items.isEmpty && settings.nsfw == .blurred
+            && ContentLabels.isNsfw(post) && revealedCID != post.cid
+        VStack(alignment: .leading, spacing: 0) {
+            if hasContext {
+                HStack(spacing: 10) {
+                    if let communityLabel {
+                        Text(verbatim: communityLabel).lineLimit(1).foregroundStyle(.tint)
+                    }
+                    if let tag {
+                        Button { browse(tag) } label: { Text(verbatim: "#" + tag).lineLimit(1) }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                .font(.subheadline.weight(.medium)).padding(.leading, 16).padding(.trailing, 100).frame(minHeight: 44)
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                if !preview.title.isEmpty || pinned || unread {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if pinned {
+                            Image(systemName: "pin.fill").font(.footnote).foregroundStyle(.tint)
+                                .accessibilityLabel("Pinned")
+                        }
+                        if unread {
+                            Circle().fill(.tint).frame(width: 7, height: 7)
+                                .alignmentGuide(.firstTextBaseline) { _ in 9 }
+                                .accessibilityLabel("Unread")
+                        }
+                        if !preview.title.isEmpty {
+                            Text(verbatim: preview.title).font(.body.weight(unread ? .semibold : .regular))
+                                .foregroundStyle(Color.primary.opacity(unread || scheme == .light ? 1 : 0.84))
+                                .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.leading, 16).padding(.trailing, hasContext ? 16 : 100)
+                }
+                if !preview.excerpt.isEmpty {
+                    Text(verbatim: preview.excerpt)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 16)
+                }
+                if !preview.items.isEmpty {
+                    ForumMedia(items: preview.items, blurred: blurred)
+                } else if !settings.textOnly {
+                    linkPreview
+                }
+                if let quoted = post.embed?.quotedRecord {
+                    QuotedPostCard(record: quoted)
+                        .padding(.horizontal, 16)
+                        .padding(.top, mediaFirst && preview.items.isEmpty ? 44 : 0)
+                }
+            }
+            .padding(.top, hasContext || (mediaFirst && !pinned && !unread) ? 0 : 16).padding(.bottom, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .multilineTextAlignment(.leading)
+            .forumTopicTaps(open: {
+                if blurred { revealedCID = post.cid } else { openTopic() }
+            }, upvote: upvote)
+            .accessibilityIdentifier("forum-thread")
+            let layout = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                                  : AnyLayout(HStackLayout(spacing: 0))
+            layout {
+                metadata.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .forumTopicTaps(open: openTopic, upvote: upvote)
+                HStack(spacing: 0) {
+                    if size >= .xxLarge { Spacer() }
+                    if discover {
+                        ForumVotes(post: post, watch: watch, ballot: ballot, beforeVote: beforeVote,
+                                   upvoteRequest: upvoteRequest)
+                    } else {
+                        Button {
+                            Task { await interactions.toggleLike(post: post, session: session) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: liked ? "heart.fill" : "heart")
+                                ForumCount(count: interactions.likeCount(for: post))
+                            }
+                            .foregroundStyle(liked ? Color.pink : Color.secondary)
+                            .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(liked ? "Unlike" : "Like")
+                    }
+                    Button(action: reply) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrowshape.turn.up.left")
+                            ForumCount(count: thread.replyCount)
+                        }
+                        .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .disabled(post.viewer?.replyDisabled == true)
+                    .accessibilityLabel("Reply")
+                    .accessibilityValue("\(thread.replyCount) replies")
+                    .accessibilityHint("Reply to the original post")
+                    .accessibilityIdentifier("forum-reply")
+                }
+                .font(.system(size: 19))
+                .buttonStyle(.plain)
+                .layoutPriority(1)
+            }
+            .padding(.leading, 16).padding(.trailing, 9).padding(.bottom, 10)
+            Rectangle().fill(Color(white: scheme == .dark ? 0.105 : 0.94)).frame(height: 8)
+        }
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: 0) {
+                WatchButton(post: post)
+                options()
+            }
+            .background { if mediaFirst { Capsule().fill(.regularMaterial) } }
+            .padding(.trailing, 6).padding(.top, mediaFirst ? 6 : 2)
+        }
+        .onChange(of: settings.nsfw) { revealedCID = nil }
+    }
+
+    private func upvote() {
+        guard !liked else { return }
+        if discover {
+            upvoteRequest += 1
+        } else {
+            Task {
+                guard !liked else { return }
+                await interactions.toggleLike(post: post, session: session)
+            }
+        }
+    }
+
+    private var metadata: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: "@" + post.author.handle)
+                .font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.tail)
+            if thread.lastActivity != .distantPast {
+                Label(relativeTime(thread.lastActivity), systemImage: "clock")
+                    .font(.footnote).lineLimit(1).minimumScaleFactor(0.8)
+                    .accessibilityLabel("Last activity \(relativeTime(thread.lastActivity))")
+            }
+        }
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var linkPreview: some View {
+        if let link = PostImagePolicy.link(post), let thumb = link.thumb, let url = URL(string: thumb),
+           PostImagePolicy.allows(post), !ContentLabels.isNsfw(post) {
+            Color.secondary.opacity(0.07).aspectRatio(1.91, contentMode: .fit)
+                .overlay { CachedImage(url: url, targetWidth: 800) }.clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 16)
+        }
+    }
+}
+
+private struct ForumMedia: View {
+    let items: [PostMedia.Item]
+    let blurred: Bool
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(0..<((items.count + 1) / 2), id: \.self) { row in
+                let start = row * 2
+                HStack(spacing: 2) {
+                    tile(items[start])
+                    if start + 1 < items.count { tile(items[start + 1]) }
+                }
+            }
+        }
+        .blur(radius: blurred ? 26 : 0).clipped()
+        .accessibilityHidden(blurred)
+        .overlay { if blurred { BlurRevealLabel(prominent: true) } }
+    }
+
+    private func tile(_ item: PostMedia.Item) -> some View {
+        Color.secondary.opacity(0.07)
+            .aspectRatio(CGFloat(min(max(item.aspect, 0.5), 2.5)), contentMode: .fit)
+            .overlay {
+                GeometryReader { proxy in
+                    Group {
+                        if item.isVideo {
+                            FeedVideoView(item: item, width: proxy.size.width, blurred: blurred)
+                        } else {
+                            CachedImage(url: item.thumbURL ?? item.fullURL,
+                                        targetWidth: proxy.size.width, contentMode: .fit)
+                        }
+                    }
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+            }
+            .clipped()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: item.alt.flatMap { $0.isEmpty ? nil : $0 } ?? (item.isVideo ? "Video" : "Image")))
+    }
+}
+
+/// Private, account-local membership. Saving to a board is deliberately independent.
+struct WatchButton: View {
+    let post: PostView
+    var overMedia = false
+    var timeline = false
+    var beforeLogin: () -> Void = {}
+    @Environment(SessionStore.self) private var session
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        let root = post.forumRoot
+        let watched = session.forum?.contains(root) == true
+        Button {
+            guard session.isLoggedIn, let watch = session.forum else {
+                beforeLogin(); router.showingLogin = true; return
+            }
+            watch.setWatched(!watch.contains(root), for: watch.ticket(root),
+                             baseline: ForumActivity(reply: root, at: Date()))
+        } label: {
+            Image(systemName: watched ? "bell.fill" : "bell")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(overMedia ? Color.white : (watched ? Color.accentColor : .secondary))
+                .frame(width: 34, height: timeline ? 30 : 34)
+                .background(Color.black.opacity(overMedia ? 0.58 : 0), in: Circle())
+                .frame(width: timeline ? 36 : 44, height: timeline ? 30 : 44).contentShape(Rectangle())
+                .padding(.vertical, timeline ? -3 : 0)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(watched ? "Unwatch thread" : "Watch thread")
+        .accessibilityHint(watched ? "Stop tracking replies without changing board saves" : "Follow replies in Forum")
+    }
+}
+
+private struct ForumTopic: Identifiable, Equatable {
+    let thread: SavedThread
+    let snapshot: ForumWatch.Snapshot
+    var id: String { thread.id }
+    var rank: ForumRank {
+        let stamp = thread.lastActivity.timeIntervalSince1970
+        return ForumRank(id: id, reply: thread.latestReply == nil ? nil : stamp, created: stamp, count: thread.replyCount)
+    }
+}
+
+private struct ForumPane: View {
+    let watch: ForumWatch
+    let isActive: Bool
+    let embedded: Bool
+    @Environment(SessionStore.self) private var session
+    @Environment(Router.self) private var router
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.scenePhase) private var phase
+    @State private var topics: [String: ForumTopic] = [:]
+    var preload = MediaPreloader()
+    @State private var listWidth: CGFloat = 0
+    @State private var unavailable = Set<String>()
+    @State private var loading = false
+    @State private var failed = false
+    @State private var generation = UUID()
+    @Binding var filter: ForumFilter
+    @State private var most = false
+    @State private var discovery = ForumDiscovery()
+    @State private var ballot = ForumBallot()
+    @State private var community: String?
+    @State private var sort: ForumOrder = .mix
+    @State private var submitted = ""
+    @State private var communitiesOpen = false
+    @State private var communityAction: CommunityAction?
+    @State private var explain = false
+    // Keep the tapped row under the user's finger so a vote can be undone.
+    @State private var heldOrder: [String] = []
+    private struct Request: Equatable {
+        let scope: ForumScope?
+        let mode: NsfwPreference
+    }
+    @State private var searching = false
+    @State private var query = ""
+    @State private var visibility = ForumVisibility([])
+    @State private var loadedMode: NsfwPreference?
+    @FocusState private var typing: Bool
+
+    private var active: Bool { isActive && phase == .active && session.forum === watch && (!embedded || router.tab == .home) }
+    private var displayed: [ForumTopic] {
+        guard loadedMode == settings.nsfw else { return [] }
+        return topics.values.filter { item in
+            watch.current(item.snapshot.ticket) && watch.contains(item.id) && allowed(item.thread.root)
+                && (item.thread.latestReply.map(allowed) ?? true)
+        }
+    }
+    private var exploring: Bool { embedded && (filter == .all || filter == .upvoted) }
+    private var scope: ForumScope {
+        if filter == .upvoted { return ForumScope(favoritesOnly: true) }
+        return ForumScope(tag: community, search: submitted, joined: community == nil ? watch.interests.joined : [])
+    }
+    private var remote: [SavedThread] {
+        guard exploring, discovery.scope == scope else { return [] }
+        return discovery.threads.filter { discovery.policy.allows($0.root, settings: settings) }
+    }
+
+    private func tags(_ post: PostView) -> [String] {
+        ForumCommunity.tags(post)
+    }
+
+    /// Search the visible, in-memory conversation as well as the latest reply.
+    /// A new comment should never bury an older solution in watched search.
+    private func matches(_ topic: ForumTopic, _ needle: String) -> Bool {
+        if topic.thread.matches(needle) { return true }
+        guard let tree = watch.conversation(topic.snapshot.ticket, mode: settings.nsfw.rawValue) else { return false }
+        var remaining = tree.tree.replies ?? []
+        var seen = Set<String>()
+        while let node = remaining.popLast() {
+            guard let snapshot = node.post, snapshot.forumRoot == topic.id,
+                  !tree.hidden.contains(snapshot.uri), seen.insert(snapshot.uri).inserted else { continue }
+            let post = InteractionStore.shared.currentVersion(of: snapshot)
+            guard allowed(post) else { continue }
+            if post.text.localizedCaseInsensitiveContains(needle) ||
+                ("@" + post.author.handle).localizedCaseInsensitiveContains(needle) ||
+                PostLinks.urls(in: post).contains(where: { $0.absoluteString.localizedCaseInsensitiveContains(needle) }) { return true }
+            remaining.append(contentsOf: node.replies ?? [])
+        }
+        return false
+    }
+
+    private var filtered: [SavedThread] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !embedded {
+            return displayed.filter { topic in
+                if filter == .unread && !watch.isUnread(topic.id) { return false }
+                if filter == .pinned && !watch.isPinned(topic.id) { return false }
+                return self.matches(topic, needle)
+            }.sorted { most ? ForumRank.most($0.rank, $1.rank) : ForumRank.latest($0.rank, $1.rank) }.map(\.thread)
+        }
+        let joined = Set(watch.interests.joined)
+        var threads: [String: SavedThread] = [:]
+        let matches = remote
+        let remoteIDs = community != nil || !submitted.isEmpty ? Set(matches.lazy.map(\.id)) : []
+        let interests = watch.interests
+        for item in displayed {
+            if filter == .unread && !watch.isUnread(item.id) { continue }
+            if filter == .pinned && !watch.isPinned(item.id) { continue }
+            if filter == .upvoted && (interests.votes[item.id] != 1 || InteractionStore.shared.likeUri(for: item.thread.root) == nil) { continue }
+            if let community, filter == .all, !tags(item.thread.root).contains(community), !remoteIDs.contains(item.id) { continue }
+            if self.matches(item, needle) || (!submitted.isEmpty && submitted == needle && remoteIDs.contains(item.id)) {
+                threads[item.id] = item.thread
+            }
+        }
+        for thread in matches where threads[thread.id] == nil {
+            let post = thread.root
+            if filter == .upvoted && (interests.votes[post.uri] != 1 || InteractionStore.shared.likeUri(for: post) == nil) { continue }
+            if watch.contains(post.uri) && unavailable.contains(post.uri) { continue }
+            if thread.matches(needle) || (!submitted.isEmpty && submitted == needle && filter != .upvoted) {
+                threads[thread.id] = thread
+            }
+        }
+        if !heldOrder.isEmpty && Set(heldOrder) == Set(threads.keys) {
+            return heldOrder.compactMap { threads[$0] }
+        }
+        let candidates = threads.values.map { thread in
+            let post = thread.root
+            return ForumCandidate(id: thread.id,
+                created: thread.created,
+                activity: thread.lastActivity, likes: InteractionStore.shared.likeCount(for: post),
+                replies: thread.replyCount, watched: watch.contains(thread.id),
+                joined: !joined.isEmpty && tags(post).contains(where: joined.contains),
+                vote: InteractionStore.shared.likeUri(for: post) == nil && !ballot.mine.contains(thread.id)
+                    ? interests.votes[thread.id] ?? 0 : 0,
+                downvotes: ballot.count(thread.id))
+        }
+        let ordered = ForumCandidate.ordered(candidates, by: sort)
+        if sort == .mix && !heldOrder.isEmpty {
+            let previous = Set(heldOrder)
+            return (heldOrder + ordered.filter { !previous.contains($0) }).compactMap { threads[$0] }
+        }
+        return ordered.compactMap { threads[$0] }
+    }
+
+    private func browse(_ tag: String?) {
+        filter = .all
+        community = tag
+        query = ""
+        submitted = ""
+        searching = false
+    }
+
+    private var suggestionTags: [String] {
+        var groups: [String: Int] = [:]
+        for thread in remote { for tag in tags(thread.root) { groups[tag, default: 0] += 1 } }
+        for topic in displayed { for tag in tags(topic.thread.root) { groups[tag, default: 0] += 1 } }
+        return groups.keys.sorted { a, b in
+            let left = groups[a] ?? 0, right = groups[b] ?? 0
+            return left == right ? a < b : left > right
+        }
+    }
+
+    private var discoveryControls: some View {
+        HStack(spacing: 10) {
+            Button { communitiesOpen = true } label: {
+                Image(systemName: "person.3.fill").frame(width: 36, height: 40)
+            }
+            .accessibilityLabel("Browse communities")
+            if let community, filter == .all {
+                Button { browse(nil) } label: {
+                    HStack(spacing: 5) {
+                        Text(verbatim: "#" + community).lineLimit(1)
+                        Image(systemName: "xmark.circle.fill").font(.caption)
+                    }
+                }.accessibilityHint("Return to all discussions")
+                Spacer(minLength: 0)
+                let member = watch.interests.joined.contains(community)
+                Button(member ? "Following" : "Follow") { watch.toggleCommunity(community) }
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    .tint(member ? Color.secondary : .accentColor)
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        Button { communitiesOpen = true } label: {
+                            Text(filter == .all ? "Communities" : filter.rawValue)
+                                .foregroundStyle(.primary)
+                        }
+                        ForEach(watch.interests.joined, id: \.self) { tag in
+                            Button { browse(tag) } label: {
+                                Text(verbatim: "#" + tag).padding(.horizontal, 11).padding(.vertical, 6)
+                                    .background(.tint.opacity(0.10), in: Capsule())
+                            }
+                        }
+                    }.frame(minHeight: 40)
+                }
+                .scrollIndicators(.hidden)
+            }
+            Button {
+                let tag = filter == .all ? community : nil
+                router.composeRequest = ComposeRequest(initialText: tag.map { "#\($0) " } ?? "", watchNewTopic: true)
+            } label: {
+                Image(systemName: "square.and.pencil").font(.body).frame(width: 36, height: 40)
+            }
+            .accessibilityLabel("Start a discussion")
+            .accessibilityHint("Compose a public Bluesky post and watch its replies.")
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 12)
+    }
+
+    private var orderMenu: some View {
+        Menu {
+            Picker("Sort discussions", selection: $sort) {
+                ForEach(ForumOrder.allCases, id: \.self) { option in
+                    Label(option.rawValue, systemImage: option.icon).tag(option)
+                }
+            }
+            Divider()
+            Button("How Forum works", systemImage: "info.circle") { explain = true }
+        } label: {
+            Image(systemName: sort.icon).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Sort discussions")
+        .accessibilityValue(sort.rawValue)
+    }
+
+    private var header: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button {
+                    searching.toggle(); typing = searching
+                    if !searching { query = ""; submitted = "" }
+                } label: {
+                    Image(systemName: searching ? "xmark" : "magnifyingglass").frame(width: 44, height: 44)
+                }.accessibilityLabel(searching ? "Close search" : "Search threads")
+                if loading || (exploring && discovery.busy) { ProgressView().controlSize(.small) }
+                Spacer()
+                if embedded {
+                    orderMenu
+                } else {
+                    Button { most.toggle() } label: {
+                        Image(systemName: most ? "trophy.fill" : "trophy").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(most ? "Show latest replies" : "Show most replies")
+                    .accessibilityAddTraits(most ? .isSelected : [])
+                }
+                Menu {
+                    if !embedded {
+                        Picker("Sort by", selection: $most) {
+                            Label("Latest replies", systemImage: "clock").tag(false)
+                            Label("Most replies", systemImage: "trophy").tag(true)
+                        }
+                        Divider()
+                    }
+                    Button("Mark all read", systemImage: "checkmark.circle") {
+                        watch.markSeen(displayed.map(\.snapshot))
+                    }.disabled(loading || !displayed.contains { watch.isUnread($0.id) })
+                    if embedded {
+                        Button("Watched Threads", systemImage: "bell") { router.push(.savedThreads) }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").fontWeight(.semibold).frame(width: 44, height: 44)
+                }.accessibilityLabel(embedded ? "Forum tools" : "Watch list tools")
+            }
+            .font(.system(size: 20))
+            .overlay {
+                if !embedded {
+                    Menu {
+                        ForumFilterPicker(filter: $filter, discover: false)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(filter.rawValue).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                            Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
+                        }
+                        .foregroundStyle(.primary).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .padding(.horizontal, 88)
+                }
+            }
+            .padding(.horizontal, 8)
+            .homeSideControls(enabled: embedded)
+            if embedded { discoveryControls }
+            if searching {
+                TextField(embedded && filter == .all ? "Search discussions on Bluesky" : "Search posts or authors", text: $query)
+                    .textFieldStyle(.roundedBorder).submitLabel(.search)
+                    .onSubmit {
+                        if embedded && filter == .all { submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    }
+                    .onChange(of: query) { _, text in if text.isEmpty { submitted = "" } }
+                    .focused($typing).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .padding(.horizontal, 16).padding(.bottom, 10)
+            }
+            Divider()
+        }.threadPostSurface()
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            ZStack {
-                if let thumb = media?.items.first?.thumbURL {
-                    CachedImage(url: thumb, targetWidth: 110)
-                        .blur(radius: ContentLabels.isNsfw(post) ? 12 : 0)
-                } else {
-                    Rectangle().fill(.quaternary)
-                        .overlay {
-                            Image(systemName: "text.alignleft")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+        let rows = filtered
+        let voteRoots = embedded && active ? rows.map(\.id).sorted() : []
+        VStack(spacing: 0) {
+            header
+            List {
+                if watch.storageError {
+                    Text("Forum couldn’t read or save your watches, communities or votes.")
+                } else if failed {
+                    Button("Couldn’t refresh watched threads. Retry") { Task { await reload() } }
+                }
+                if embedded && (ballot.accountError || ballot.indexError) {
+                    Button(ballot.accountError ? "Couldn’t sync your votes. Retry" : "Downvote counts may be out of date. Retry") {
+                        Task { await ballot.refresh(voteRoots, watch: watch, session: session, force: true) }
+                    }
+                }
+                if exploring {
+                    if discovery.failed && !discovery.busy {
+                        Button("Some discussions couldn’t load. Retry") { Task { await fetch(refresh: true) } }
+                    } else if rows.isEmpty && !discovery.busy && !loading {
+                        if filter == .upvoted && watch.interests.favorites.isEmpty {
+                            ContentUnavailableView("No upvotes yet", systemImage: "arrow.up.circle",
+                                description: Text("Threads you upvote in Forum on this device will appear here."))
+                        } else {
+                            ContentUnavailableView("No matching discussions", systemImage: "bubble.left.and.bubble.right",
+                                description: Text("Try another search or start a discussion with the compose button."))
                         }
+                    }
+                } else if watch.isEmpty && !watch.storageError && !loading && !failed {
+                    ContentUnavailableView("No watched threads", systemImage: "bell",
+                        description: Text("Tap the bell on a post or reply to it. New replies move conversations to the top."))
+                } else if rows.isEmpty && !loading && !failed && (unavailable.isEmpty || filter != .all || !query.isEmpty) && !watch.storageError {
+                    Text(filter == .unread && query.isEmpty ? "You’re caught up" : "No matching threads").foregroundStyle(.secondary)
                 }
-            }
-            .frame(width: 54, height: 54)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(subject)
-                    .font(.subheadline.weight(thread.isNew ? .semibold : .regular))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                HStack(spacing: 4) {
-                    AvatarView(url: post.author.avatar, size: 14)
-                    Text(post.author.name)
-                        .lineLimit(1)
-                    if let board = thread.boards.first {
-                        Text("· \(board)")
-                            .lineLimit(1)
-                            .foregroundStyle(.tertiary)
+                ForEach(rows.enumerated(), id: \.element.id) { index, topic in
+                    row(topic, order: rows)
+                        .onChange(of: preload.trigger(index: index, count: rows.count, width: listWidth,
+                                                     layout: .forum, enabled: active && !communitiesOpen), initial: true) { _, trigger in
+                            preload.update(trigger) { rows[$0].root }
+                        }
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .postListRow(endsGroup: false)
+                }
+                if exploring && discovery.hasMore {
+                    Button("Load more discussions") { Task { await fetch(more: true) } }
+                        .disabled(discovery.busy).frame(maxWidth: .infinity, minHeight: 44)
+                }
+                if (filter == .watched || (filter == .all && community == nil)) && query.isEmpty {
+                    ForEach(unavailable.sorted().filter { watch.contains($0) }, id: \.self) { root in
+                        HStack {
+                            Text("Thread unavailable").foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Unwatch") { watch.setWatched(false, for: watch.ticket(root)) }.buttonStyle(.borderless)
+                        }.postListRow(endsGroup: false)
                     }
                 }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-
-                HStack(spacing: 6) {
-                    Label(thread.replyCount == 0 ? "No replies" : "\(thread.replyCount)",
-                          systemImage: "bubble.left")
-                    if let by = thread.lastReplyBy {
-                        Text("· \(by.name) replied \(relativeTime(thread.lastActivity))")
-                            .lineLimit(1)
-                    } else {
-                        Text("· \(relativeTime(thread.lastActivity))")
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(thread.isNew ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
             }
-
-            Spacer(minLength: 0)
-
-            if thread.isNew {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 8, height: 8)
-                    .padding(.top, 6)
-                    .accessibilityLabel("New replies")
+            .listStyle(.plain).forumListSurface().scrollDismissesKeyboard(.interactively)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
+            .onDisappear { preload.stop() }
+            .id("\(filter.rawValue)-\(community ?? "")-\(sort.rawValue)-\(submitted)")
+            .refreshable {
+                async let publicTopics: Void = fetch(refresh: true)
+                await reload()
+                await publicTopics
+                if embedded && active {
+                    await ballot.refresh(filtered.map(\.id), watch: watch, session: session, force: true)
+                }
             }
         }
-        .contentShape(Rectangle())
+        .environment(\.feedPlaybackActive, active && !communitiesOpen)
+        .task(id: voteRoots) {
+            guard !voteRoots.isEmpty else { return }
+            await ballot.refresh(voteRoots, watch: watch, session: session)
+        }
+        .sheet(isPresented: $communitiesOpen, onDismiss: {
+            defer { communityAction = nil }
+            guard session.forum === watch, let action = communityAction else { return }
+            switch action {
+            case .topic(let uri): router.push(.forumTopic(uri: uri))
+            case .reply(let post): router.compose(replyingTo: post, forum: true)
+            case .compose(let group, let text):
+                router.composeRequest = ComposeRequest(initialText: text, watchNewTopic: true, community: group)
+            }
+        }) {
+            ForumCommunities(watch: watch, suggestions: suggestionTags, select: { browse($0) }) { action in
+                communityAction = action
+                communitiesOpen = false
+            }
+        }
+        .alert("How Forum works", isPresented: $explain) { Button("OK") {} } message: {
+            Text("Mixed rotates watched threads, popular posts, joined hashtags, recent activity and older ideas. Revisit shows the oldest results first. Score is Bluesky likes minus public Coves downvotes. A lock marks an old private downvote. Open Thread highlights to find past solutions and projects, or watch the discussion to follow new replies.")
+        }
+        .onChange(of: filter) { _, value in
+            heldOrder = []
+            if value != .all { community = nil; submitted = ""; query = "" }
+        }
+        .onChange(of: sort) { heldOrder = [] }
+        .onChange(of: query) { heldOrder = [] }
+        .task(id: Request(scope: active && exploring ? scope : nil, mode: settings.nsfw)) {
+            heldOrder = []
+            guard active && exploring else { discovery.invalidate(); return }
+            await fetch()
+        }
+        .task(id: "\(active)-\(watch.revision)-\(settings.nsfw.rawValue)") {
+            guard active else { generation = UUID(); loading = false; typing = false; return }
+            await reload(useCache: true)
+        }
+    }
+
+    private func row(_ thread: SavedThread, order: [SavedThread]) -> some View {
+        let post = thread.root
+        let pinned = watch.isPinned(thread.id)
+        let unread = watch.isUnread(thread.id)
+        let watching = watch.contains(thread.id)
+        let names = tags(post)
+        let tag = names.first { watch.interests.joined.contains($0) } ?? names.first
+        return SavedThreadRow(thread: thread, unread: unread, pinned: pinned, watch: watch, ballot: ballot,
+                              discover: embedded, tag: tag, browse: { browse($0) },
+                              beforeVote: { heldOrder = order.map(\.id) },
+                              openTopic: { router.push(.forumTopic(uri: post.uri)) },
+                              reply: { router.compose(replyingTo: post, forum: true) }) {
+            Menu {
+                if embedded {
+                    let likes = InteractionStore.shared.likeCount(for: post)
+                    let downvotes = ballot.count(post.uri)
+                    Text("\(likes) up · \(downvotes) down · \(likes - downvotes) score")
+                    Divider()
+                }
+                if watching {
+                    Button(pinned ? "Unpin thread" : "Pin thread", systemImage: pinned ? "pin.slash" : "pin") {
+                        watch.setPinned(!pinned, for: thread.id)
+                    }
+                    if unread, let item = topics[thread.id] {
+                        Button("Mark read", systemImage: "checkmark") { watch.markSeen([item.snapshot]) }
+                    }
+                } else {
+                    Button("Pin and watch", systemImage: "pin") {
+                        follow(thread)
+                        watch.setPinned(true, for: thread.id)
+                    }
+                }
+                if embedded && !names.isEmpty {
+                    Menu("Communities", systemImage: "person.3") {
+                        ForEach(names, id: \.self) { tag in
+                            Button("#" + tag) { browse(tag) }
+                        }
+                    }
+                }
+                Divider()
+                PostContextMenu(post: post)
+            } label: {
+                Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(90))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .menuOrder(.fixed)
+            .accessibilityLabel("Thread options")
+        }
+    }
+
+    private func follow(_ thread: SavedThread) {
+        watch.setWatched(true, for: watch.ticket(thread.id), baseline: ForumActivity(reply: thread.id, at: Date()))
+    }
+
+    private func fetch(refresh: Bool = false, more: Bool = false) async {
+        guard active && exploring else { return }
+        if refresh { heldOrder = [] }
+        if more && sort == .mix { heldOrder = filtered.map(\.id) }
+        await discovery.load(scope, session: session, watch: watch, settings: settings, more: more, refresh: refresh)
+    }
+
+    private func allowed(_ post: PostView) -> Bool {
+        visibility.allows(post, settings: settings)
+    }
+
+    private func reload(useCache: Bool = false) async {
+        guard active else { return }
+        let request = UUID(), mode = settings.nsfw, revision = watch.revision
+        generation = request
+        let tickets = watch.roots.sorted().map { watch.ticket($0) }
+        func valid() -> Bool {
+            !Task.isCancelled && generation == request && active && watch.revision == revision && mode == settings.nsfw
+        }
+        // Returning from a thread or another Home pane should not restart
+        // requests for every conversation. Settings and new replies invalidate
+        // their own entries. An explicit pull always checks the server.
+        let fresh = useCache && tickets.allSatisfy { watch.cached($0, mode: mode.rawValue) != nil }
+        loading = (!fresh && !tickets.isEmpty) || watch.needsSavedImport
+        failed = false
+        defer { if generation == request { loading = false } }
+        if watch.needsSavedImport, let owner = session.activeDid {
+            do {
+                // Use this account's successful read, never the shared board cache or a guest result.
+                let boards = try await session.forumRead(for: watch) { transport in
+                    try await ArtboardAPI.listMine(transport, did: owner)
+                }
+                guard valid(), session.activeDid == owner else { return }
+                let candidates = ForumLegacy.candidates(boards.filter { $0.did == owner }.map(\.items))
+                let uris = candidates.filter { uri in
+                    guard let at = ATUri(uri) else { return false }
+                    return at.collection == "app.bsky.feed.post" && at.uri == uri && !at.rkey.isEmpty
+                }
+                let posts = try await session.forumRead(for: watch) { transport in
+                    try await BskyAPI.posts(transport, uris: uris)
+                }
+                guard valid(), session.activeDid == owner else { return }
+                let requested = Set(uris)
+                let roots = posts.compactMap { post -> String? in
+                    guard requested.contains(post.uri), let at = ATUri(post.forumRoot),
+                          at.collection == "app.bsky.feed.post", at.uri == post.forumRoot,
+                          !at.did.isEmpty, !at.rkey.isEmpty else { return nil }
+                    return post.forumRoot
+                }
+                watch.importSavedThreads(roots, expectedRevision: revision)
+                // A new revision restarts this task against the merged set.
+                if !valid() { return }
+            } catch {
+                guard valid() else { return }
+                failed = true // keep existing watches usable; retry migration on next refresh
+            }
+        }
+        guard !tickets.isEmpty else { topics = [:]; unavailable = []; return }
+        let prefs: [JSONValue]
+        if fresh, let saved = watch.preferences {
+            prefs = saved
+        } else {
+            do {
+                prefs = try await session.forumRead(for: watch) { try await BskyAPI.preferences($0) }
+                guard valid() else { return }
+                watch.updatePreferences(prefs)
+            } catch {
+                if valid() { failed = true }
+                return
+            }
+        }
+        let policy = ForumVisibility(prefs)
+        let pending = tickets.filter { !useCache || watch.cached($0, mode: mode.rawValue) == nil }
+        // Stage responses as they arrive. Only publish one ordered list, never
+        // insert and re-sort a row for each server response.
+        var next: [String: ForumTopic] = [:]
+        var missing = Set<String>()
+        for ticket in tickets {
+            guard let cached = watch.cached(ticket, mode: mode.rawValue) else { continue }
+            if let thread = cached.thread {
+                next[ticket.root] = ForumTopic(thread: thread, snapshot: cached.snapshot)
+            } else {
+                missing.insert(ticket.root)
+            }
+        }
+        for start in stride(from: 0, to: pending.count, by: 4) {
+            guard valid() else { return }
+            let batch = pending[start..<min(start + 4, pending.count)]
+            await withTaskGroup(of: (ForumWatch.Ticket, ThreadView?, Set<String>).self) { group in
+                for ticket in batch {
+                    group.addTask { [session, watch] in
+                        let root = ticket.root
+                        guard !Task.isCancelled else { return (ticket, nil, []) }
+                        do {
+                            return try await session.forumRead(for: watch) { t in
+                                try Task.checkCancellation()
+                                let tree = try await BskyAPI.thread(t, uri: root, depth: 100, parentHeight: 0)
+                                guard let post = tree.post, post.uri == root else { return (ticket, tree, []) }
+                                try Task.checkCancellation()
+                                let gate = await BskyAPI.threadgateRecord(t, did: post.author.did, postUri: root)
+                                return (ticket, tree, Set(gate.hiddenReplies))
+                            }
+                        } catch { return (ticket, nil, []) }
+                    }
+                }
+                for await (ticket, tree, hidden) in group {
+                    guard valid(), watch.current(ticket) else { group.cancelAll(); return }
+                    let root = ticket.root
+                    guard let tree else {
+                        failed = true
+                        if loadedMode == mode, let previous = topics[root], watch.current(previous.snapshot.ticket),
+                           policy.allows(previous.thread.root, settings: settings),
+                           previous.thread.latestReply.map({ policy.allows($0, settings: settings) }) ?? true {
+                            next[root] = previous
+                        }
+                        continue
+                    }
+                    guard let post = tree.post, post.uri == root, policy.allows(post, settings: settings) else {
+                        next[root] = nil
+                        missing.insert(root)
+                        watch.remember(nil, for: ticket, mode: mode.rawValue, tree: tree, hidden: [])
+                        continue
+                    }
+                    missing.remove(root)
+                    let summary = policy.summary(tree, root: root, hidden: hidden, settings: settings)
+                    let ownIDs = Set(summary.newestFirst.compactMap { child -> String? in
+                        guard let p = child.post, p.author.did == session.activeDid,
+                              summary.activity.ids.contains(p.uri) else { return nil }
+                        return p.uri
+                    })
+                    watch.receive(summary.activity, for: ticket, ownIDs: ownIDs)
+                    guard let snapshot = watch.snapshot(ticket) else { continue }
+                    let thread = SavedThread(root: post, summary: summary)
+                    watch.remember(thread, for: ticket, mode: mode.rawValue, tree: tree, hidden: hidden)
+                    next[root] = ForumTopic(thread: thread, snapshot: snapshot)
+                }
+            }
+        }
+        guard valid() else { return }
+        if visibility != policy { visibility = policy }
+        if loadedMode != mode { loadedMode = mode }
+        if topics != next { topics = next }
+        if unavailable != missing { unavailable = missing }
+    }
+}
+
+/// Parse preferences once per refresh, but evaluate expiration at display time.
+struct ForumMutedWord: Equatable {
+    let value: String
+    let excludeFollowing: Bool
+    let expires: Date?
+
+    init?(_ rule: JSONValue) {
+        guard let word = rule["value"]?.stringValue, !word.isEmpty else { return nil }
+        value = word
+        excludeFollowing = rule["actorTarget"]?.stringValue == "exclude-following"
+        expires = rule["expiresAt"]?.stringValue.flatMap(parseISODate)
+    }
+
+    func matches(_ text: String, following: Bool, now: Date) -> Bool {
+        if excludeFollowing && following { return false }
+        if let expires, expires < now { return false }
+        return text.localizedCaseInsensitiveContains(value)
+    }
+}
+
+/// Both the index and the topic must agree on which replies and authors are visible.
+@MainActor
+struct ForumVisibility: Equatable {
+    private let rules: [ForumMutedWord]
+    private let hiddenLabels: Set<String>
+
+    init(_ prefs: [JSONValue]) {
+        let words = prefs.first { $0["$type"]?.stringValue == "app.bsky.actor.defs#mutedWordsPref" }?["items"]?.arrayValue
+        rules = words?.compactMap(ForumMutedWord.init) ?? []
+        hiddenLabels = Set(["!hide", "!takedown"] + prefs.compactMap { p in
+            guard p["$type"]?.stringValue == "app.bsky.actor.defs#contentLabelPref",
+                  p["visibility"]?.stringValue == "hide" else { return nil }
+            return p["label"]?.stringValue
+        })
+    }
+
+    func allows(_ post: PostView, settings: AppSettings) -> Bool {
+        let viewer = post.author.viewer
+        guard viewer?.muted != true, viewer?.blockedBy != true, viewer?.blocking == nil,
+              post.viewer?.threadMuted != true, !InteractionStore.shared.isHidden(post.uri),
+              !settings.hidesAsNsfw(post) else { return false }
+        guard post.labels?.contains(where: { hiddenLabels.contains($0.val) }) != true,
+              post.author.labels?.contains(where: { hiddenLabels.contains($0.val) }) != true,
+              post.record?.labels?.values?.contains(where: { hiddenLabels.contains($0.val) }) != true else { return false }
+        guard !rules.isEmpty else { return true }
+        let now = Date(), following = viewer?.following != nil, text = post.text
+        return !rules.contains { $0.matches(text, following: following, now: now) }
+    }
+
+    func summary(_ tree: ThreadView, root: String, hidden: Set<String>,
+                 settings: AppSettings) -> ForumSummary<ThreadView> {
+        ForumSummary(root: root, replies: tree.replies ?? [], id: { child in
+            guard let p = child.post, !hidden.contains(p.uri), p.forumRoot == root,
+                  allows(p, settings: settings) else { return "" }
+            return p.uri
+        }, date: { child in
+            parseISODate(child.post?.record?.createdAt ?? child.post?.indexedAt ?? "") ?? .distantPast
+        }, children: { $0.replies ?? [] })
+    }
+}
+
+extension PostView {
+    var forumSubject: String {
+        let post = self
+        let text = PostImagePolicy.text(post.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let line = text.split(whereSeparator: \.isNewline).first { return String(line) }
+        let media = PostMedia.source(post.embed)
+        if !ContentLabels.isNsfw(post), let alt = media?.first?.alt, !alt.isEmpty { return alt }
+        if media != nil { return "@" + post.author.handle }
+        return post.embed?.external?.title ?? "Post"
     }
 }

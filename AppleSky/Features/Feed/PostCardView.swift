@@ -1,5 +1,53 @@
 import SwiftUI
 
+/// The first image fixes the album viewport. Every slide fits, including panoramas.
+enum ArtFeedLayout {
+    static func height(width: CGFloat, aspect: Double) -> CGFloat {
+        let ratio = aspect.isFinite && aspect > 0 ? aspect : 1
+        return min(width * 1.5, width / CGFloat(min(ratio, 2.6)))
+    }
+
+    static func page(_ requested: Int, count: Int) -> Int {
+        min(max(0, requested), max(0, count - 1))
+    }
+
+    static func dots(page: Int, count: Int) -> Range<Int> {
+        let length = min(7, max(0, count))
+        let start = max(0, min(page - length / 2, count - length))
+        return start..<(start + length)
+    }
+}
+
+/// Keep the handle visible when the time and post actions leave little room.
+struct FeedAuthorLabel: View {
+    let author: ProfileViewBasic
+    let badgeSize: CGFloat
+
+    var body: some View {
+        let name = AuthorNameView(author: author, font: .subheadline.weight(.semibold), badgeSize: badgeSize)
+        let username = "@\(author.handle)"
+        if author.handle.isEmpty || author.name.caseInsensitiveCompare(username) == .orderedSame {
+            name
+        } else {
+            let handle = Text(verbatim: username)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    name
+                    handle
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    name
+                    handle
+                }
+            }
+        }
+    }
+}
+
 /// One masonry cell: media first, then (depending on card mode) text and author.
 /// One-column mode puts identity and text above the media in a full-width row.
 struct PostCardView: View {
@@ -13,6 +61,8 @@ struct PostCardView: View {
     var tracksRead = false
     /// A profile sliding into view must not take playback from the post under the finger.
     var profilePreview = false
+    /// Share Home's palette without enabling Home's read tracking.
+    var profileCard = false
 
     @Environment(SessionStore.self) private var session
     @Environment(\.profileVideos) private var profileVideos
@@ -23,43 +73,70 @@ struct PostCardView: View {
     /// Was on screen at some point; scrolling it off again is reading it.
     @State private var wasOnScreen = false
     @State private var readHere = false
-    @State private var lightbox: PostMedia?
-    @State private var lightboxStart = 0
-    @State private var replying = false
+    @State private var lightbox: LightboxSelection?
+    @State private var zoomFrame = PostZoomFrame()
+    @Namespace private var videoZoom
+    @State private var commentsFor: PostView?
+    @State private var artPage: Int? = 0
+    private var usesArtLayout: Bool { settings.cardView == .artOnly }
 
-    private var post: PostView { item.post }
-    private var media: PostMedia? { PostMedia.from(post) }
+    private var post: PostView { interactions.currentVersion(of: item.post) }
+    @State private var mediaCache = PostMediaCache()
+    private var media: PostMedia? { settings.textOnly ? nil : mediaCache.media(for: post) }
+    private var displayedText: String { post.displayText(textOnly: settings.textOnly) }
     private var isNsfw: Bool { ContentLabels.isNsfw(post) }
     private var blurred: Bool { settings.nsfw == .blurred && isNsfw && !revealed }
     private var quoted: EmbedRecordView? { post.embed?.quotedRecord }
     /// Liked posts wear a pink outline instead of carrying a heart button.
     private var isLiked: Bool { interactions.likeUri(for: post) != nil }
-    /// The card's own fill: read cards sit on a quieter one, so the frame carries the state
-    /// rather than the content.
-    private var cardFill: PostSurface { isRead ? .readCard : .card }
-    /// Scrolled past or opened — dimmed so it's obvious you've been here.
-    private var isRead: Bool { tracksRead && (readHere || settings.hasSeen(post.uri)) }
+    @Environment(\.colorScheme) private var scheme
+    /// Never apply opacity to an entire card, including its media and controls.
+    private var cardFill: PostSurface {
+        guard tracksRead || profileCard else { return .preview }
+        return isRead ? .readCard : .homePreview
+    }
+    /// Only the background changes shade when a post has been read.
+    private var isRead: Bool { tracksRead && (readHere || settings.hasSeen(item.post.uri)) }
 
     /// Media is stacked with no gap — a multi-image post shouldn't show the card through
     /// the cracks between pictures.
     private static let mediaSpacing: CGFloat = 0
     /// One-column list: avatar in its own column, content (text, then media) to the right.
-    private static let listAvatar: CGFloat = 36
+    private static let listAvatar: CGFloat = 44
     private static let listAvatarGap: CGFloat = 10
     private static let listHPad: CGFloat = 16
     private static let listMediaRadius: CGFloat = 12
 
-    private var listContentWidth: CGFloat {
-        max(80, width - Self.listHPad * 2 - Self.listAvatar - Self.listAvatarGap)
+    private var listContentWidth: CGFloat { Self.mediaWidth(column: width, mode: .oneColumn) }
+
+    static func mediaWidth(column: CGFloat, mode: CardViewMode) -> CGFloat {
+        guard mode == .oneColumn, column >= 280 else { return column }
+        return max(80, column - listHPad * 2 - listAvatar - listAvatarGap)
     }
 
     /// One-column is a list only when the cell is actually full-width. A half-width
     /// search cell stays a masonry card so the row doesn't get squeezed in two.
     private var usesListLayout: Bool { settings.cardView == .oneColumn && width >= 280 }
+    @Environment(\.loadedThreadRoots) private var threadRoots
+    private var thread: FeedThreadContext? { item.threadContext(roots: threadRoots) }
+
+    @ViewBuilder
+    private var threadLink: some View {
+        if let thread {
+            Button {
+                if let uri = thread.parentURI { router.push(.post(uri: uri)) }
+                else { openPost() }
+            } label: {
+                FeedThreadLabel(context: thread)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     private var isReply: Bool { item.reply?.parent != nil || post.record?.reply != nil }
 
-    private static func height(of item: PostMedia.Item, width: CGFloat) -> CGFloat {
-        width / max(0.4, min(item.aspect, 2.5))
+    private static func height(aspect: Double, width: CGFloat) -> CGFloat {
+        width / max(0.4, min(aspect, 2.5))
     }
 
     /// Estimated height used by MasonryGrid for balancing.
@@ -86,24 +163,26 @@ struct PostCardView: View {
     /// at large Dynamic Type sizes leaves one column visibly longer than the other, so the
     /// text portion scales with the reader's chosen size.
     @MainActor
-    static func estimatedHeight(item: FeedViewPost, width: CGFloat, cardView: CardViewMode) -> CGFloat {
+    static func estimatedHeight(item: FeedViewPost, width: CGFloat, cardView: CardViewMode, textOnly: Bool = false) -> CGFloat {
         let textScale = Self.textScale
         if cardView == .oneColumn {
             return listEstimatedHeight(item: item, width: width, textScale: textScale)
         }
         var h: CGFloat = 0
-        if let media = PostMedia.from(item.post) {
-            h += media.items.reduce(0) { $0 + height(of: $1, width: width) }
-            h += CGFloat(max(0, media.items.count - 1)) * mediaSpacing
+        let media = textOnly ? nil : PostMedia.source(item.post.embed)
+        if let media {
+            h += media.sumHeights { height(aspect: $0, width: width) }
+            h += CGFloat(max(0, media.count - 1)) * mediaSpacing
         }
         if cardView != .artOnly {
+            if item.post.record?.reply != nil || item.reply != nil { h += 20 * textScale }
             let textLen = min(item.post.text.count, 200)
-            if textLen > 0 || PostMedia.from(item.post) == nil {
+            if textLen > 0 || media == nil {
                 h += (CGFloat(textLen) / 2 + 16) * textScale
             }
             if let quote = item.post.embed?.quotedRecord {
                 h += 64 * textScale
-                if quote.media != nil { h += width * 0.5 }
+                if !textOnly, quote.embeds?.contains(where: { PostMedia.source($0) != nil }) == true { h += width * 0.5 }
                 if quote.nestedQuote != nil { h += 56 * textScale }
             }
             h += (cardView.isFull ? 76 : 34) * textScale
@@ -121,14 +200,14 @@ struct PostCardView: View {
         if textLen > 0 {
             h += (CGFloat(textLen) / 2.4 + 18) * textScale
         }
-        if let media = PostMedia.from(item.post) {
-            h += media.items.reduce(0) { $0 + height(of: $1, width: contentWidth) }
-            h += CGFloat(max(0, media.items.count - 1)) * mediaSpacing
+        if let media = PostMedia.source(item.post.embed) {
+            h += media.sumHeights { height(aspect: $0, width: contentWidth) }
+            h += CGFloat(max(0, media.count - 1)) * mediaSpacing
             h += 8
         }
         if let quote = item.post.embed?.quotedRecord {
             h += 72 * textScale
-            if quote.media != nil { h += contentWidth * 0.4 }
+            if quote.embeds?.contains(where: { PostMedia.source($0) != nil }) == true { h += contentWidth * 0.4 }
         }
         h += 44 * textScale
         return max(h, 72)
@@ -146,23 +225,18 @@ struct PostCardView: View {
 
     /// What VoiceOver reads for the whole card, in the order a sighted reader takes it in.
     private var accessibilitySummary: String {
+        let post = self.post
         var parts: [String] = []
         if item.reason?.isRepost == true, let by = item.reason?.by { parts.append("Reposted by \(by.name)") }
         parts.append(post.author.name)
+        if let thread { parts.append(thread.title) }
         if post.author.verification?.shows == true { parts.append("verified") }
         if !post.text.isEmpty { parts.append(post.text) }
-        if let media = PostMedia.from(post) {
-            let described = media.items.filter { !($0.alt ?? "").isEmpty }.count
-            if media.isVideo {
-                parts.append(described > 0 ? "Video: \(media.items.first?.alt ?? "")" : "Video, no description")
-            } else if described > 0 {
-                parts.append(media.items.compactMap(\.alt).filter { !$0.isEmpty }.joined(separator: ". "))
-            } else {
-                parts.append(media.items.count == 1 ? "Image, no description"
-                                                    : "\(media.items.count) images, no descriptions")
-            }
+        if let source = PostMedia.source(post.embed) {
+            parts.append(source.accessibilityDescription)
         }
-        if let likes = post.likeCount, likes > 0 { parts.append("\(likes) likes") }
+        let likes = interactions.likeCount(for: post)
+        if likes > 0 { parts.append("\(likes) likes") }
         if let replies = post.replyCount, replies > 0 { parts.append("\(replies) replies") }
         if let feedSource { parts.append("From \(feedSource.label)") }
         if isLiked { parts.append("Liked") }
@@ -171,27 +245,56 @@ struct PostCardView: View {
     }
 
     var body: some View {
+        if tracksRead || visible != nil {
+            trackedCard
+        } else {
+            card
+        }
+    }
+
+    private var trackedCard: some View {
+        card
+            // Properly on screen: you've looked at it, and one-post mode opens on it.
+            .onScrollVisibilityChange(threshold: 0.6) { isVisible in
+                if isVisible {
+                    wasOnScreen = true
+                    visible?.uris.insert(item.post.uri)
+                } else {
+                    visible?.uris.remove(item.post.uri)
+                }
+            }
+            // Read only once it has left the screen altogether — a card still peeking over an edge
+            // keeps its colour. Only Home keeps track.
+            .onScrollVisibilityChange(threshold: 0.01) { isVisible in
+                guard !isVisible, wasOnScreen, tracksRead else { return }
+                markRead()
+            }
+    }
+
+    private var card: some View {
         VStack(spacing: 0) {
             Group {
-                if usesListLayout {
+                if usesArtLayout {
+                    artRow
+                } else if usesListLayout {
                     listRow
                 } else {
-                    Button(action: openPost) {
-                        cardLabel
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("feed-card")
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(accessibilitySummary)
-                    .accessibilityHint("Opens the post")
-                    .accessibilityAddTraits(.isButton)
-                    .contextMenu { PostContextMenu(post: post) }
+                    cardLabel
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: openPost)
+                        .accessibilityIdentifier("feed-card")
+                        .accessibilityElement(children: .contain)
+                        .accessibilityAction(named: "Open post", openPost)
+                        .accessibilityLabel(accessibilitySummary)
+                        .accessibilityHint("Opens the post")
+                        .accessibilityAddTraits(.isButton)
+                        .contextMenu { PostContextMenu(post: post, grid: true) }
                 }
             }
             // While the media is blurred, double-tap-to-like steps aside: its pending
             // double tap would hold the reveal tap back by a beat. One-column attaches
             // the gesture on text and media separately so a video tap isn't swallowed.
-            .doubleTapToLike(post, enabled: !blurred && !usesListLayout)
+            .doubleTapToLike(post, enabled: !blurred && !usesListLayout && !usesArtLayout)
             .onAppear { if !profilePreview { interactions.matches.remember(post) } }
             if settings.cardView != .artOnly && item.reason?.isRepost != true {
                 EarlierPostLink(post: post, compact: true)
@@ -200,73 +303,76 @@ struct PostCardView: View {
         .background {
             if usesListLayout { Rectangle().fill(cardFill) }
         }
-        .postZoomSource(post.uri)
-        .fullScreenCover(item: $lightbox) { media in
-            MediaLightbox(media: media, startIndex: lightboxStart, post: post)
-        }
-        // Properly on screen: you've looked at it, and one-post mode opens on it.
-        .onScrollVisibilityChange(threshold: 0.6) { isVisible in
-            if isVisible {
-                wasOnScreen = true
-                visible?.uris.insert(post.uri)
-            } else {
-                visible?.uris.remove(post.uri)
-            }
-        }
-        // Read only once it has left the screen altogether — a card still peeking over an edge
-        // keeps its colour. Only Home keeps track.
-        .onScrollVisibilityChange(threshold: 0.01) { isVisible in
-            guard !isVisible, wasOnScreen, tracksRead else { return }
-            settings.markSeen(post.uri)
-            readHere = true
+        .postZoomSource(zoomFrame)
+        .sheet(item: $commentsFor) { PostCommentsSheet(post: $0) }
+        .fullScreenCover(item: $lightbox) { selection in
+            MediaLightbox(selection, post: post)
+                .postVideoZoom(selection.media.isVideo, index: selection.index, in: videoZoom)
         }
     }
 
+    private func markRead() {
+        // Visibility changes only need the stable ID, never a reconciled post.
+        let uri = item.post.uri
+        settings.markSeen(uri)
+        session.viewedSubscription(uri)
+        if !readHere { readHere = true }
+    }
+
     private func openPost() {
-        settings.markSeen(post.uri)
-        readHere = true
+        markRead()
+        zoomFrame.capture(post.uri)
         router.open(post, videos: profileVideos)
     }
 
     private func openLightbox(start: Int = 0) {
         guard let media else { return }
         if blurred { revealed = true; return }
-        settings.markSeen(post.uri)
-        readHere = true
-        lightboxStart = start
-        lightbox = media
+        markRead()
+        lightbox = LightboxSelection(media, start: start)
     }
 
-    private func toggleReply() {
-        guard session.isLoggedIn else { router.showingLogin = true; return }
-        withAnimation(.snappy(duration: 0.2)) { replying.toggle() }
+    private func openComments() {
+        commentsFor = post
     }
 
     /// Masonry card: picture first, rounded chrome, author tucked under the media.
     private var cardLabel: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // Media is part of the outer "open post" button — no lightbox from the grid.
+        let media = self.media
+        return VStack(alignment: .leading, spacing: 6) {
             if let media {
                 mediaView(media)
             }
 
             if settings.cardView != .artOnly {
+                if let thread {
+                    FeedThreadLabel(context: thread)
+                        .padding(.horizontal, 8)
+                        .padding(.top, media == nil ? 8 : 0)
+                }
                 // Full always shows some of the words, even when the feed is filtered
                 // to media — that's what this mode is for. Art Only is the picture
                 // and nothing else.
-                if !post.text.isEmpty {
-                    PostTextView(text: post.text, facets: post.record?.facets,
-                                 lineLimit: media == nil ? 12 : 3, font: .footnote,
+                if !displayedText.isEmpty {
+                    PostTextView(text: displayedText, facets: post.record?.facets,
+                                 lineLimit: settings.textOnly ? nil : (media == nil ? 12 : 3), font: .footnote,
                                  sourcePost: post,
                                  translationID: profilePreview ? nil : post.uri, translationLangs: post.record?.langs)
                         .padding(.horizontal, 8)
-                        .padding(.top, media == nil ? 8 : 0)
+                        .padding(.top, media == nil && thread == nil ? 8 : 0)
+                }
+                if settings.textOnly, displayedText.isEmpty, quoted == nil, let link = post.embed?.external {
+                    ExternalLinkCard(external: link, sourcePost: post)
+                        .padding(.horizontal, 8)
                 }
                 // The post it quotes, and the one that quotes, nested inside.
                 if let quoted {
                     QuotedPostCard(record: quoted, compact: true)
                         .padding(.horizontal, 8)
-                        .padding(.top, media == nil && post.text.isEmpty ? 8 : 0)
+                        .padding(.top, media == nil && thread == nil && post.text.isEmpty ? 8 : 0)
+                }
+                if post.editedAt != nil {
+                    EditedIndicator(post: post).padding(.horizontal, 8)
                 }
                 footer
 
@@ -295,8 +401,6 @@ struct PostCardView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         // Liked: a pink outline around the whole card. Double tap to like, as before.
-        // Read is the quieter fill behind the chrome — the picture and the words stay
-        // at full brightness, so a post you've already seen is still readable.
         .overlay {
             if isLiked {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -307,70 +411,231 @@ struct PostCardView: View {
         .animation(.easeOut(duration: 0.2), value: isRead)
     }
 
+    // Art keeps the canvas separate from its controls so swiping an album
+    // never triggers the action row and double-taps only apply to the image.
+    private var artRow: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            artIdentity
+            if let media, !media.items.isEmpty {
+                artMedia(media)
+                artActions
+                artCaption(hasMedia: true)
+            } else {
+                artCaption(hasMedia: false)
+                artActions
+            }
+            if (tracksRead || profileCard) && scheme == .dark {
+                Rectangle().fill(PostSurface.homeBackdrop).frame(height: 4).padding(.top, 12)
+            } else {
+                Divider().padding(.top, 12)
+            }
+        }
+        .frame(width: width, alignment: .leading)
+        .background(tracksRead || profileCard || scheme == .light ? cardFill : PostSurface.card, ignoresSafeAreaEdges: [])
+    }
+
+    private var artIdentity: some View {
+        HStack(spacing: 10) {
+            Button { router.push(.profile(actor: post.author.did)) } label: {
+                FollowableAvatar(author: post.author, size: 36)
+            }
+            .accessibilityLabel(post.author.name)
+            VStack(alignment: .leading, spacing: 1) {
+                Button { router.push(.profile(actor: post.author.did)) } label: {
+                    FeedAuthorLabel(author: post.author, badgeSize: 13)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                if item.reason?.isPin == true || item.reason?.isRepost == true {
+                    listContext
+                }
+                if thread != nil {
+                    threadLink
+                } else if item.reason?.isPin != true, item.reason?.isRepost != true, let feedSource {
+                    HStack(spacing: 4) {
+                        FeedBadge(source: feedSource, size: 11)
+                        Text(feedSource.label).font(.caption).lineLimit(1).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            PostHeaderActions(post: post)
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 6)
+    }
+
+    @ViewBuilder
+    private func artMedia(_ media: PostMedia) -> some View {
+        let count = media.items.count
+        let index = ArtFeedLayout.page(artPage ?? 0, count: count)
+        let height = ArtFeedLayout.height(width: width, aspect: media.firstAspect)
+        Group {
+            if count == 1 {
+                artSlide(media.items[0], index: 0, count: count, height: height)
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(media.items.enumerated(), id: \.offset) { position, image in
+                            artSlide(image, index: position, count: count, height: height).id(position)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .background(CarouselEdgeHandoff(index: index, count: count))
+                }
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $artPage, anchor: .center)
+                .scrollIndicators(.hidden)
+            }
+        }
+        .frame(width: width, height: height)
+        .blur(radius: blurred ? 28 : 0)
+        .clipped()
+        .allowsHitTesting(!blurred)
+        .accessibilityHidden(blurred)
+        .overlay(alignment: .topTrailing) {
+            if count > 1 && !blurred {
+                Text("\(index + 1)/\(count)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white).padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(.black.opacity(0.60), in: Capsule()).padding(12)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .overlay {
+            if blurred {
+                Button { revealed = true } label: {
+                    BlurRevealLabel().frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel("Reveal sensitive media")
+            }
+        }
+        if count > 1 && !blurred {
+            HStack(spacing: 4) {
+                ForEach(ArtFeedLayout.dots(page: index, count: count), id: \.self) { dot in
+                    Circle().fill(dot == index ? Color.accentColor : Color.secondary.opacity(0.35))
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .frame(maxWidth: .infinity).padding(.top, 9).accessibilityHidden(true)
+        }
+    }
+
+    private func artSlide(_ image: PostMedia.Item, index: Int, count: Int, height: CGFloat) -> some View {
+        Group {
+            if image.isVideo && !profilePreview {
+                FeedVideoView(item: image, width: width, blurred: blurred, profileCard: profileCard)
+            } else {
+                ZStack {
+                    CachedImage(url: image.thumbURL ?? image.fullURL, targetWidth: width, contentMode: .fit)
+                    if !blurred, let url = image.fullURL, url != image.thumbURL {
+                        CachedImage(url: url, targetWidth: width * 2, contentMode: .fit, showsPlaceholder: false)
+                    }
+                }
+            }
+        }
+        .frame(width: width, height: height)
+        .clipped().contentShape(Rectangle())
+        .postVideoSource(image.isVideo, index: index, in: videoZoom)
+        .onTapGesture { openPreview(image, at: index) }
+        .doubleTapToLike(post, enabled: !blurred)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(image.isVideo ? (image.alt ?? "Video") : Self.imageLabel(image.alt, index: index, of: count))
+        .accessibilityAction { openPreview(image, at: index) }
+        .accessibilityAction { openLightbox(start: index) }
+        .accessibilityIdentifier("art-media")
+        .contextMenu { PostContextMenu(post: post, compact: true) }
+    }
+
+    private var artActions: some View {
+        PostActionCluster(post: post, onReply: openComments, artFeed: true)
+            .padding(.horizontal, 8)
+    }
+
+    private func artCaption(hasMedia: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if !displayedText.isEmpty {
+                PostTextView(text: displayedText, facets: post.record?.facets,
+                             font: hasMedia ? .subheadline : .body, sourcePost: post,
+                             translationID: profilePreview ? nil : post.uri, translationLangs: post.record?.langs)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let quoted {
+                QuotedPostCard(record: quoted, showFullText: true)
+            } else if let external = post.embed?.external, !hasMedia, !PostMedia.isGifExternal(external.uri) {
+                ExternalLinkCard(external: external, sourcePost: post)
+            }
+            EditedIndicator(post: post)
+            Button(action: openPost) {
+                HStack(spacing: 6) {
+                    let replies = post.replyCount ?? 0
+                    Text(replies > 0 ? (replies == 1 ? "View 1 reply" : "View all \(replies.formatted()) replies") : "View post")
+                    Text("·")
+                    Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
+                }
+                .font(.footnote).foregroundStyle(isRead ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary))
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("feed-card")
+            .accessibilityHint("Opens the post")
+        }
+        .padding(.horizontal, 14)
+    }
+
     /// One-column list: avatar + name, then the words, then the pictures.
     ///
     /// Media sits outside the open-post Button so a double tap on a video can like it
     /// (a nested Button was swallowing the gesture) and a single tap can still open the lightbox.
     private var listRow: some View {
-        VStack(spacing: 0) {
-            listLabel
-                .accessibilityIdentifier("feed-card")
-                .accessibilityAddTraits(.isButton)
-                .contextMenu { PostContextMenu(post: post, compact: true) }
-            if replying {
-                QuickReplyBar(post: post) {
-                    withAnimation(.snappy(duration: 0.2)) { replying = false }
-                }
-                .padding(.horizontal, Self.listHPad)
-                .padding(.vertical, 8)
-            }
-        }
+        listLabel
+            .accessibilityIdentifier("feed-card")
+            .accessibilityAddTraits(.isButton)
+            .contextMenu { PostContextMenu(post: post, compact: true) }
     }
 
     private var listLabel: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            listContext.padding(.leading, Self.listAvatar + Self.listAvatarGap)
+            listContent
+        }
+        .padding(.horizontal, Self.listHPad)
+        .padding(.top, 8)
+    }
+
+    private var listContent: some View {
         HStack(alignment: .top, spacing: Self.listAvatarGap) {
             // Stretches beside the media: tap the gutter under the avatar to open the
             // post — not the lightbox (media only owns taps on the picture itself).
             listAvatarColumn
-            VStack(alignment: .leading, spacing: 6) {
-                // Identity and text open the post; media sits outside so video double-tap
-                // can like without fighting a nested Button.
-                Button(action: openPost) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        listContext
-                        listHeader
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 2) {
+                    listHeader
+                    EditedIndicator(post: post)
+                    WatchButton(post: post, timeline: true)
+                    Menu { PostContextMenu(post: post, compact: true) } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 17))
+                            .rotationEffect(.degrees(90))
+                            .frame(width: 36, height: 30)
+                            .contentShape(Rectangle())
+                            .padding(.vertical, -3)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .menuOrder(.fixed)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("More")
+                    .accessibilityHint("Actions on the post by @\(post.author.handle)")
+                    .accessibilityIdentifier("post-more")
                 }
-                .buttonStyle(.plain)
-                .doubleTapToLike(post, enabled: !blurred)
-                .accessibilityHint("Opens the post")
+                .padding(.trailing, -12)
 
-                if let handle = item.reply?.parent?.author?.handle {
-                    if let uri = item.reply?.parent?.uri {
-                        Button {
-                            router.push(.post(uri: uri))
-                        } label: {
-                            Text("Replying to @\(handle)")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Text("Replying to @\(handle)")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
+                threadLink
 
-                if !post.text.isEmpty {
+                if !displayedText.isEmpty {
                     Button(action: openPost) {
-                        PostTextView(text: post.text, facets: post.record?.facets,
+                        PostTextView(text: displayedText, facets: post.record?.facets,
                                      font: .body, sourcePost: post,
-                                     collapsedLineLimit: 8,
                                      translationID: profilePreview ? nil : post.uri, translationLangs: post.record?.langs)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
@@ -379,34 +644,32 @@ struct PostCardView: View {
                     .doubleTapToLike(post, enabled: !blurred)
                 }
 
+                let media = self.media
                 if let media {
                     listMedia(media)
                 }
                 if let quoted {
-                    QuotedPostCard(record: quoted)
-                } else if let external = post.embed?.external, media == nil {
+                    QuotedPostCard(record: quoted, showFullText: true)
+                } else if let external = post.embed?.external, media == nil, !PostMedia.isGifExternal(external.uri) {
                     ExternalLinkCard(external: external, sourcePost: post)
                 }
-                PostActionCluster(post: post, onReply: toggleReply, compact: true)
+                PostActionCluster(post: post, onReply: openComments, timeline: true, showsMore: false)
+                    .padding(.top, -4)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, Self.listHPad)
-        .padding(.top, 12)
-        .padding(.bottom, 4)
+        // The tappable avatar gutter fills the row. Keep it from stretching the
+        // row when a lazy stack remeasures a tall post as nested quotes load.
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// Avatar with a thread line underneath when this post is a reply. The column runs the
     /// full height of the row so a tap to the left of the media opens the post.
     private var listAvatarColumn: some View {
         VStack(spacing: 4) {
-            Button {
+            FollowableAvatar(author: post.author, size: Self.listAvatar) {
                 router.push(.profile(actor: post.author.did))
-            } label: {
-                FollowableAvatar(author: post.author, size: Self.listAvatar)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(post.author.name)
 
             // Band beside media / actions — tap opens the post, not the lightbox.
             Button(action: openPost) {
@@ -458,30 +721,22 @@ struct PostCardView: View {
             Button {
                 router.push(.profile(actor: post.author.did))
             } label: {
-                AuthorNameView(author: post.author, font: .subheadline.weight(.semibold), badgeSize: 12)
+                FeedAuthorLabel(author: post.author, badgeSize: 12)
+                    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .layoutPriority(1)
-            Spacer(minLength: 4)
             if let feedSource {
                 FeedBadge(source: feedSource, size: 12)
             }
-            Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
-                .font(.subheadline)
-                .foregroundStyle(isRead ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary))
-                .lineLimit(1)
-            Menu {
-                PostContextMenu(post: post, compact: true)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.subheadline.weight(.medium))
+            Button(action: openPost) {
+                Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .lineLimit(1)
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .accessibilityLabel("More")
+            .accessibilityHint("Opens the post")
         }
     }
 
@@ -491,10 +746,10 @@ struct PostCardView: View {
     private func listMedia(_ media: PostMedia) -> some View {
         let w = listContentWidth
         VStack(spacing: Self.mediaSpacing) {
-            ForEach(Array(media.items.enumerated()), id: \.offset) { i, item in
+            ForEach(media.items.enumerated(), id: \.offset) { i, item in
                 listMediaButton(item, index: i, of: media.items.count,
                                 width: w,
-                                height: Self.height(of: item, width: w))
+                                height: Self.height(aspect: item.aspect, width: w))
             }
         }
         .frame(width: w)
@@ -512,14 +767,20 @@ struct PostCardView: View {
         }
     }
 
+    private func openPreview(_ item: PostMedia.Item, at index: Int) {
+        if blurred { revealed = true; return }
+        // Grid always navigates to the conversation, including taps on later images.
+        if settings.cardView == .full || item.isVideo { openPost() }
+        else { openLightbox(start: index) }
+    }
+
     private func listMediaButton(_ item: PostMedia.Item, index: Int, of count: Int,
                                  width: CGFloat, height: CGFloat) -> some View {
-        // Single tap opens the lightbox; double-tap-to-like wraps it at high priority so
-        // the single tap waits for a double tap to fail — a nested Button was eating likes
-        // on videos before they could register.
+        // Preview videos lead to the conversation. Images still open the gallery.
         listMediaItem(item, index: index, of: count, width: width, height: height)
             .contentShape(Rectangle())
-            .onTapGesture { openLightbox(start: index) }
+            .postVideoSource(item.isVideo, index: index, in: videoZoom)
+            .onTapGesture { openPreview(item, at: index) }
             .doubleTapToLike(post, enabled: !blurred)
     }
 
@@ -528,7 +789,7 @@ struct PostCardView: View {
                                width: CGFloat, height: CGFloat) -> some View {
         Group {
             if item.isVideo && !profilePreview {
-                FeedVideoView(item: item, width: width, blurred: blurred)
+                FeedVideoView(item: item, width: width, blurred: blurred, profileCard: profileCard)
             } else {
                 CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: width)
                     .accessibilityLabel(Self.imageLabel(item.alt, index: index, of: count))
@@ -543,17 +804,20 @@ struct PostCardView: View {
     @ViewBuilder
     private func mediaView(_ media: PostMedia) -> some View {
         VStack(spacing: Self.mediaSpacing) {
-            ForEach(Array(media.items.enumerated()), id: \.offset) { i, item in
+            ForEach(media.items.enumerated(), id: \.offset) { i, item in
                 Group {
                     if item.isVideo && !profilePreview {
-                        FeedVideoView(item: item, width: width, blurred: blurred)
+                        FeedVideoView(item: item, width: width, blurred: blurred, profileCard: profileCard)
                     } else {
                         CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: width)
                             .accessibilityLabel(Self.imageLabel(item.alt, index: i, of: media.items.count))
+                            .accessibilityIdentifier("masonry-image")
                     }
                 }
-                .frame(width: width, height: Self.height(of: item, width: width))
+                .frame(width: width, height: Self.height(aspect: item.aspect, width: width))
                 .clipped()
+                .contentShape(Rectangle())
+                .onTapGesture { openPreview(item, at: i) }
             }
         }
         .blur(radius: blurred ? 28 : 0)
@@ -569,7 +833,7 @@ struct PostCardView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 4) {
             if settings.cardView.isFull {
                 Button {
                     router.push(.profile(actor: post.author.did))
@@ -578,26 +842,42 @@ struct PostCardView: View {
                         FollowableAvatar(author: post.author, size: 22)
                         AuthorNameView(author: post.author, font: .caption.weight(.medium), badgeSize: 10)
                     }
+                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("preview-author")
+            } else {
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
             // Where the like button used to be: which feed in the mix this post came from.
             if let feedSource {
                 FeedBadge(source: feedSource, size: 10)
             }
-            SaveToBoardButton(post: post, compact: true)
+            HStack(spacing: 0) {
+                SaveToBoardButton(post: post, compact: true)
+                Menu { PostContextMenu(post: post, grid: true) } label: {
+                    Image(systemName: "ellipsis")
+                        .rotationEffect(.degrees(90))
+                        .frame(width: 28, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("More")
+            }
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 8)
+        .padding(.leading, 8)
     }
 }
 
 /// Context menu shared by feed cards and the detail screen.
 struct PostContextMenu: View {
     let post: PostView
-    /// One-column "…" — like, repost, quote, share, copy and post info already live
-    /// on the row or the opened post, so they stay off this menu.
+    /// Action rows already expose like, repost and sharing.
     var compact = false
+    var grid = false
+    var showWatch = false
+    var beforeLogin: () -> Void = {}
 
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -608,7 +888,28 @@ struct PostContextMenu: View {
     private var reverseImages: [URL] { PostLinks.reverseImageCandidates(in: post) }
 
     var body: some View {
-        if !compact, session.isLoggedIn {
+        PostEditMenu(post: post)
+        if grid {
+            if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
+                Button("Share", systemImage: "square.and.arrow.up") {
+                    router.gridShareRequest = GridShareRequest(post: post, url: url,
+                        owner: session.activeDid, version: session.generation)
+                }
+            }
+        }
+        if grid || showWatch {
+            let root = post.forumRoot
+            let watched = session.forum?.contains(root) == true
+            Button(watched ? "Unwatch thread" : "Watch thread", systemImage: watched ? "bell.slash" : "bell") {
+                guard session.isLoggedIn, let watch = session.forum else {
+                    beforeLogin(); router.showingLogin = true; return
+                }
+                watch.setWatched(!watch.contains(root), for: watch.ticket(root),
+                                 baseline: ForumActivity(reply: root, at: Date()))
+            }
+            Divider()
+        }
+        if !grid, !compact, session.isLoggedIn {
             Button {
                 Task { await interactions.toggleLike(post: post, session: session) }
             } label: {
@@ -621,20 +922,22 @@ struct PostContextMenu: View {
                 Label(interactions.repostUri(for: post) != nil ? "Undo repost" : "Repost",
                       systemImage: "arrow.2.squarepath")
             }
+            Divider()
+        }
+        if !grid {
             Button {
+                guard session.isLoggedIn else { beforeLogin(); router.showingLogin = true; return }
                 router.compose(quoting: post)
             } label: {
                 Label("Quote post", systemImage: "quote.opening")
             }
-            Divider()
         }
-        if !compact {
-            Button {
-                router.openInfo(post)
-            } label: {
-                Label("Post info", systemImage: "info.circle")
-            }
+        Button {
+            router.push(.quotes(uri: post.uri))
+        } label: {
+            Label("View quotes", systemImage: "text.quote")
         }
+        Button { router.openInfo(post) } label: { Label("Post info", systemImage: "info.circle") }
         FindRelatedButton(post: post)
         if let primary = linkURLs.first {
             Button {
@@ -662,30 +965,25 @@ struct PostContextMenu: View {
                     }
                 }
             } label: {
-                Label(PostMedia.from(post)?.isVideo == true
+                Label(PostMedia.source(post.embed)?.isVideo == true
                       ? "Find video on the web"
                       : "Find image on the web",
                       systemImage: "magnifyingglass")
             }
         }
         if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
-            if !compact {
-                ShareLink(item: url) { Label("Share link", systemImage: "square.and.arrow.up") }
-                if PostImagePolicy.allows(post) {
-                    Button("Share as image", systemImage: "photo") { router.postImageRequest = post }
-                }
-                Button {
-                    UIPasteboard.general.url = url
-                } label: {
-                    Label("Copy link", systemImage: "link")
+            if !grid && !compact {
+                Button("Share", systemImage: "square.and.arrow.up") {
+                    router.gridShareRequest = GridShareRequest(post: post, url: url,
+                        owner: session.activeDid, version: session.generation)
                 }
             }
-            Link(destination: url) { Label("Open in Bluesky", systemImage: "safari") }
-        }
-        Button {
-            router.push(.quotes(uri: post.uri))
-        } label: {
-            Label("View quotes", systemImage: "text.quote")
+            if !grid {
+                Button { UIPasteboard.general.url = url } label: { Label("Copy link", systemImage: "link") }
+            }
+            Button("Open in Bluesky", systemImage: "safari") {
+                router.openBrowser(url: url, post: post)
+            }
         }
         if session.isLoggedIn {
             Divider()

@@ -1,19 +1,63 @@
 import SwiftUI
 
-/// Under a post: reply · repost · (quotes) · like in equal left-aligned slots across the
-/// row, with bookmark · share hugging the trailing edge — the same rhythm X uses.
+struct ReplyVisibilityAction: View {
+    let collapsed: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            Label(collapsed ? "Expand replies" : "Collapse replies",
+                  systemImage: collapsed ? "plus.circle" : "minus.circle")
+        }
+    }
+}
+
+struct PostHeaderActions: View {
+    let post: PostView
+    var showWatch = true
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if showWatch { WatchButton(post: post) }
+            Menu { PostContextMenu(post: post, compact: true) } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .medium))
+                    .rotationEffect(.degrees(90))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel("More")
+            .accessibilityHint("Actions on the post by @\(post.author.handle)")
+            .accessibilityIdentifier("post-more")
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Share one set of controls across post layouts. Quotes live in More.
 struct PostActionCluster: View {
     let post: PostView
     /// Reply means different things per screen: focus the composer, or open the thread.
     let onReply: () -> Void
     /// Runs before the login sheet is presented, so a full-screen pane can step aside first.
     var beforeLogin: () -> Void = {}
-    /// Flow: a row of dark capsules under the caption, icon (+ count) inside each.
+    /// Reels uses three flexible capsules and two circular actions. Counts stay available to VoiceOver.
     var pills = false
     /// Comments, one-column and profile lists use quieter icons.
     var compact = false
-    /// The in-app browser keeps five large actions within thumb reach.
+    /// The in-app browser keeps six actions within thumb reach.
     var browserDock = false
+    var artFeed = false
+    /// The single-column Home feed uses smaller glyphs without shrinking touch targets.
+    var timeline = false
+    /// The timeline and opened posts put More beside the watch bell.
+    var showsMore = true
+    var hiddenByOwner = false
+    var onToggleHidden: (() -> Void)? = nil
+    var comment = false
+    var replyDisabled = false
+    var replyVisibility: ReplyVisibilityAction? = nil
 
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -21,17 +65,27 @@ struct PostActionCluster: View {
     @State private var boards = BoardsStore.shared
     @State private var showingSave = false
 
-    private var isSaved: Bool { boards.savedUris.contains(post.uri) }
+    private var isSaved: Bool { boards.membership.contains(post.uri) }
 
     var body: some View {
         Group {
-            if browserDock {
+            if artFeed {
+                HStack(spacing: 0) {
+                    likeItem
+                    replyItem
+                    repostMenu
+                    shareItem
+                    Spacer(minLength: 0)
+                    bookmarkItem
+                }
+            } else if browserDock {
                 HStack(spacing: 0) {
                     replyItem
                     repostMenu
                     likeItem
                     bookmarkItem
                     shareItem
+                    moreItem
                 }
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             } else if pills {
@@ -47,45 +101,27 @@ struct PostActionCluster: View {
         }
     }
 
-    // MARK: Timeline / detail — X-style equal slots, icons flush-left in each
+    // MARK: Post actions
 
-    /// Reply · repost · quotes · like stretch evenly; bookmark · share sit on the right.
     private var timelineRow: some View {
         HStack(spacing: 0) {
-            slot(replyItem)
-            slot(repostMenu)
-            slot(quotesItem)
-            slot(likeItem)
-
-            // Trailing pair — natural width, not a flex slot, so the left actions keep
-            // even pacing across the remaining space.
-            HStack(spacing: compact ? 4 : 14) {
-                bookmarkItem
-                shareItem
-            }
+            replyItem
+            repostMenu
+            likeItem
+            bookmarkItem
+            shareItem
+            if showsMore { moreItem }
         }
     }
 
-    /// One equal column; icon + count hug the leading edge the way X lays them out.
-    private func slot<V: View>(_ view: V) -> some View {
-        view
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-    }
-
-    // MARK: Flow pills
-
-    /// Engagement pills hug the leading edge; bookmark · share stay on the trailing edge.
-    /// Each pill is `fixedSize` so counts never wrap onto a second line when the row is tight.
     private var pillRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             replyItem
             repostMenu
-            quotesItem
             likeItem
-            Spacer(minLength: 6)
             bookmarkItem
             shareItem
+            if showsMore { moreItem }
         }
     }
 
@@ -93,21 +129,36 @@ struct PostActionCluster: View {
 
     private var replyItem: some View {
         item("bubble.left",
-             count: pills ? nil : post.replyCount,
+             count: post.replyCount ?? 0,
              label: browserDock ? "Comments" : "Reply",
              action: onReply)
+            .disabled(replyDisabled)
     }
 
-    private var quotesItem: some View {
-        item("quote.opening", count: post.quoteCount, label: "View quotes") {
-            router.push(.quotes(uri: post.uri))
-        }
+    private var moreItem: some View {
+        Menu {
+            replyVisibility
+            PostContextMenu(post: post, compact: true, beforeLogin: beforeLogin)
+            if let onToggleHidden {
+                Button(role: hiddenByOwner ? nil : .destructive, action: onToggleHidden) {
+                    Label(hiddenByOwner ? "Unhide reply" : "Hide reply",
+                          systemImage: hiddenByOwner ? "eye" : "eye.slash")
+                }
+            }
+        } label: { itemLabel("ellipsis", count: nil) }
+        .menuOrder(.fixed)
+        .buttonStyle(.plain)
+        .foregroundStyle(restingStyle)
+        .accessibilityLabel("More")
+        .accessibilityHint("Actions on the post by @\(post.author.handle)")
+        .accessibilityIdentifier(comment ? "comment-more" : "post-more")
     }
 
     private var likeItem: some View {
-        item(interactions.likeUri(for: post) != nil ? "heart.fill" : "heart",
+        let liked = interactions.likeUri(for: post) != nil
+        return item(liked ? "heart.fill" : "heart",
              count: interactions.likeCount(for: post),
-             tint: interactions.likeUri(for: post) != nil ? .pink : nil,
+             tint: liked ? .pink : nil,
              label: "Like") {
             guard signedIn else { return }
             Task { await interactions.toggleLike(post: post, session: session) }
@@ -123,8 +174,7 @@ struct PostActionCluster: View {
         }
     }
 
-    /// Repost or quote, chosen from a menu the way Bluesky offers it. Quoting opens the
-    /// composer with the post attached, so you write what goes with it.
+    /// Keep the confirmation step for public reposts.
     private var repostMenu: some View {
         Menu {
             Button {
@@ -134,12 +184,6 @@ struct PostActionCluster: View {
                 Label(interactions.repostUri(for: post) != nil ? "Undo repost" : "Repost",
                       systemImage: "arrow.2.squarepath")
             }
-            Button {
-                guard signedIn else { return }
-                router.compose(quoting: post)
-            } label: {
-                Label("Quote post", systemImage: "quote.opening")
-            }
         } label: {
             itemLabel("arrow.2.squarepath", count: interactions.repostCount(for: post))
         }
@@ -147,19 +191,17 @@ struct PostActionCluster: View {
         .buttonStyle(.plain)
         .foregroundStyle(interactions.repostUri(for: post) != nil ? AnyShapeStyle(Color.green) : restingStyle)
         .accessibilityLabel("Repost")
-        .accessibilityValue(browserDock ? String(interactions.repostCount(for: post)) : "")
+        .accessibilityValue(String(interactions.repostCount(for: post)))
     }
 
     @ViewBuilder
     private var shareItem: some View {
         if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
-            Menu {
-                ShareLink(item: url) { Label("Share link", systemImage: "link") }
-                if PostImagePolicy.allows(post) {
-                    Button("Share as image", systemImage: "photo") { router.postImageRequest = post }
-                }
+            Button {
+                router.gridShareRequest = GridShareRequest(post: post, url: url,
+                    owner: session.activeDid, version: session.generation)
             } label: {
-                itemLabel("square.and.arrow.up", count: nil)
+                itemLabel(artFeed ? "paperplane" : "square.and.arrow.up", count: nil)
             }
             .buttonStyle(.plain)
             .foregroundStyle(restingStyle)
@@ -181,7 +223,7 @@ struct PostActionCluster: View {
     /// quieter icons, with counts still on them.
     private var restingStyle: AnyShapeStyle {
         if pills { return AnyShapeStyle(Color.white) }
-        if compact || browserDock { return AnyShapeStyle(.secondary) }
+        if compact || browserDock || timeline { return AnyShapeStyle(.secondary) }
         return AnyShapeStyle(.primary)
     }
 
@@ -191,52 +233,69 @@ struct PostActionCluster: View {
             itemLabel(system, count: count, tint: tint)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(pills ? restingStyle : (tint.map { AnyShapeStyle($0) } ?? restingStyle))
+        .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? restingStyle)
         .accessibilityLabel(label)
-        .accessibilityValue(browserDock ? count.map { String($0) } ?? "" : "")
+        .accessibilityValue(count.map { String($0) } ?? "")
     }
 
     @ViewBuilder
     private func itemLabel(_ system: String, count: Int?, tint: Color? = nil) -> some View {
-        if browserDock {
-            BrowserActionLabel(system: system, count: compactCount(count))
-        } else if pills {
-            // Compact capsules — big padding was leaving empty space and squeezing
-            // counts into a second line (e.g. "419" reading as 41 / 9).
-            HStack(spacing: 3) {
-                Image(systemName: system)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? restingStyle)
-                if let count, count > 0 {
-                    Text(compactCount(count))
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color.white.opacity(0.16), in: Capsule())
-            .contentShape(Capsule())
-            .fixedSize()
-        } else {
-            // Icon + count hug leading; the slot frame supplies the equal column width.
-            // Centering inside the slot was what made the pacing look off.
+        if artFeed {
             HStack(spacing: 4) {
                 Image(systemName: system)
-                    .font(.system(size: compact ? 16 : 15, weight: .medium))
-                    .frame(width: 20, height: 20)
+                    .font(.system(size: 23))
+                    .fixedSize()
                 if let count, count > 0 {
                     Text(compactCount(count))
-                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .font(.subheadline.weight(.medium))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.65)
                 }
             }
-            // Keep a tappable area inside the button even with no count.
-            .frame(minWidth: compact ? 32 : nil, minHeight: compact ? 36 : 32,
-                   alignment: compact && count == nil ? .center : .leading)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
+        } else if browserDock {
+            BrowserActionLabel(system: system, count: compactCount(count))
+        } else if pills {
+            Image(systemName: system)
+                .font(.system(size: 20, weight: .medium))
+                .frame(minWidth: 44, maxWidth: count == nil ? 44 : .infinity)
+                .frame(height: 44)
+                .background(Color(white: 0.105), in: Capsule())
+                .contentShape(Rectangle())
+        } else {
+            actionContents(system, count: count, tint: tint)
+                .frame(minWidth: 32, maxWidth: count == nil ? 44 : .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+    }
+
+    /// Keep the icon full size. On narrow screens and deep replies, move the count
+    /// underneath instead of truncating a number or shrinking the entire button.
+    @ViewBuilder
+    private func actionContents(_ system: String, count: Int?, tint: Color?) -> some View {
+        let small = timeline || comment
+        let side: CGFloat = small ? 20 : 24
+        let pointSize: CGFloat = small ? 17 : (compact ? 20 : 22)
+        let icon = Image(systemName: system)
+            .font(.system(size: pointSize, weight: small ? .regular : .medium))
+            .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? restingStyle)
+            .rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
+            .frame(width: side, height: side)
+        if let count, count > 0 {
+            let number = Text(compactCount(count))
+                .font((small ? Font.caption2 : Font.caption).weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 3) { icon; number }.fixedSize()
+                VStack(spacing: 0) {
+                    icon
+                    number.minimumScaleFactor(0.65)
+                }
+            }
+        } else {
+            icon
         }
     }
 }

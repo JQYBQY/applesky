@@ -1,8 +1,22 @@
 import SwiftUI
 
+/// The image may overflow internally for aspect-fill, but never sizes its grid column.
+struct BoardCoverFrame<Cover: View>: View {
+    @ViewBuilder let cover: () -> Cover
+    var body: some View {
+        Rectangle().fill(.quaternary)
+            .frame(height: 120)
+            .overlay { cover() }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 /// Boards index — my boards (actor == nil) or another user's public boards.
 struct BoardsScreen: View {
     let actor: String?   // handle or did; nil = mine
+    var embedded = false
+    var isActive = true
+    var newBoard: Binding<Bool>? = nil
 
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
@@ -16,10 +30,53 @@ struct BoardsScreen: View {
     @State private var newTitle = ""
     @State private var newPrivate = false
 
+    private var creationPresented: Binding<Bool> { newBoard ?? $showingNew }
     private var isMine: Bool { actor == nil }
     private var shownBoards: [Artboard] { isMine ? boards.boards : otherBoards }
 
     var body: some View {
+        Group {
+            if embedded {
+                VStack(spacing: 0) {
+                    HStack(spacing: 4) {
+                        if session.isLoggedIn {
+                            Button { router.push(.savedThreads) } label: {
+                                Image(systemName: "bell").frame(width: 44, height: 44)
+                            }.accessibilityLabel("Watched Threads")
+                            Spacer(minLength: 0)
+                            Button { creationPresented.wrappedValue = true } label: {
+                                Image(systemName: "plus").frame(width: 44, height: 44)
+                            }.accessibilityLabel("New board")
+                        } else {
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 14).padding(.bottom, 8)
+                    .homeSideControls()
+                    boardContent.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                standalone
+            }
+        }
+        .alert("New board", isPresented: creationPresented) {
+            TextField("Board name", text: $newTitle)
+            Button("Create") {
+                Task {
+                    _ = try? await boards.create(title: newTitle, isPrivate: false, session: session)
+                    newTitle = ""
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .task(id: "\(session.generation)-\(isActive)") {
+            guard isActive, !isMine || session.isLoggedIn else { return }
+            await load()
+        }
+    }
+
+    private var boardContent: some View {
         Group {
             if isMine && !session.isLoggedIn {
                 SignInPrompt(feature: "Artboards")
@@ -35,11 +92,15 @@ struct BoardsScreen: View {
                 grid
             }
         }
-        .navigationTitle(isMine ? "Boards" : "Boards")
+    }
+
+    private var standalone: some View {
+        boardContent
+        .navigationTitle("Boards")
         .toolbar {
             if isMine {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Saved threads", systemImage: "bubble.left.and.text.bubble.right") {
+                    Button("Watched Threads", systemImage: "bell") {
                         router.push(.savedThreads)
                     }
                 }
@@ -53,17 +114,6 @@ struct BoardsScreen: View {
                 ToolbarItem(placement: .topBarTrailing) { AccountToolbarButton() }
             }
         }
-        .alert("New board", isPresented: $showingNew) {
-            TextField("Board name", text: $newTitle)
-            Button("Create") {
-                Task {
-                    _ = try? await boards.create(title: newTitle, isPrivate: false, session: session)
-                    newTitle = ""
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-        .task(id: session.generation) { await load() }
     }
 
     private var grid: some View {
@@ -74,16 +124,13 @@ struct BoardsScreen: View {
                         router.push(.board(did: board.did, rkey: board.rkey))
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {
-                            ZStack {
+                            BoardCoverFrame {
                                 if let cover = covers[board.uri] {
                                     CachedImage(url: cover, targetWidth: 200)
                                 } else {
-                                    Rectangle().fill(.quaternary)
-                                        .overlay(Image(systemName: "rectangle.stack").font(.title2).foregroundStyle(.secondary))
+                                    Image(systemName: "rectangle.stack").font(.title2).foregroundStyle(.secondary)
                                 }
                             }
-                            .frame(height: 120)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
                             HStack(spacing: 4) {
                                 if board.isPrivate { Image(systemName: "lock.fill").font(.caption2) }
                                 Text(board.title).font(.subheadline.weight(.medium)).lineLimit(1)
@@ -91,6 +138,7 @@ struct BoardsScreen: View {
                             Text("\(board.items.count) posts")
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.plain)
                     .contextMenu { if isMine { boardMenu(board) } }
@@ -131,21 +179,16 @@ struct BoardsScreen: View {
                 self.error = friendlyError(error)
             }
         }
+        guard !Task.isCancelled else { return }
         await loadCovers()
     }
 
     /// First saved post's thumbnail as the board cover.
     private func loadCovers() async {
-        let firsts = shownBoards.compactMap { b in b.items.first.map { (b.uri, $0) } }
-        let missing = firsts.filter { covers[$0.0] == nil }
-        guard !missing.isEmpty else { return }
-        let posts = (try? await BskyAPI.posts(session.transport, uris: missing.map(\.1))) ?? []
-        let byUri = Dictionary(uniqueKeysWithValues: posts.map { ($0.uri, $0) })
-        for (boardUri, postUri) in missing {
-            if let post = byUri[postUri], let url = PostMedia.from(post)?.items.first?.thumbURL {
-                covers[boardUri] = url
-            }
-        }
+        let request = BoardCoverRequest(shownBoards, excluding: covers)
+        let loaded = await request.load(session.transport)
+        guard !loaded.isEmpty else { return }
+        covers.merge(loaded) { current, _ in current }
     }
 }
 
@@ -181,7 +224,7 @@ struct BoardDetailScreen: View {
             } else {
                 MasonryGrid(items: posts,
                             estimatedHeight: { item, w in
-                                PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
+                                PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
                             },
                             onReachEnd: { Task { await loadMorePosts() } }) { item, width in
                     PostCardView(item: item, width: width)
@@ -215,7 +258,7 @@ struct BoardDetailScreen: View {
                             Label("Delete board", systemImage: "trash")
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
+                        Image(systemName: "ellipsis.circle").rotationEffect(.degrees(90))
                     }
                 }
             }

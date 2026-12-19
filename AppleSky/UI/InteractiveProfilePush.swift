@@ -8,70 +8,141 @@ import UIKit
 final class ProfileSlide {
     private(set) var arrival: ProfileArrival?
     private(set) var progress: CGFloat = 0
-    private(set) var settling = false
+    private(set) var departure: UIView?
+    private(set) var remaining: CGFloat = 0
+    private var finishDuration: Double = 0
+    private var cancelling = false
+    private var gestureID = 0
+    // At most one recent arrival per stack. A completed round trip need not
+    // refetch the same author on the very next swipe.
+    @ObservationIgnored private var recent: ProfileArrival?
+
+    func reusable(_ key: ProfileArrivalKey?, session: SessionStore, mode: MediaMode, safeOnly: Bool) -> ProfileArrival? {
+        guard let recent, recent.reusable(for: key, session: session, mode: mode, safeOnly: safeOnly) else { return nil }
+        return recent
+    }
     private(set) var landed = false
     private(set) var barHeight: CGFloat = 44
     var width: CGFloat = 390
 
-    func begin(_ post: PostView, session: SessionStore, barHeight: CGFloat) {
+    func begin(_ post: PostView, session: SessionStore, mode: MediaMode, safeOnly: Bool, barHeight: CGFloat, prepared: ProfileArrival? = nil) {
+        guard !landed else { return }
+        if cancelling || departure != nil { reset() }
         guard arrival == nil else { return }
-        let entry = ProfileArrival(post: post, viewer: session.active?.did)
+        let key = ProfileArrivalKey(postURI: post.uri, author: post.author.did, viewer: session.active?.did)
+        let entry: ProfileArrival
+        if let warm = reusable(key, session: session, mode: mode, safeOnly: safeOnly), warm.post.cid == post.cid {
+            prepared?.cancel()
+            entry = warm
+        } else if let prepared, canReuseProfileArrival(prepared: prepared.key, current: key) {
+            entry = prepared
+        } else {
+            prepared?.cancel()
+            entry = ProfileArrival(post: post, viewer: session.active?.did)
+        }
+        gestureID &+= 1
         self.barHeight = barHeight > 0 ? barHeight : 44
         arrival = entry
-        entry.start(using: session)
+        entry.start(using: session, mode: mode, safeOnly: safeOnly)
     }
 
     func track(_ fraction: CGFloat) {
-        guard arrival != nil, !settling else { return }
+        guard arrival != nil, !landed, !cancelling else { return }
         progress = fraction
     }
 
     func end(_ fraction: CGFloat, velocity: CGFloat, router: Router, reduceMotion: Bool,
-             cancelled: Bool = false) {
-        guard let entry = arrival, !settling else { return }
-        settling = true
+             cancelled: Bool = false, snapshot: () -> UIView? = { nil }) {
+        guard let entry = arrival, !landed, !cancelling else { return }
         let commit = !cancelled && ProfileSwipeMotion.commits(progress: fraction, velocity: velocity, width: width)
-        if !commit { entry.cancel() }
-        let target: CGFloat = commit ? 1 : 0
-        let remaining = abs(target - fraction)
-        let seconds = max(0.12, min(0.26, remaining * width / max(1000, abs(velocity))))
-        withAnimation(reduceMotion ? nil : .snappy(duration: seconds, extraBounce: 0),
-                      completionCriteria: .logicallyComplete) {
-            progress = target
-        } completion: { [weak self] in
-            guard let self, self.arrival === entry else { return }
-            guard commit else { self.reset(); return }
-            // Keep the final frame on top while the real destination mounts.
-            // A disabled push alone still has a layout pass with empty content.
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                self.landed = true
-                router.push(.profile(actor: entry.author.did, arrival: entry))
+        guard commit else {
+            if recent !== entry { entry.cancel() }
+            let id = gestureID
+            cancelling = true
+            let seconds = ProfileSwipeMotion.finishDuration(remaining: fraction * width, velocity: velocity)
+            withAnimation(reduceMotion ? nil : .easeOut(duration: seconds)) {
+                progress = 0
+            } completion: { [weak self] in
+                guard let self, self.gestureID == id, self.cancelling, self.arrival === entry else { return }
+                self.reset()
             }
+            return
+        }
+
+        // Push on touch-up. Only the outgoing post is a still image during
+        // the short finish, so the incoming screen can already handle input.
+        let distance = (1 - fraction) * width
+        let outgoing = !reduceMotion && distance > 1 ? snapshot() : nil
+        finishDuration = ProfileSwipeMotion.finishDuration(remaining: distance, velocity: velocity)
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            recent = entry
+            landed = true
+            departure = outgoing
+            remaining = outgoing == nil ? 0 : distance
+            progress = outgoing == nil ? 1 : fraction
+            router.push(.profile(actor: entry.author.did, arrival: entry))
         }
     }
 
+    func isFinishing(_ entry: ProfileArrival) -> Bool { recent === entry && departure != nil }
+
     func appeared(_ entry: ProfileArrival) {
         guard landed, arrival === entry else { return }
-        withAnimation(.easeOut(duration: 0.1)) { reset() }
+        // A new route or an immediate back swipe may interrupt the finish.
+        // Its completion only owns this particular outgoing snapshot.
+        arrival = nil
+        landed = false
+        progress = 0
+        guard let image = departure else { return }
+        withAnimation(.easeOut(duration: finishDuration)) {
+            remaining = 0
+        } completion: { [weak self, weak image] in
+            guard let self, let image, self.departure === image else { return }
+            self.departure = nil
+        }
     }
 
-    func abort() {
-        if !landed { arrival?.cancel() }
+    func abort(clearRecent: Bool = false) {
+        if !landed, recent !== arrival { arrival?.cancel() }
+        if clearRecent { recent = nil }
         reset()
     }
 
     private func reset() {
+        departure = nil
+        remaining = 0
         arrival = nil
         progress = 0
-        settling = false
+        cancelling = false
         landed = false
     }
 }
 
+private struct DepartingPost: UIViewRepresentable {
+    let snapshot: UIView
+    func makeUIView(context: Context) -> UIView {
+        snapshot.isUserInteractionEnabled = false
+        snapshot.accessibilityElementsHidden = true
+        return snapshot
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+
 extension EnvironmentValues {
     @Entry var profileSlide: ProfileSlide? = nil
+}
+
+/// Only the offset changes as the finger moves. Profile data continues to
+/// update through observation without rebuilding the page for each pan sample.
+private struct SlidingProfile: View, Equatable {
+    let entry: ProfileArrival
+    let barHeight: CGFloat
+
+    var body: some View {
+        ProfileScreen(actor: entry.author.did, arrival: entry, previewBarHeight: barHeight)
+    }
 }
 
 struct ProfileSlideLayer: ViewModifier {
@@ -84,10 +155,23 @@ struct ProfileSlideLayer: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.profileSlide, slide)
-            .offset(x: slide.landed || reduceMotion ? 0 : -slide.progress * slide.width)
+            .offset(x: slide.departure != nil ? slide.remaining :
+                    (slide.landed || reduceMotion ? 0 : -slide.progress * slide.width))
+            .background {
+                if let snapshot = slide.departure {
+                    DepartingPost(snapshot: snapshot)
+                        .id(ObjectIdentifier(snapshot))
+                        .ignoresSafeArea()
+                        .offset(x: slide.remaining - slide.width)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.identity)
+                }
+            }
             .overlay {
                 if let entry = slide.arrival {
-                    ProfileScreen(actor: entry.author.did, arrival: entry, previewBarHeight: slide.barHeight)
+                    SlidingProfile(entry: entry, barHeight: slide.barHeight)
+                        .equatable()
                         .background {
                             Color.canvas.ignoresSafeArea()
                                 .shadow(color: .black.opacity(0.13), radius: 6, x: -2)
@@ -96,15 +180,20 @@ struct ProfileSlideLayer: ViewModifier {
                         .opacity(reduceMotion ? slide.progress : 1)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
-                        .transition(.opacity)
+                        .transition(.identity)
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
                 if width > 0 { slide.width = width }
             }
-            .onChange(of: session.active?.did) { slide.abort() }
+            .onChange(of: session.generation) { slide.abort(clearRecent: true) }
             .onChange(of: path) { _, newPath in
-                guard let entry = slide.arrival else { return }
+                if case .profile(_, let pushed) = newPath.last, slide.departure != nil,
+                   let pushed, slide.isFinishing(pushed) { return }
+                guard let entry = slide.arrival else {
+                    if slide.departure != nil { slide.abort() }
+                    return
+                }
                 if slide.landed, case .profile(_, let pushed) = newPath.last, pushed === entry { return }
                 slide.abort()
             }
@@ -126,19 +215,33 @@ private struct InteractiveProfilePushModifier: ViewModifier {
     @Environment(SessionStore.self) private var session
     @Environment(\.profileSlide) private var slide
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(AppSettings.self) private var settings
+
+    @State private var prepared: ProfileArrival?
+
+    private var preparationKey: ProfileArrivalKey? {
+        guard let slide, slide.arrival == nil, let post else { return nil }
+        return ProfileArrivalKey(postURI: post.uri, author: post.author.did, viewer: session.active?.did)
+    }
 
     func body(content: Content) -> some View {
         content.background {
             if let slide {
-                ProfilePushInstaller(enabled: post != nil && !slide.settling,
+                ProfilePushInstaller(enabled: post != nil && !slide.landed,
                                      reservingLeadingEdge: reservingLeadingEdge,
                                      width: slide.width,
                                      onBegan: { height in
-                                         if let post { slide.begin(post, session: session, barHeight: height) }
+                                         guard let post, !slide.landed else { return }
+                                         let entry = prepared
+                                         prepared = nil // ownership moves to the slide, even mid-request
+                                         slide.begin(post, session: session, mode: settings.mediaMode, safeOnly: settings.nsfw == .sfw,
+                                                     barHeight: height, prepared: entry)
                                      },
                                      onChanged: slide.track,
-                                     onEnded: { p, v in
-                                         slide.end(p, velocity: v, router: router, reduceMotion: reduceMotion)
+                                     onEnded: { p, v, host in
+                                         slide.end(p, velocity: v, router: router, reduceMotion: reduceMotion) {
+                                             host?.snapshotView(afterScreenUpdates: false)
+                                         }
                                      },
                                      onCancel: {
                                          slide.end(slide.progress, velocity: 0, router: router,
@@ -146,6 +249,32 @@ private struct InteractiveProfilePushModifier: ViewModifier {
                                      })
                     .frame(width: 0, height: 0)
             }
+        }
+        .task(id: preparationKey) {
+            prepared?.cancel()
+            prepared = nil
+            guard let key = preparationKey, let post,
+                  slide?.reusable(key, session: session, mode: settings.mediaMode,
+                                  safeOnly: settings.nsfw == .sfw) == nil else { return }
+            // Skip posts we only see in passing. The feed itself waits for the gesture.
+            if !reservingLeadingEdge { try? await Task.sleep(for: .milliseconds(120)) }
+            guard !Task.isCancelled, preparationKey == key else { return }
+            let entry = ProfileArrival(post: post, viewer: key.viewer)
+            prepared = entry
+            entry.prepareHeader(using: session)
+            do {
+                let details = try await entry.header()
+                guard !Task.isCancelled, prepared === entry,
+                      let banner = details.banner.flatMap(URL.init(string:)) else { return }
+                _ = await ImageLoader.shared.image(for: banner, targetWidth: 500)
+            } catch {
+                // A failed speculative read must not poison the next swipe.
+                if prepared === entry { prepared = nil }
+            }
+        }
+        .onDisappear {
+            prepared?.cancel()
+            prepared = nil
         }
     }
 }
@@ -156,7 +285,7 @@ private struct ProfilePushInstaller: UIViewRepresentable {
     let width: CGFloat
     let onBegan: (CGFloat) -> Void
     let onChanged: (CGFloat) -> Void
-    let onEnded: (CGFloat, CGFloat) -> Void
+    let onEnded: (CGFloat, CGFloat, UIView?) -> Void
     let onCancel: () -> Void
 
     func makeUIView(context: Context) -> UIView {
@@ -201,7 +330,7 @@ final class ProfilePushCoordinator: NSObject, UIGestureRecognizerDelegate {
     var width: CGFloat = 390
     var onBegan: (CGFloat) -> Void
     var onChanged: (CGFloat) -> Void
-    var onEnded: (CGFloat, CGFloat) -> Void
+    var onEnded: (CGFloat, CGFloat, UIView?) -> Void
     var onCancel: () -> Void
 
     private weak var pan: UIPanGestureRecognizer?
@@ -216,7 +345,7 @@ final class ProfilePushCoordinator: NSObject, UIGestureRecognizerDelegate {
 
     init(onBegan: @escaping (CGFloat) -> Void,
          onChanged: @escaping (CGFloat) -> Void,
-         onEnded: @escaping (CGFloat, CGFloat) -> Void,
+         onEnded: @escaping (CGFloat, CGFloat, UIView?) -> Void,
          onCancel: @escaping () -> Void) {
         self.onBegan = onBegan
         self.onChanged = onChanged
@@ -277,7 +406,19 @@ final class ProfilePushCoordinator: NSObject, UIGestureRecognizerDelegate {
             if armed {
                 armed = false
                 companions.removeAllObjects()
-                onEnded(p, gesture.velocity(in: nil).x)
+                let velocity = gesture.velocity(in: nil).x
+                guard let controller, let nav = controller.navigationController,
+                      nav.topViewController === controller else { onCancel(); return }
+                // Keep tracking during an earlier UIKit transition, but never
+                // issue two navigation mutations in the same transition.
+                if let transition = nav.transitionCoordinator,
+                   transition.animate(alongsideTransition: nil, completion: { [weak self, weak controller, weak nav] context in
+                       guard let self, !self.armed else { return }
+                       guard !context.isCancelled, let controller, let nav,
+                             nav.topViewController === controller else { self.onCancel(); return }
+                       self.onEnded(p, velocity, nav.view)
+                   }) { return }
+                onEnded(p, velocity, nav.view)
             }
         case .cancelled, .failed:
             if armed {
@@ -294,7 +435,12 @@ final class ProfilePushCoordinator: NSObject, UIGestureRecognizerDelegate {
         companions.removeAllObjects()
         guard enabled, let pan = gesture as? UIPanGestureRecognizer, let view = pan.view else { return false }
         guard let controller, let nav = controller.navigationController,
-              nav.topViewController === controller, nav.transitionCoordinator == nil else { return false }
+              nav.topViewController === controller else { return false }
+        // A second flick can start while the native pop is finishing. Only
+        // the arriving controller can take it. Never compete with a live pop.
+        if let transition = nav.transitionCoordinator,
+           transition.isInteractive || transition.isCancelled ||
+           transition.viewController(forKey: .to) !== controller { return false }
         let velocity = pan.velocity(in: view)
         return velocity.x < -40 && abs(velocity.x) > abs(velocity.y) * Self.dominance
     }

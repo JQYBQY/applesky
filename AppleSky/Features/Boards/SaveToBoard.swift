@@ -13,7 +13,7 @@ struct SaveToBoardButton: View {
     @State private var showingSheet = false
     @State private var quickSaved = false
 
-    private var isSaved: Bool { boards.savedUris.contains(post.uri) }
+    private var isSaved: Bool { boards.membership.contains(post.uri) }
 
     var body: some View {
         Button {
@@ -24,6 +24,8 @@ struct SaveToBoardButton: View {
                 .font(compact ? .caption : .body)
                 .foregroundStyle(isSaved ? Color.accentColor : .secondary)
                 .symbolEffect(.bounce, value: quickSaved)
+                .frame(minWidth: compact ? 24 : nil, minHeight: compact ? 32 : nil)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .simultaneousGesture(LongPressGesture().onEnded { _ in

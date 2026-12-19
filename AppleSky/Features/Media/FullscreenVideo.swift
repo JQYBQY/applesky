@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The first video can borrow the post's player, so fullscreen keeps the
-/// playhead, pause state and speed. Subsequent profile videos have their own
+/// playhead, pause state and speed. Subsequent videos have their own
 /// player and never replace the item belonging to the post underneath.
 struct FullscreenVideo: View {
     let url: URL
@@ -10,9 +10,12 @@ struct FullscreenVideo: View {
     let post: PostView?
     let motion: MediaDismissal
     var original: VideoPlayback? = nil
+    var context: VideoContext = .fullscreen
     var onAdvance: (PostMedia.Item) -> Void = { _ in }
 
     @Environment(\.profileVideos) private var profileVideos
+    @Environment(AppSettings.self) private var settings
+    @State private var automaticRequest = false
     @State private var owned: VideoPlayback?
     @State private var advanced: PostView?
     @State private var request: UUID?
@@ -41,6 +44,9 @@ struct FullscreenVideo: View {
             if original == nil, owned == nil { play(url) }
         }
         .onChange(of: VideoMute.shared.muted) { _, muted in owned?.setMuted(muted) }
+        .onChange(of: settings.videoAutoscroll) { _, enabled in
+            if !enabled && automaticRequest { request = nil }
+        }
         .task(id: request) { await loadNext() }
         .task(id: endNotice) {
             guard endNotice else { return }
@@ -49,21 +55,25 @@ struct FullscreenVideo: View {
         }
         .onDisappear {
             owned?.teardown()
-            if owned != nil, let original, original.playing { original.play() }
+            if owned != nil, let original, original.playing {
+                if context.autoplay(preference: settings.videoAutoplay) { original.play() } else { original.pause() }
+            }
         }
     }
 
     private func stage(_ player: VideoPlayback) -> some View {
-        let item = advanced.flatMap { PostMedia.from($0)?.items.first }
+        let item = advanced.flatMap { PostMedia.source($0.embed)?.first }
         let ratio: Double = item?.aspect ?? aspect
         let thumbnail: URL? = advanced == nil ? poster : item?.thumbURL
         let swipe: (() -> Void)? = canAdvance ? { advance() } : nil
+        let autoplayNext: (() -> Void)? = canAdvance ? { advance(automatic: true) } : nil
         return VideoStage(video: player, aspect: min(2.5, max(0.4, ratio)),
-                          fillsHeight: true, bottomInset: 0, isFullScreen: true,
+                          fillsHeight: true, bottomInset: 0, isFullScreen: true, context: context,
                           onFullScreen: { motion.close() }, post: current, posterURL: thumbnail,
-                          onSwipeUp: swipe, motion: motion)
+                          onSwipeUp: swipe, motion: motion, onEnded: autoplayNext)
             .id(current?.uri ?? url.absoluteString)
-            .transition(.asymmetric(insertion: .move(edge: .bottom), removal: .opacity))
+            // Only a change of video should slide a new stage up.
+            .transition(advanced == nil ? .identity : .asymmetric(insertion: .move(edge: .bottom), removal: .opacity))
     }
 
     private func loadNext() async {
@@ -71,7 +81,11 @@ struct FullscreenVideo: View {
         let next = await profileVideos.next(uri)
         guard !Task.isCancelled, !motion.closing, request == self.request else { return }
         self.request = nil
-        guard let next, let item = PostMedia.from(next)?.items.first, let url = item.playlistURL else {
+        if automaticRequest {
+            guard settings.videoAutoscroll, let player = owned ?? original,
+                  !player.playing, !player.scrubbing, !player.zoomed else { return }
+        }
+        guard let next, let item = PostMedia.source(next.embed)?.first, let url = item.playlistURL else {
             endNotice = true
             return
         }
@@ -82,16 +96,18 @@ struct FullscreenVideo: View {
         }
     }
 
-    private func advance() {
-        guard request == nil else { return }
+    private func advance(automatic: Bool = false) {
+        guard request == nil, !motion.closing else { return }
+        automaticRequest = automatic
         endNotice = false
         request = UUID()
     }
 
     private func play(_ url: URL) {
         let player = VideoPlayback()
-        player.load(url: url, autoplay: true)
+        if owned == nil, let original { original.player.pause() }
         owned?.teardown()
+        player.load(url: url, autoplay: context.autoplay(preference: settings.videoAutoplay))
         owned = player
     }
 }
@@ -101,11 +117,56 @@ struct FullscreenVideo: View {
 struct FullscreenVideoTouches: View {
     let video: VideoPlayback
     let post: PostView?
-    let exit: () -> Void
     let onSwipeUp: (() -> Void)?
-    let motion: MediaDismissal?
+    let motion: MediaDismissal
     @GestureState private var dragging = false
     @State private var reservedDrag = false
+
+    var body: some View {
+        VideoPictureTaps(video: video, post: post)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 14, coordinateSpace: .global)
+                    .updating($dragging) { _, active, _ in active = true }
+                    .onChanged { value in
+                        if video.scrubbing || video.boosting || video.zoomed { reservedDrag = true }
+                        if !reservedDrag, VideoSwipe.direction(value.translation, hasNextSource: onSwipeUp != nil) == .exit {
+                            motion.track(value.translation)
+                        } else {
+                            motion.cancel()
+                        }
+                    }
+                    .onEnded { value in
+                        defer { reservedDrag = false }
+                        guard !reservedDrag, !video.scrubbing, !video.boosting, !video.zoomed else {
+                            motion.cancel()
+                            return
+                        }
+                        switch VideoSwipe.action(translation: value.translation, predicted: value.predictedEndTranslation,
+                                                 hasNextSource: onSwipeUp != nil) {
+                        case .exit:
+                            motion.close(along: value.translation)
+                        case .next:
+                            motion.cancel()
+                            onSwipeUp?()
+                        case nil:
+                            motion.cancel()
+                        }
+                    }
+            )
+            .onChange(of: dragging) {
+                if !dragging {
+                    reservedDrag = false
+                    motion.cancel()
+                }
+            }
+    }
+}
+
+/// Shared by Flow and fullscreen. Only standalone fullscreen adds a drag recognizer.
+struct VideoPictureTaps: View {
+    let video: VideoPlayback
+    let post: PostView?
+    var collapseCaption: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 0) {
@@ -117,50 +178,11 @@ struct FullscreenVideoTouches: View {
             skipZone(.forward)
         }
         .environment(\.layoutDirection, .leftToRight)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 14, coordinateSpace: .global)
-                .updating($dragging) { _, active, _ in active = true }
-                .onChanged { value in
-                    if video.scrubbing || video.boosting { reservedDrag = true }
-                    guard let motion else { return }
-                    if !reservedDrag, VideoSwipe.direction(value.translation, hasNextSource: onSwipeUp != nil) == .exit {
-                        motion.track(value.translation)
-                    } else {
-                        motion.cancel()
-                    }
-                }
-                .onEnded { value in
-                    defer { reservedDrag = false }
-                    guard !reservedDrag, !video.scrubbing, !video.boosting else {
-                        motion?.cancel()
-                        return
-                    }
-                    switch VideoSwipe.action(translation: value.translation, predicted: value.predictedEndTranslation,
-                                             hasNextSource: onSwipeUp != nil, inFlow: motion == nil) {
-                    case .exit:
-                        if let motion {
-                            motion.close(along: value.translation)
-                        } else {
-                            exit()
-                        }
-                    case .next:
-                        motion?.cancel()
-                        onSwipeUp?()
-                    case nil:
-                        motion?.cancel()
-                    }
-                }
-        )
-        .onChange(of: dragging) {
-            if !dragging {
-                reservedDrag = false
-                motion?.cancel()
-            }
-        }
     }
 
     private func togglePlayback() {
         guard !video.scrubbing, !video.boosting else { return }
+        if let collapseCaption { collapseCaption(); return }
         video.togglePlayback()
     }
 
@@ -177,6 +199,7 @@ private struct VideoSkipZone: View {
 
     var body: some View {
         Color.clear
+            .frame(width: 44)
             .contentShape(Rectangle())
             .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { tap in
                 switch tap {
@@ -184,13 +207,15 @@ private struct VideoSkipZone: View {
                 case .second: togglePlayback()
                 }
             })
-            .overlay {
+            .overlay(alignment: direction == .backward ? .leading : .trailing) {
                 if pulse != nil {
                     Image(systemName: direction == .backward ? "gobackward.10" : "goforward.10")
                         .font(.system(size: 30, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(16)
                         .background(.black.opacity(0.55), in: Circle())
+                        .fixedSize()
+                        .padding(.horizontal, 12)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }

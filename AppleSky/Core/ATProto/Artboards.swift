@@ -14,6 +14,36 @@ struct Artboard: Identifiable, Hashable, Sendable {
     var id: String { uri }
 }
 
+/// A saved post can be the cover of several boards. Fetch and parse its preview once.
+struct BoardCoverRequest {
+    private var boardsByPost: [String: [String]] = [:]
+    private(set) var uris: [String] = []
+
+    init(_ boards: [Artboard], excluding existing: [String: URL]) {
+        for board in boards where existing[board.uri] == nil {
+            guard let first = board.items.first else { continue }
+            if boardsByPost[first] == nil { uris.append(first) }
+            boardsByPost[first, default: []].append(board.uri)
+        }
+    }
+
+    func covers(from posts: [PostView]) -> [String: URL] {
+        var covers: [String: URL] = [:]
+        for post in posts {
+            guard let boards = boardsByPost[post.uri],
+                  let url = PostMedia.source(post.embed)?.previewURL else { continue }
+            for board in boards { covers[board] = url }
+        }
+        return covers
+    }
+
+    func load(_ transport: XRPCTransport) async -> [String: URL] {
+        guard !uris.isEmpty, let posts = try? await BskyAPI.posts(transport, uris: uris),
+              !Task.isCancelled else { return [:] }
+        return covers(from: posts)
+    }
+}
+
 enum ArtboardAPI {
     static let lexicon = "app.purplesky.collection"
     static let maxItems = 2000

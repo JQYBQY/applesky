@@ -7,6 +7,7 @@ enum Destination: Hashable {
     case tag(String)
     /// Post search results (trending topic, typed query) with Top / Latest.
     case search(query: String)
+    case trend(title: String, feed: String)
     case board(did: String, rkey: String)
     case boards
     case boardsOf(actor: String)
@@ -18,7 +19,9 @@ enum Destination: Hashable {
     case convo(id: String, title: String)
     case messages
     case savedThreads
+    case forumTopic(uri: String)
     case notifications
+    case newPostNotifications
     case settings
     case moderationSettings
     case feedManager
@@ -104,6 +107,9 @@ final class Router {
         guard did != viewer else { return }
         NavigationResume.clear()
         viewer = did
+        gridShareRequest = nil
+        postEdit = nil
+        gridShareDirectory.clear()
         profileSection = nil
         pendingProfileSection = nil
         notificationFilter = nil
@@ -134,6 +140,9 @@ final class Router {
     /// Link opened in the in-app browser, with the post that shared it.
     var browserRequest: BrowserRequest? = nil
     /// Post info drawer (same-link browse, reverse media search, Flow autoscroll).
+    let gridShareDirectory = GridShareDirectory()
+    var gridShareRequest: GridShareRequest?
+    var postEdit: PostEditPresentation?
     var postImageRequest: PostView?
     var postInfoRequest: PostView? = nil
     /// Home tab re-tap: feed hides seen posts + scrolls to top (artsky Home-click parity).
@@ -155,8 +164,8 @@ final class Router {
         }
     }
 
-    func compose(replyingTo: PostView? = nil, quoting: PostView? = nil, text: String = "") {
-        composeRequest = ComposeRequest(replyingTo: replyingTo, quoting: quoting, initialText: text)
+    func compose(replyingTo: PostView? = nil, quoting: PostView? = nil, text: String = "", forum: Bool = false) {
+        composeRequest = ComposeRequest(replyingTo: replyingTo, quoting: quoting, initialText: text, forumReply: forum)
     }
 
     /// Open a web link inside the app, keeping the sharing post docked below it.
@@ -206,7 +215,7 @@ final class Router {
 
     /// Post info drawer (same-link browse, reverse media search, Flow autoscroll).
     func openInfo(_ post: PostView) {
-        PostSeed.shared.store(post)
+        PostSeed.shared.store(post, warmMedia: false)
         showingQuickSettings = false
         postInfoRequest = post
     }
@@ -250,6 +259,7 @@ struct DestinationView: View {
         case .profile(let actor, let arrival): ProfileScreen(actor: actor, arrival: arrival)
         case .tag(let tag): TagScreen(tag: tag)
         case .search(let query): SearchResultsScreen(query: query)
+        case .trend(let title, let feed): SearchResultsScreen(query: title, trendFeed: feed)
         case .board(let did, let rkey): BoardDetailScreen(did: did, rkey: rkey)
         case .boards: BoardsScreen(actor: nil)
         case .boardsOf(let actor): BoardsScreen(actor: actor)
@@ -261,7 +271,9 @@ struct DestinationView: View {
         case .convo(let id, let title): ConvoScreen(convoId: id, title: title)
         case .messages: ChatListScreen()
         case .savedThreads: SavedThreadsScreen()
-        case .notifications: NotificationsScreen()
+        case .forumTopic(let uri): ForumDiscussion(uri: uri)
+        case .notifications: NotificationsScreen(pushed: true)
+        case .newPostNotifications: NewPostNotificationsScreen()
         case .settings: SettingsScreen()
         case .moderationSettings: ModerationSettingsScreen()
         case .translationSettings: TranslationSettingsScreen()

@@ -7,15 +7,15 @@ import Foundation
 final class VideoMute {
     static let shared = VideoMute()
 
+    private let defaults: UserDefaults
     var muted: Bool {
-        didSet { UserDefaults.standard.set(muted, forKey: "videosMuted") }
+        didSet { defaults.set(muted, forKey: "videosMuted") }
     }
 
-    init() {
-        if UserDefaults.standard.object(forKey: "videosMuted") == nil {
-            muted = true
-        } else {
-            muted = UserDefaults.standard.bool(forKey: "videosMuted")
-        }
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        // Focused videos start with sound unless the user explicitly muted one.
+        // Autoplaying feed previews use a separate, always-muted player.
+        muted = defaults.bool(forKey: "videosMuted")
     }
 }

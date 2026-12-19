@@ -1,5 +1,27 @@
 import SwiftUI
 
+/// Flatten a fetched discussion once, preserving preorder and the existing
+/// depth limits. Expanding a sibling no longer rebuilds this entire tree.
+struct LinkReplyRow {
+    let post: PostView
+    let indent: Int
+
+    static func rows(_ thread: ThreadView) -> [Self] {
+        var rows: [Self] = []
+        func visit(_ nodes: [ThreadView], depth: Int) {
+            for node in nodes {
+                guard let post = node.post else { continue }
+                rows.append(Self(post: post, indent: min(depth, 5)))
+                if depth < 8, let children = node.replies {
+                    visit(children, depth: depth + 1)
+                }
+            }
+        }
+        visit(thread.replies ?? [], depth: 0)
+        return rows
+    }
+}
+
 /// Every post that shares a given URL, with expandable reply threads — Reddit-style
 /// browsing of how a link is circulating on Bluesky.
 struct LinkPostsScreen: View {
@@ -9,12 +31,13 @@ struct LinkPostsScreen: View {
     @Environment(Router.self) private var router
 
     @State private var posts: [PostView] = []
+    @State private var index = PostPageIndex()
     @State private var cursor: String?
     @State private var loading = false
     @State private var error: String?
     @State private var sort: Sort = .newest
     @State private var expanded: Set<String> = []
-    @State private var threads: [String: ThreadView] = [:]
+    @State private var threads: [String: [LinkReplyRow]] = [:]
     @State private var loadingThread: Set<String> = []
     @State private var threadErrors: [String: String] = [:]
 
@@ -39,6 +62,7 @@ struct LinkPostsScreen: View {
             ForEach(displayedPosts) { post in
                 Section {
                     shareRow(post)
+                        .postListRow()
                     if expanded.contains(post.uri) {
                         threadRows(for: post)
                     }
@@ -52,6 +76,7 @@ struct LinkPostsScreen: View {
             }
         }
         .listStyle(.plain)
+        .postListCanvas()
         .navigationTitle("Link discussion")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -140,10 +165,11 @@ struct LinkPostsScreen: View {
                     .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                WatchButton(post: post)
             }
 
             if !post.text.isEmpty {
-                PostTextView(text: post.text, facets: post.record?.facets, font: .subheadline,
+                PostTextView(text: post.text, facets: post.record?.facets, font: .body,
                              sourcePost: post,
                              translationID: post.uri, translationLangs: post.record?.langs)
             }
@@ -163,6 +189,10 @@ struct LinkPostsScreen: View {
                     Label("Open thread", systemImage: "arrow.up.right.square")
                 }
                 .buttonStyle(.plain)
+                Spacer(minLength: 0)
+                Menu { PostContextMenu(post: post) } label: {
+                    Image(systemName: "ellipsis").rotationEffect(.degrees(90)).frame(width: 36, height: 36).contentShape(Rectangle())
+                }.accessibilityLabel("More")
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
@@ -187,8 +217,7 @@ struct LinkPostsScreen: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .listRowSeparator(.hidden)
-        } else if let thread = threads[post.uri] {
-            let replies = thread.replies ?? []
+        } else if let replies = threads[post.uri] {
             if replies.isEmpty {
                 Text("No replies yet")
                     .font(.caption)
@@ -196,8 +225,9 @@ struct LinkPostsScreen: View {
                     .padding(.leading, 12)
                     .listRowSeparator(.hidden)
             } else {
-                ForEach(Array(flattened(replies, indent: 0).enumerated()), id: \.offset) { _, row in
+                ForEach(replies.enumerated(), id: \.offset) { _, row in
                     CompactPostRow(post: row.post, indent: row.indent)
+                        .postListRow()
                         .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 12))
                         .listRowSeparator(.hidden)
                 }
@@ -223,18 +253,6 @@ struct LinkPostsScreen: View {
         }
     }
 
-    private func flattened(_ nodes: [ThreadView], indent: Int) -> [(post: PostView, indent: Int)] {
-        var out: [(post: PostView, indent: Int)] = []
-        for node in nodes {
-            guard let post = node.post else { continue }
-            out.append((post, min(indent, 5)))
-            if let children = node.replies, indent < 8 {
-                out += flattened(children, indent: indent + 1)
-            }
-        }
-        return out
-    }
-
     private func reload() async {
         posts = []
         cursor = nil
@@ -252,7 +270,7 @@ struct LinkPostsScreen: View {
                 try await BskyAPI.searchPosts(t, q: "*", sort: sort.apiSort,
                                              url: searchURL, limit: 25, cursor: cursor)
             }
-            let fresh = page.posts.filter { p in !posts.contains(where: { $0.uri == p.uri }) }
+            let fresh = index.newPosts(page.posts, reset: cursor == nil)
             posts += fresh
             cursor = page.posts.isEmpty ? nil : page.cursor
             error = nil
@@ -270,7 +288,7 @@ struct LinkPostsScreen: View {
                 try await BskyAPI.thread(t, uri: uri, depth: 20, parentHeight: 0)
             }
             InteractionStore.shared.reconcileReplies(in: thread)
-            threads[uri] = thread
+            threads[uri] = LinkReplyRow.rows(thread)
             threadErrors.removeValue(forKey: uri)
         } catch {
             threadErrors[uri] = friendlyError(error)

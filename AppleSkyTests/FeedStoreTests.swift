@@ -1,5 +1,7 @@
 import Testing
 import Foundation
+import Observation
+import Synchronization
 @testable import AppleSky
 
 /// Offline tests for the feed mixer and the state it hands to the grid — the interleaver's
@@ -26,8 +28,297 @@ struct FeedStoreTests {
         return FeedViewPost(post: post)
     }
 
+    @Test func mediaWindowFollowsBothDirectionsAndHonorsDisplayWidths() {
+        let photos = (0..<12).map { index -> PostView in
+            var post = makeItem("post-\(index)").post
+            post.embed = EmbedView(images: [EmbedImageView(thumb: "https://test.example/\(index)",
+                                                           fullsize: "https://test.example/full/\(index)")])
+            return post
+        }
+        func window(_ i: Int, _ backward: Bool, _ layout: MediaWindow.Layout, wifi: Bool = true) -> MediaWindow {
+            MediaWindow.plan(after: i, count: photos.count, backward: backward, width: 304,
+                             layout: layout, wifi: wifi, allowSensitive: false) { photos[$0] }
+        }
+        let forward = window(2, false, .cards)
+        #expect(forward.pictures.map(\.url.lastPathComponent) == ["3","4","5","6","7","8"])
+        #expect(forward.pictures.allSatisfy { $0.width == 304 })
+        #expect(window(2, true, .cards).pictures.map(\.url.lastPathComponent) == ["1","0"])
+        #expect(window(11, false, .cards).pictures.isEmpty)
+        #expect(window(0, true, .cards).pictures.isEmpty)
+        let photosAhead = window(4, false, .photos)
+        #expect(photosAhead.pictures.filter { $0.width == 608 }.map(\.url.path) == ["/full/5"])
+        let cellular = window(4, false, .photos, wifi: false)
+        #expect(cellular.pictures.count == 3)
+        #expect(cellular.pictures.allSatisfy { $0.width == 304 })
+    }
+
+    @Test func mediaWindowHandlesGalleriesAndUnplayableRows() {
+        var gallery = makeItem("gallery").post
+        gallery.embed = EmbedView(items: [EmbedGalleryImageView(thumbnail: "https://test.example/a"),
+                                          EmbedGalleryImageView(fullsize: "https://test.example/b"),
+                                          EmbedGalleryImageView(thumbnail: "https://test.example/c")])
+        var movie = makeItem("movie").post
+        movie.embed = EmbedView(type: "app.bsky.embed.video#view", playlist: "https://test.example/watch.m3u8",
+                                thumbnail: "https://test.example/poster")
+        var muted = movie
+        muted.author.viewer = ViewerState(muted: true)
+        var flagged = movie
+        flagged.labels = [ATLabel(val: "graphic-media")]
+        func window(_ posts: [PostView], _ layout: MediaWindow.Layout, wifi: Bool = true) -> MediaWindow {
+            MediaWindow.plan(after: 0, count: posts.count + 1, backward: false, width: 390,
+                             layout: layout, wifi: wifi, allowSensitive: false) { posts[$0 - 1] }
+        }
+        let grid = window([gallery, movie], .cards)
+        #expect(grid.pictures.map(\.url.lastPathComponent) == ["a", "b", "c", "poster"])
+        #expect(grid.clip?.url.lastPathComponent == "watch.m3u8")
+        #expect(window([gallery], .forum).pictures.map(\.width) == [194,194,390])
+        #expect(window([movie], .reels).pictures.first?.width == 600)
+        #expect(window([movie], .profile).clip == nil)
+        #expect(window([movie], .cards, wifi: false).clip == nil)
+        #expect(window([flagged, muted], .cards).pictures.isEmpty)
+        #expect(window([flagged, muted], .cards).clip == nil)
+        #expect(window(Array(repeating: gallery, count: 30), .cards).pictures.count <= 10)
+        movie.embed?.playlist = "file:///private/movie"
+        #expect(window([movie], .cards).clip == nil)
+    }
+
+    @Test func discoveryUpdatesOnlyRevivedThreads() {
+        let original = makeItem("root").post
+        let thread = SavedThread.discovered(original, activity: .distantPast)
+        #expect(thread.lastActivity == thread.created)
+        #expect(thread.updatingActivity(nil) === thread)
+        #expect(thread.updatingActivity(thread.created) === thread)
+        let later = thread.created.addingTimeInterval(86400)
+        let revived = thread.updatingActivity(later)
+        #expect(revived.root == original)
+        #expect(revived.created == thread.created)
+        #expect(revived.lastActivity == later)
+        #expect(revived.updatingActivity(thread.created) === revived)
+    }
+
+    @Test func imageDisplayPinsExactHitsUpgradesPreviewsAndIgnoresOldLoads() {
+        let display = ImageDisplay<String, Int>()
+        let hit = display.resolve("a") { (1, true) }
+        #expect(hit?.exact == true)
+        #expect(display.resolve("a") { nil }?.image == 1)
+        let changed = Mutex(false)
+        let preview = withObservationTracking {
+            display.resolve("b") { (2, false) }
+        } onChange: { changed.withLock { $0 = true } }
+        #expect(preview?.exact == false)
+        display.finish("a", image: 9)
+        #expect(!changed.withLock { $0 })
+        #expect(display.resolve("b") { nil } == nil)
+        display.finish("b", image: 3)
+        #expect(changed.withLock { $0 })
+        #expect(display.resolve("b") { nil }?.image == 3)
+        #expect(display.resolve("c") { nil } == nil)
+    }
+
+    @Test func threadLayoutReusesRowsAndInvalidatesForVisibilitySortAndRefresh() {
+        func node(_ id: String, likes: Int = 0, children: [ThreadView] = []) -> ThreadView {
+            let result = ThreadView()
+            result.post = makeItem(id).post
+            result.post?.likeCount = likes
+            result.replies = children
+            return result
+        }
+        let branch = node("a", children: [node("nested"), ThreadView(), node("hidden")])
+        let root = node("root", children: [branch, node("b", likes: 2), node("owner-hidden")])
+        let cache = ThreadReplyLayout.Cache()
+        var options = ThreadReplyLayout.Options(hidden: ["hidden"], hiddenByOwner: ["owner-hidden"])
+        let first = cache.layout(for: root, options: options)
+        #expect(first === cache.layout(for: root, options: options))
+        #expect(first.topIDs == ["top-a", "top-b"])
+        #expect(first.rows.map(\.id) == ["top-a", "nest-nested", "top-b"])
+        #expect(first.rows.first?.childCount == 2)
+        options.sort = .mostLikes
+        #expect(cache.layout(for: root, options: options).topIDs == ["top-b", "top-a"])
+        options.showingHidden = true
+        #expect(cache.layout(for: root, options: options).rows.last?.hiddenByOwner == true)
+        options.hidden = []
+        #expect(cache.layout(for: root, options: options).rows.map(\.id).contains("nest-hidden"))
+        options.collapsed = ["a"]
+        let folded = cache.layout(for: root, options: options)
+        #expect(folded.rows.map(\.id) == ["top-b", "top-a", "top-owner-hidden"])
+        #expect(folded.rows[1].collapsed && !folded.rows[1].continues)
+        let fresh = node("root", children: [node("new")])
+        #expect(cache.layout(for: fresh, options: options).topIDs == ["top-new"])
+    }
+
+    @Test func threadLayoutCapsIndentAndKeepsContinuationLinks() {
+        let root = ThreadView()
+        let partial = ThreadView()
+        partial.post = makeItem("partial").post
+        partial.post?.replyCount = 3
+        var parent = root
+        for index in 0..<18 {
+            let child = ThreadView()
+            child.post = makeItem(String(index)).post
+            parent.replies = [child]
+            parent = child
+        }
+        root.replies?.append(partial)
+        let rows = ThreadReplyLayout.Cache().layout(for: root, options: .init()).rows
+        #expect(rows.count == 14)
+        #expect(rows.map(\.indent).max() == 5)
+        #expect(rows.filter(\.continues).compactMap { $0.node.post?.uri } == ["12", "partial"])
+    }
+
     private let feedA = FeedSource(kind: .custom, label: "A", uri: "at://did:plc:a/app.bsky.feed.generator/a")
     private let feedB = FeedSource(kind: .custom, label: "B", uri: "at://did:plc:b/app.bsky.feed.generator/b")
+
+    @Test func gridPopulatesBothColumnsAfterSingleColumnModesAndPagination() {
+        let rows = (0..<40).map { makeItem("at://\($0)") }
+        let packing = MasonryDistributeCache<FeedViewPost>()
+        let scope = UUID()
+        func pack(_ mode: CardViewMode, _ count: Int) -> [[Int]] {
+            let columns = mode.forcedColumns ?? 2
+            let result = packing.pack(Array(rows.prefix(count)), columns: columns, width: columns == 1 ? 390 : 189,
+                                      mode: mode, textOnly: false, typeSize: .large, appendScope: scope, spacing: 4) { item, _ in
+                item.id == rows[0].id ? .nan : 80
+            }
+            return result.map { column in column.indices.map { column.sourceIndex($0) } }
+        }
+        for mode in [CardViewMode.oneColumn, .artOnly, .oneColumn] {
+            #expect(pack(mode, 25) == [Array(0..<25)])
+            for count in [2, 25, 40] {
+                let columns = pack(.full, count)
+                #expect(columns.count == 2)
+                #expect(columns.allSatisfy { !$0.isEmpty })
+                #expect(columns.flatMap { $0 }.sorted() == Array(0..<count))
+            }
+        }
+    }
+
+    @Test func spoilerDetectionMatchesSegmentParsing() {
+        for text in ["plain", "|", "||", "|||", "||||", "😀||hidden||", "line||a\nb||more||", "a|b|c"] {
+            #expect(RichText.hasSpoilers(text) == RichText.spoilerSegments(text).contains { $0.isSpoiler })
+        }
+    }
+
+    @Test func linkRepliesKeepOrderAndLimitDepth() {
+        let root = ThreadView()
+        let sibling = ThreadView()
+        sibling.post = makeItem("last").post
+        var parent = root
+        for depth in 0...10 {
+            let child = ThreadView()
+            child.post = makeItem(String(depth)).post
+            parent.replies = [child]
+            parent = child
+        }
+        root.replies?.append(contentsOf: [ThreadView(), sibling])
+        let rows = LinkReplyRow.rows(root)
+        #expect(rows.map { $0.post.uri } == (0...8).map { String($0) } + ["last"])
+        #expect(rows.map { $0.indent } == [0, 1, 2, 3, 4, 5, 5, 5, 5, 0])
+    }
+
+    @Test func reelPreparationOnlyChecksTheAdjacentPlayablePost() {
+        let first = makeItem("first")
+        var next = makeItem("next")
+        let playlist = "https://video.example/watch.m3u8"
+        var post = next.post
+        post.embed = EmbedView(type: "app.bsky.embed.video#view", playlist: playlist)
+        next = FeedViewPost(post: post)
+        #expect(ReelPreload.playlist(after: 0, in: [first, next], allowSensitive: false)?.absoluteString == playlist)
+        #expect(ReelPreload.playlist(after: 0, in: [first, first, next], allowSensitive: true) == nil)
+        #expect(ReelPreload.playlist(after: 0, in: [next, next], allowSensitive: true) == nil)
+        #expect(ReelPreload.playlist(after: 1, in: [first, next], allowSensitive: true) == nil)
+        post.labels = [ATLabel(val: "graphic-media")]
+        let sensitive = FeedViewPost(post: post)
+        #expect(ReelPreload.playlist(after: 0, in: [first, sensitive], allowSensitive: false) == nil)
+        #expect(ReelPreload.playlist(after: 0, in: [first, sensitive], allowSensitive: true) != nil)
+        post.embed?.playlist = "file:///private/movie"
+        #expect(ReelPreload.playlist(after: 0, in: [first, FeedViewPost(post: post)], allowSensitive: true) == nil)
+    }
+
+    @Test func mediaCacheTracksUpdatedURLsAndCaptions() {
+        let cache = PostMediaCache()
+        var post = makeItem("image").post
+        post.embed = EmbedView(images: [EmbedImageView(thumb: "https://test.example/a", alt: "original")])
+        #expect(cache.media(for: post) == PostMedia.from(post))
+        #expect(cache.media(for: post)?.items.first?.alt == "original")
+        post.embed?.images?[0].alt = "updated"
+        post.embed?.images?[0].thumb = "https://test.example/b"
+        #expect(cache.media(for: post)?.items.first?.alt == "updated")
+        #expect(cache.media(for: post)?.items.first?.thumbURL?.lastPathComponent == "b")
+        post.embed = nil
+        #expect(cache.media(for: post) == nil)
+    }
+
+    @Test func masonryReadsTheLatestRowsAtTheirOriginalOffsets() {
+        let rows = ["a", "b", "c", "d", "e"]
+        let column = MasonryColumn(rows: rows, offsets: [0, 2, 4])
+        #expect(Array(column) == ["a", "c", "e"])
+        #expect(column.sourceIndex(1) == 2)
+        #expect(Array(MasonryColumn(rows: rows, offsets: nil)) == rows)
+        #expect(MasonryColumn(rows: rows, offsets: []).isEmpty)
+    }
+
+    @Test func paginationExtendsOnlyCurrentVisibilityAndPreservesFirstOccurrence() {
+        let store = makeStore()
+        let a = makeItem("at://a/\(UUID())")
+        let b = makeItem("at://b/\(UUID())")
+        var reply = makeItem("at://c/\(UUID())")
+        reply.reply = FeedReplyRef(root: ThreadPostBox(uri: a.post.uri))
+        let interactions = InteractionStore.shared
+        defer { interactions.posts.removeValue(forKey: b.post.uri) }
+        store.items = [a]
+        #expect(store.positions.byID[a.id] == 0)
+        store.appendPage([b, a])
+        #expect(store.positions.byURI[a.post.uri] == 0)
+        #expect(store.positions.byID[b.id] == 1)
+        interactions.posts[b.post.uri] = .init(hidden: true)
+        store.appendPage([reply])
+        #expect(store.positions.byID[reply.id] == 2)
+        #expect(store.positions.roots == [a.post.uri])
+        store.appendPage([b, reply])
+        #expect(store.shownItems == [a, a, reply, reply])
+        #expect(store.positions.byID[reply.id] == 2)
+        interactions.posts.removeValue(forKey: b.post.uri)
+        store.appendPage([a])
+        #expect(store.positions.byID[reply.id] == 3)
+        #expect(store.positions.byID[b.id] == 1)
+    }
+
+    @Test func visiblePositionsFollowRepostsAndRefreshes() {
+        let store = makeStore()
+        let original = makeItem("at://author/post/a")
+        var repost = original
+        repost.reason = FeedReason(type: "reasonRepost", by: ProfileViewBasic(did: "did:plc:b", handle: "b.test"))
+        var reply = makeItem("at://author/post/b")
+        reply.reply = FeedReplyRef(root: ThreadPostBox(uri: original.post.uri))
+        store.items = [repost, reply, original]
+        #expect(store.shownItem(id: original.id) == original)
+        #expect(store.shownItem(id: repost.id) == repost)
+        #expect(store.firstVisible(in: [original.post.uri, reply.post.uri]) == repost)
+        #expect(store.positions.roots == [original.post.uri])
+        store.items = [original]
+        #expect(store.positions.roots.isEmpty)
+        #expect(store.shownItem(id: repost.id) == nil)
+        #expect(store.firstVisible(in: [original.post.uri]) == original)
+    }
+
+    @Test func visibilityCacheFollowsContentAndHides() {
+        let store = makeStore()
+        let id = "at://did:plc:test/app.bsky.feed.post/" + UUID().uuidString
+        let item = makeItem(id)
+        let replacement = makeItem(id + "b")
+        let interactions = InteractionStore.shared
+        defer { interactions.posts.removeValue(forKey: id) }
+        store.items = [item, replacement]
+        #expect(store.positions.byID[replacement.id] == 1)
+        interactions.posts[id] = .init(hidden: true)
+        #expect(store.shownItems == [replacement])
+        #expect(store.positions.byID[replacement.id] == 0)
+        #expect(store.shownItem(id: item.id) == nil)
+        store.items[1].post.likeCount = 7
+        #expect(store.shownItems.first?.post.likeCount == 7)
+        interactions.posts.removeValue(forKey: id)
+        #expect(store.shownItems == store.items)
+        #expect(store.positions.byID[replacement.id] == 1)
+    }
 
     @Test func equalFeedsAlternate() {
         let store = makeStore()
@@ -116,6 +407,60 @@ struct FeedStoreTests {
 
     // MARK: Refresh merge
 
+    @Test func refreshFiltersNewAndRetainedPostsOnlyWhenEnabled() throws {
+        let suite = "ReadFilter-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let store = FeedStore(session: SessionStore(), settings: settings)
+        let old = makeItem("at://old"), fresh = makeItem("at://fresh"), unread = makeItem("at://unread")
+        store.items = [old, unread]
+        settings.hideSeen = false
+        settings.seenPostUris = [old.post.uri]
+        store.updateReadSnapshot()
+        #expect(!settings.hideSeen)
+        #expect(store.shownItems == [old, unread])
+        settings.hideSeen = true
+        store.updateReadSnapshot()
+        #expect(store.shownItems == [unread])
+        store.items = store.mergedItems([fresh, old])
+        settings.seenPostUris.append(fresh.post.uri)
+        #expect(store.shownItems == [fresh, unread])
+        store.updateReadSnapshot()
+        #expect(store.shownItems == [unread])
+        store.showRead()
+        #expect(store.shownItems == [fresh, old, unread])
+    }
+
+    @Test func pullHidesVisibleAndReadCardsWithoutMarkingPrefetchedCards() throws {
+        let suite = "HomePull-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let store = FeedStore(session: SessionStore(), settings: settings)
+        let first = makeItem("at://top"), old = makeItem("at://past"), next = makeItem("at://next")
+        store.items = [first, old, next]
+        settings.hideSeen = false
+        settings.markSeen(old.post.uri)
+        store.applyPullReadFilter(visible: [first.post.uri])
+        #expect(!settings.hasSeen(first.post.uri))
+        #expect(store.shownItems.count == 3)
+        settings.hideSeen = true
+        store.applyPullReadFilter(visible: [first.post.uri, "at://stale"])
+        #expect(store.shownItems == [next])
+        #expect(!settings.hasSeen(next.post.uri))
+        #expect(!settings.hasSeen("at://stale"))
+        #expect(AppSettings(defaults: defaults).hideSeen)
+        settings.accountDid = "did:plc:other"
+        #expect(settings.hideSeen)
+        settings.hideSeen = false
+        settings.accountDid = nil
+        #expect(settings.hideSeen)
+        store.showRead()
+        #expect(store.shownItems == [first, old, next])
+        settings.clearSeen()
+    }
+
     @Test func mergedRefreshPrependsNewKeepsOldAndReseeds() {
         let store = makeStore()
         store.items = [makeItem("at://old/1"), makeItem("at://old/2")]
@@ -189,6 +534,25 @@ struct XRPCRetryPolicyTests {
 
 @MainActor
 struct InteractionStoreTests {
+    @Test func quickFollowOnlyOffersAnEligibleNewFollow() {
+        let store = InteractionStore()
+        var author = ProfileViewBasic(did: "did:plc:author", handle: "person.example")
+        let viewer = "did:plc:viewer"
+        #expect(store.canQuickFollow(author, viewer: viewer))
+        #expect(!store.canQuickFollow(author, viewer: nil))
+        #expect(!store.canQuickFollow(author, viewer: author.did))
+        author.viewer = ViewerState(blockedBy: true)
+        #expect(!store.canQuickFollow(author, viewer: viewer))
+        author.viewer = ViewerState(blocking: "at://block")
+        #expect(!store.canQuickFollow(author, viewer: viewer))
+        author.viewer = ViewerState(following: "at://follow")
+        #expect(!store.canQuickFollow(author, viewer: viewer))
+        store.follows[author.did] = ""
+        #expect(store.canQuickFollow(author, viewer: viewer))
+        store.follows[author.did] = "pending"
+        #expect(!store.canQuickFollow(author, viewer: viewer))
+    }
+
 
     private func makePost(uri: String, like: String? = nil, repost: String? = nil) -> PostView {
         let author = ProfileViewBasic(did: "did:plc:author", handle: "author.bsky.social",
@@ -199,6 +563,48 @@ struct InteractionStoreTests {
                         record: PostRecord(text: "text", createdAt: isoNow()),
                         replyCount: 0, repostCount: 0, likeCount: 0, quoteCount: 0,
                         indexedAt: isoNow(), viewer: viewer)
+    }
+
+    @Test func returningFromDetailKeepsReactionsOnOlderCards() {
+        let store = InteractionStore()
+        var home = makePost(uri: "post")
+        home.likeCount = 10
+        home.repostCount = 4
+        var detail = makePost(uri: "post", like: "like", repost: "repost")
+        detail.likeCount = 11
+        detail.repostCount = 5
+        store.posts["post"] = .init(likeUri: "like", likeDelta: 1, repostUri: "repost", repostDelta: 1)
+        #expect(store.likeCount(for: detail) == 11)
+        store.reconcile(with: [detail, home])
+        #expect(store.override(for: "post") == nil)
+        for card in [home, detail] {
+            #expect(store.likeUri(for: card) == "like")
+            #expect(store.likeCount(for: card) == 11)
+            #expect(store.repostUri(for: card) == "repost")
+            #expect(store.repostCount(for: card) == 5)
+        }
+        store.posts["post"] = .init(likeUri: .some(nil), likeDelta: -1, repostUri: .some(nil), repostDelta: -1)
+        store.reconcile(with: [home, detail])
+        #expect(store.likeUri(for: detail) == nil)
+        #expect(store.likeCount(for: detail) == 10)
+        #expect(store.repostUri(for: detail) == nil)
+        #expect(store.repostCount(for: detail) == 4)
+        store.reset()
+        #expect(store.likeUri(for: detail) == "like")
+        #expect(store.repostUri(for: detail) == "repost")
+    }
+
+    @Test func serverChangesEventuallyReplaceConfirmedReactions() {
+        let store = InteractionStore()
+        let card = makePost(uri: "post")
+        let detail = makePost(uri: "post", like: "original")
+        store.posts["post"] = .init(likeUri: "original", likeDelta: 1, updatedAt: .distantPast)
+        store.reconcile(with: [detail])
+        #expect(store.likeUri(for: card) == "original")
+        store.reconcile(with: [card])
+        #expect(store.likeUri(for: detail) == nil)
+        store.reconcile(with: [makePost(uri: "post", like: "new")])
+        #expect(store.likeUri(for: card) == "new")
     }
 
     @Test func reconcileDropsConfirmedOverrides() {
@@ -258,5 +664,86 @@ struct InteractionStoreTests {
         InteractionStore.deleteAllData()
         store.activate(did: "did:plc:roundtrip")
         #expect(store.posts.isEmpty)
+    }
+}
+
+struct FeedSnapshotTests {
+    private func makeRow() -> FeedViewPost {
+        let author = ProfileViewBasic(did: "did:plc:abc", handle: "abc.example")
+        let post = PostView(uri: "at://did:plc:abc/app.bsky.feed.post/abc", cid: "c",
+                            author: author, record: PostRecord(text: "hello"), likeCount: 3)
+        return FeedViewPost(post: post, reply: FeedReplyRef(parent: ThreadPostBox(uri: "parent")),
+                            reason: FeedReason(type: "reasonRepost", by: author))
+    }
+
+    @Test func copiedFeedSlotsKeepIndependentDataAndIdentity() {
+        let a = makeRow()
+        var b = a
+        #expect(a == b)
+        b.post.likeCount = 4
+        #expect(a != b)
+        #expect(a.id == b.id)
+        #expect(a.post.likeCount == 3)
+        #expect(Set([a, b]).count == 2)
+        b.post.uri = "changed"
+        b.reply?.parent?.uri = "new parent"
+        b.reason?.by?.did = "did:plc:other"
+        #expect(b.id == "changed|did:plc:other")
+        #expect(a.id == "at://did:plc:abc/app.bsky.feed.post/abc|did:plc:abc")
+        #expect(a.reply?.parent?.uri == "parent")
+        b.reason = nil
+        #expect(b.id == "changed|")
+        #expect(MemoryLayout<FeedViewPost>.stride <= 64)
+    }
+
+    @Test func feedSlotsUseTheOriginalWireShape() throws {
+        let full = makeRow()
+        for item in [full, FeedViewPost(post: full.post)] {
+            let data = try JSONEncoder().encode(item)
+            let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let expected = item.reply == nil ? ["post"] : ["post", "reason", "reply"]
+            #expect(fields.keys.sorted() == expected)
+            let decoded = try JSONDecoder().decode(FeedViewPost.self, from: data)
+            #expect(decoded == item)
+            #expect(decoded.id == item.id)
+            #expect(Set([item, decoded]).count == 1)
+        }
+    }
+
+    @Test func lightweightMediaMatchesDisplayedItems() throws {
+        let ratio = AspectRatio(width: 4, height: 5)
+        let image = EmbedImageView(thumb: "https://example.org/s.jpg", aspectRatio: ratio)
+        let gallery = EmbedGalleryImageView(thumbnail: image.thumb, fullsize: "https://example.org/l.jpg")
+        let link = EmbedExternalView(uri: "https://example.org/a.gif?large=true")
+        let playlist = "https://example.org/movie.m3u8"
+        let type = "app.bsky.embed.video#view"
+        let cases: [EmbedView] = [
+            EmbedView(images: [image, image]), EmbedView(images: [], items: [gallery]),
+            EmbedView(type: type, playlist: playlist, alt: "clip", aspectRatio: ratio),
+            EmbedView(media: EmbedMediaBox(images: [image])),
+            EmbedView(media: EmbedMediaBox(items: [gallery, gallery])),
+            EmbedView(media: EmbedMediaBox(type: type, playlist: playlist)),
+            EmbedView(external: link)
+        ]
+        let descriptions = ["2 images, no descriptions", "Image, no description", "Video: clip",
+                            "Image, no description", "2 images, no descriptions", "Video, no description",
+                            "Image, no description"]
+        let heights: [CGFloat] = [250, 100, 125, 125, 200, 56.25, 100]
+        for (i, embed) in cases.enumerated() {
+            let source = try #require(PostMedia.source(embed))
+            let media = try #require(PostMedia.from(embed: embed))
+            #expect(source.isVideo == (i == 2 || i == 5))
+            #expect(source.count == media.items.count)
+            #expect(source.first == media.items.first)
+            #expect(source.previewURL == (media.items.first?.thumbURL ?? media.items.first?.fullURL))
+            #expect(source.textAlternative(sensitive: true) == (source.isVideo ? "Video" : (source.count == 1 ? "Photo" : "2 photos")))
+            #expect(source.accessibilityDescription == descriptions[i])
+            #expect(source.sumHeights { 100 / $0 } == heights[i])
+        }
+        #expect(PostMedia.source(EmbedView(images: [], items: [])) == nil)
+        #expect(PostMedia.source(EmbedView(type: type)) == nil)
+        #expect(PostMedia.from(embed: cases[0])?.items.first?.fullURL?.absoluteString == image.thumb)
+        #expect(PostMedia.from(embed: cases[1])?.items.first?.fullURL?.absoluteString == gallery.fullsize)
+        #expect(PostMedia.from(embed: cases[5])?.items.first?.playlistURL?.absoluteString == playlist)
     }
 }

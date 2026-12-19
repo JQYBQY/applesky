@@ -14,6 +14,35 @@ private struct SourceFetch: Sendable {
     var page: BskyAPI.FeedPage?
     /// A missing page and message means the individual request was cancelled.
     var message: String?
+    var paused = false
+}
+
+/// Shared by Home and Reels. Reposts have distinct row IDs but share a post URI.
+/// Record the first occurrence of each, matching the original first(where:) lookups.
+struct FeedPositions {
+    private(set) var byID: [String: Int] = [:]
+    private(set) var byURI: [String: Int] = [:]
+    private(set) var roots = Set<String>()
+
+    init(_ rows: [FeedViewPost]) {
+        byID.reserveCapacity(rows.count)
+        byURI.reserveCapacity(rows.count)
+        append(rows, startingAt: 0)
+    }
+
+    mutating func append(_ rows: [FeedViewPost], startingAt start: Int) {
+        for (offset, row) in rows.enumerated() {
+            let index = start + offset
+            let id = row.id
+            if byID[id] == nil { byID[id] = index }
+            if byURI[row.post.uri] == nil { byURI[row.post.uri] = index }
+            if let root = row.threadRootURI { roots.insert(root) }
+        }
+    }
+
+    func firstVisible(in uris: Set<String>) -> Int? {
+        uris.lazy.compactMap { byURI[$0] }.min()
+    }
 }
 
 /// Loads and paginates the home feed: a weighted mix of sources (artsky's feed-mix), or the
@@ -27,25 +56,29 @@ private struct SourceFetch: Sendable {
 @Observable
 final class FeedStore {
     /// Set access is for the refresh-merge tests; production code assigns pages internally.
-    var items: [FeedViewPost] = []
+    var items: [FeedViewPost] = [] {
+        didSet { visibleCache = nil; positionCache = nil }
+    }
+    @ObservationIgnored private var visibleCache: (hidden: Set<String>, rows: [FeedViewPost])?
     private(set) var isLoading = false
     private(set) var isLoadingMore = false
+    private(set) var refreshingPlaceholder = false
     private(set) var error: String?
     private(set) var reachedEnd = false
 
     /// How many posts a page aims for before it stops and shows what it has.
     private static let pageTarget = 60
-    /// Fetch rounds per page. Filters (media-only, hide-seen) can wipe whole fetches, so a
-    /// page keeps pulling instead of dead-ending the feed — but never forever.
-    private static let maxRounds = 10
-    /// Extra rounds when hide-seen is eating almost everything on each fetch.
-    private static let maxRoundsHidingSeen = 20
+    // Publish a usable batch promptly. Sparse filters must not scan a whole
+    // history in one pull, even when many of the recent posts are already read.
+    private static let displayTarget = 20
+    private static let maxRounds = 3
+    private static let maxConcurrentSources = 3
     /// Posts asked of each source per round.
     private static let fetchLimit = 40
     /// A source is topped up once its buffer drops below this.
-    private static let lowWater = 24
-    /// How far ahead of the viewport we decode thumbs / warm video playlists.
-    private static let mediaPrefetchCount = 24
+    private static let lowWater = 8
+    /// Bound speculative work to the next screen or two of previews.
+    private static let mediaPrefetchCount = 8
     /// Consecutive failures before a source drops out of the mix until the next page. One
     /// blip shouldn't cost you a feed — and a page later, it gets another go.
     private static let failureLimit = 2
@@ -57,7 +90,7 @@ final class FeedStore {
     /// When a page lands empty without the feed being over, this many self-retries re-arm
     /// pagination. The grid's bottom sentinel only fires on *appear* — if nothing was
     /// appended it never re-appears, and the feed used to sit dead at the bottom.
-    private static let maxEmptyRetries = 2
+    private static let maxEmptyRetries = 1
 
     /// Per-source pagination cursors.
     private var cursors: [String: String] = [:]
@@ -78,6 +111,7 @@ final class FeedStore {
     private var guestPageIndex = 0
     private var guestCatalog: DiscoveryCatalog?
     private var checkedCatalog = false
+    @ObservationIgnored private var skippedReadPosts = false
     private var guestOffset = 0
     /// The mix these cursors belong to. Changing what's switched on starts the feed over.
     private var loadedMix = ""
@@ -87,6 +121,9 @@ final class FeedStore {
     /// Bumped by every reset; a page still in flight across one is discarded rather than
     /// landing on top of the feed that replaced it.
     private var generation = 0
+    // A refreshed row can have the same ID but a new image or text length.
+    // Only page appends may reuse the previous column heights.
+    private(set) var packingScope = UUID()
     /// Consecutive pages that ended up serving nothing (see `maxEmptyRetries`).
     private var emptyRetryCount = 0
     /// Only the current generation can mark its page interrupted. Keep any
@@ -94,14 +131,21 @@ final class FeedStore {
     private var pageInterrupted = false
 
     /// The account's saved feeds, for the switcher.
-    private(set) var savedFeeds: [FeedSource] = []
+    private(set) var savedFeeds: [FeedSource] = [] {
+        didSet {
+            savedByID = Dictionary(savedFeeds.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+    private var savedByID: [String: FeedSource] = [:]
     /// Feed pictures by URI, built-ins included, so a post's feed badge can show them.
     private(set) var feedAvatars: [String: String] = [:]
     /// Which feed each post was served from, by item id. Untracked: it's written as posts are
     /// handed out, and `items` changing is what redraws the feed anyway.
     @ObservationIgnored private var sourceIds: [String: String] = [:]
     /// Read posts taken out of the feed by "Hide read posts".
-    private(set) var hiddenRead: Set<String> = []
+    private(set) var hiddenRead: Set<String> = [] {
+        didSet { visibleCache = nil; positionCache = nil }
+    }
 
     /// A store and its cursors, pending posts and visible history belong to one
     /// viewer. A guest and a signed-in viewer can have identical feed settings.
@@ -123,7 +167,7 @@ final class FeedStore {
     /// The feeds switched on for this store.
     private var entries: [FeedMixEntry] { settings.activeFeeds(for: channel) }
 
-    private func key(_ source: FeedSource) -> String { source.uri ?? "timeline" }
+    private func key(_ source: FeedSource) -> String { source.id }
 
     /// Identity of the current mix — which feeds, at what weights.
     private var mixSignature: String {
@@ -132,16 +176,31 @@ final class FeedStore {
 
     // MARK: Entry points
 
-    /// Reloads the feed from the top. Pull-to-refresh passes `hidingRead: true` so everything
-    /// already read drops out — same as the eye button, without needing a separate tap.
+    // A deliberate pull finishes reading the cards in view. The usual scroll
+    // tracker only marks them once they leave the viewport, which the top row
+    // never does during a pull. Never mark prefetched or partially glimpsed rows.
+    func applyPullReadFilter(visible: Set<String>) {
+        guard isCurrentViewer, settings.hideSeen else { return }
+        for item in items where visible.contains(item.post.uri) {
+            settings.markSeen(item.post.uri)
+        }
+        updateReadSnapshot()
+    }
+
+    func pullToRefresh(visible: Set<String>, fromPlaceholder: Bool = false) async {
+        guard isCurrentViewer, !Task.isCancelled else { return }
+        applyPullReadFilter(visible: visible)
+        guard !isLoading else { return }
+        refreshingPlaceholder = fromPlaceholder
+        defer { refreshingPlaceholder = false }
+        await refresh(keepingLoaded: true)
+    }
+
+    /// Refresh respects the current read filter, including changes during the fetch.
     /// `keepingLoaded` merges the fresh page ahead of the posts already served instead of
     /// replacing them, so a refresh never costs you your scroll history.
-    func refresh(hidingRead: Bool = false, keepingLoaded: Bool = false) async {
+    func refresh(keepingLoaded: Bool = false) async {
         guard isCurrentViewer, !Task.isCancelled else { return }
-        // Hiding the last visible card removes the refresh control and cancels
-        // its task. Apply the visible snapshot only once the replacement arrives.
-        let readSnapshot = hidingRead ? Set(settings.seenPostUris) : nil
-        if hidingRead { settings.hideSeen = true }
         generation += 1
         let gen = generation
         isLoading = true
@@ -150,7 +209,7 @@ final class FeedStore {
         do {
             let page = try await loadPage(gen)
             guard gen == generation else { return }
-            if let readSnapshot, settings.hideSeen { hiddenRead = readSnapshot }
+            packingScope = UUID()
             let sameMix = itemsMix == mixSignature
             if keepingLoaded || pageInterrupted, sameMix, !items.isEmpty {
                 items = mergedItems(page)
@@ -158,8 +217,8 @@ final class FeedStore {
                 items = page
                 itemsMix = mixSignature
             }
-            InteractionStore.shared.reconcile(with: page.map(\.post))
-            Self.prefetchMedia(page)
+            InteractionStore.shared.reconcile(with: page.lazy.map(\.post))
+            if !settings.textOnly { prefetchMedia(page) }
         } catch {
             guard gen == generation else { return }
             // resetPaging cleared the deduplication set, but the old page is
@@ -172,28 +231,21 @@ final class FeedStore {
             }
             self.error = message
         }
-        // Clear loading before any top-up: `loadMore` refuses to run while `isLoading`.
-        // A refresh that has been superseded leaves the flags to the one that replaced it.
         guard gen == generation else { return }
+        // Keep the scroll view alive until loading finishes, even when every
+        // cached post is read. Include posts marked read while the request ran.
+        if isCurrentViewer && !Task.isCancelled { updateReadSnapshot() }
         isLoading = false
         isLoadingMore = false
-        guard !pageInterrupted, !Task.isCancelled, isCurrentViewer else { return }
-        // Hiding can leave the first page thin (or empty); keep pulling until there's
-        // something to show or every source is truly done.
-        if hidingRead {
-            while gen == generation, !reachedEnd, shownItems.count < 24 {
-                let before = items.count
-                await loadMore()
-                if items.count == before || pageInterrupted { break }
-            }
-        } else if gen == generation, !reachedEnd, shownItems.count < Self.pageTarget {
-            // Keep a full screenful-plus buffered so the first scrolls never hit a spinner.
-            Task { await loadMore() }
+        // The grid requests more as it approaches the end. Never follow a
+        // failed request with an automatic top-up or retry a service cooldown.
+        if error == nil, !pageInterrupted, !Task.isCancelled, isCurrentViewer, items.isEmpty || (settings.hideSeen && shownItems.isEmpty) {
+            scheduleBottomRetry(gen)
         }
     }
 
-    func loadMore() async {
-        guard isCurrentViewer, !Task.isCancelled else { return }
+    func loadMore(retry: Bool = false) async {
+        guard isCurrentViewer, !Task.isCancelled, error == nil || retry else { return }
         // The panel's − / + changed the mix under us: start over rather than paginating a
         // mix that no longer exists.
         guard loadedMix == mixSignature else { return await refresh() }
@@ -210,21 +262,20 @@ final class FeedStore {
         do {
             let page = try await loadPage(gen)
             guard gen == generation else { return }
-            items += page
-            if page.isEmpty {
+            appendPage(page)
+            if page.isEmpty && !pageInterrupted {
                 // Nothing arrived and the feed isn't over: the bottom sentinel won't fire
                 // again by itself, so take another swing at it ourselves.
                 scheduleBottomRetry(gen)
             } else {
                 emptyRetryCount = 0
-                InteractionStore.shared.reconcile(with: page.map(\.post))
-                Self.prefetchMedia(page)
+                InteractionStore.shared.reconcile(with: page.lazy.map(\.post))
+                if !settings.textOnly { prefetchMedia(page) }
             }
             error = nil
         } catch {
             guard gen == generation, isCurrentViewer, !Task.isCancelled, let message = friendlyError(error) else { return }
             self.error = message
-            scheduleBottomRetry(gen)
         }
     }
 
@@ -261,22 +312,20 @@ final class FeedStore {
         return ids
     }
 
-    /// Decode upcoming thumbs and warm video playlists so cards arrive painted, not blank.
-    private static func prefetchMedia(_ posts: [FeedViewPost]) {
-        let slice = posts.suffix(mediaPrefetchCount)
-        for item in slice {
-            guard let media = PostMedia.from(item.post) else { continue }
-            for part in media.items {
-                if let thumb = part.thumbURL {
-                    ImageLoader.shared.prefetch(thumb, targetWidth: 420)
-                }
-                if let full = part.fullURL, full != part.thumbURL {
-                    ImageLoader.shared.prefetch(full, targetWidth: 420)
-                }
-                if let playlist = part.playlistURL {
-                    VideoWarmup.shared.warm(playlist)
-                }
-            }
+    // Use the same decode bucket as the visible grid. A 220pt prefetch
+    // otherwise misses both 189pt grid cells and 304pt timeline photos.
+    @ObservationIgnored var previewWidth: CGFloat = 220
+
+    private func prefetchMedia(_ posts: [FeedViewPost]) {
+        guard channel == .home, NetworkMonitor.shared.canPreloadImages,
+              !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
+        // Bound the speculative bitmap budget on wide layouts.
+        let count = min(Self.mediaPrefetchCount, max(1, Int(8 * pow(220 / max(previewWidth, 220), 2))))
+        for item in posts.prefix(count) {
+            guard let preview = PostMedia.source(item.post.embed)?.previewURL,
+                  MediaWindow.eligible(item.post, allowSensitive: settings.nsfw == .nsfw) else { continue }
+            ImageLoader.shared.prefetch(preview, targetWidth: previewWidth)
         }
     }
 
@@ -291,6 +340,7 @@ final class FeedStore {
         guestPageIndex = 0
         guestCatalog = nil
         checkedCatalog = false
+        skippedReadPosts = false
         guestOffset = 0
         reachedEnd = false
         emptyRetryCount = 0
@@ -301,15 +351,21 @@ final class FeedStore {
 
     private func loadPage(_ gen: Int) async throws -> [FeedViewPost] {
         pageInterrupted = false
-        let roundLimit = settings.hideSeen ? Self.maxRoundsHidingSeen : Self.maxRounds
         var out: [FeedViewPost] = []
         var rounds = 0
-        var emptyStreak = 0
-        while out.count < Self.pageTarget, rounds < roundLimit, !reachedEnd {
+        while out.count < Self.displayTarget, rounds < Self.maxRounds, !reachedEnd {
             rounds += 1
             try Task.checkCancellation()
             guard isCurrentViewer else { throw CancellationError() }
-            let batch = try await nextBatch(gen)
+            let batch: [FeedViewPost]
+            do {
+                batch = try await nextBatch(gen)
+            } catch {
+                // A later source failure must not discard an earlier usable page.
+                guard gen == generation, isCurrentViewer, !Task.isCancelled, !out.isEmpty else { throw error }
+                pageInterrupted = true
+                break
+            }
             try Task.checkCancellation()
             guard gen == generation else { return [] }
             guard isCurrentViewer else { throw CancellationError() }
@@ -318,18 +374,9 @@ final class FeedStore {
                 out += batch
                 break
             }
-            if batch.isEmpty {
-                // A filter-wiped fetch is not the end — keep asking until sources exhaust
-                // or we burn the round budget. Breaking on the first empty batch used to
-                // leave the feed stuck with posts still sitting in other sources' buffers.
-                emptyStreak += 1
-                if reachedEnd || emptyStreak >= 3 { break }
-                continue
-            }
-            emptyStreak = 0
+            // Filtering can wipe out an entire batch. The round limit still
+            // applies when nothing passes, so this cannot spin indefinitely.
             out += batch
-            // Render a full catalog batch without waiting for another two network trips.
-            if guestCatalog != nil, out.count >= 20 { break }
         }
         return out
     }
@@ -339,24 +386,28 @@ final class FeedStore {
         return try await mixedBatch(gen, entries: entries)
     }
 
-    /// One round of the mix: every source that has run low is topped up — all of them at
-    /// once, so the slowest feed sets the pace instead of the sum of them — then the
-    /// buffers are interleaved by weight.
+    /// Limit simultaneous reads across a large mix and serve existing buffers first.
     private func mixedBatch(_ gen: Int, entries: [FeedMixEntry]) async throws -> [FeedViewPost] {
         guard !entries.isEmpty else { reachedEnd = true; return [] }
 
+        if entries.allSatisfy({ !(pending[key($0.source)]?.isEmpty ?? true) || exhausted.contains(key($0.source)) }),
+           pending.values.reduce(0, { $0 + $1.count }) >= Self.displayTarget {
+            return interleave(entries)
+        }
         let hungry = entries.filter {
             let k = key($0.source)
             return !exhausted.contains(k) && !dropped.contains(k) && (pending[k]?.count ?? 0) < Self.lowWater
         }
         if !hungry.isEmpty {
-            let fetched = await fetchConcurrently(hungry)
+            let fetched = await fetchConcurrently(hungry, generation: gen)
             try Task.checkCancellation()
             guard gen == generation else { return [] }
             guard isCurrentViewer else { throw CancellationError() }
             var anySuccess = false
             var lastMessage: String?
-            for result in fetched {
+            // Reserve ranked posts before Following deduplicates overlapping slots.
+            let orbit = BuiltinFeeds.trendingPosts.id
+            for result in fetched.sorted(by: { $0.key == orbit && $1.key != orbit }) {
                 if let page = result.page {
                     anySuccess = true
                     failures[result.key] = 0
@@ -365,12 +416,13 @@ final class FeedStore {
                     // a media-only filter instead of quietly shrinking.
                     pending[result.key, default: []] += filter(page.feed)
                     // No cursor, or a page with nothing in it, is the end of that source.
-                    if let cursor = page.cursor, !page.feed.isEmpty {
+                    if let cursor = page.cursor, cursor != cursors[result.key], !page.feed.isEmpty {
                         cursors[result.key] = cursor
                     } else {
                         exhausted.insert(result.key)
                     }
                 } else if let message = result.message {
+                    if result.paused { pageInterrupted = true }
                     lastMessage = message
                     failures[result.key, default: 0] += 1
                     if failures[result.key, default: 0] >= Self.failureLimit { dropped.insert(result.key) }
@@ -380,7 +432,7 @@ final class FeedStore {
             }
             // Everything failed and there's nothing buffered: that's an error, not the end
             // of the feed. Say so rather than showing an empty "No posts".
-            if !anySuccess, let lastMessage, pending.values.allSatisfy(\.isEmpty) {
+            if !anySuccess || pageInterrupted, let lastMessage, pending.values.allSatisfy(\.isEmpty) {
                 throw FeedLoadError(errorDescription: lastMessage)
             }
         }
@@ -401,9 +453,18 @@ final class FeedStore {
         return out
     }
 
-    private func fetchConcurrently(_ entries: [FeedMixEntry]) async -> [SourceFetch] {
+    private func fetchConcurrently(_ entries: [FeedMixEntry], generation gen: Int) async -> [SourceFetch] {
         await withTaskGroup(of: SourceFetch.self) { group in
-            for entry in entries {
+            var out: [SourceFetch] = []
+            for (index, entry) in entries.enumerated() {
+                if index >= Self.maxConcurrentSources, let result = await group.next() {
+                    out.append(result)
+                    if result.paused { break }
+                }
+                guard !Task.isCancelled, gen == generation, isCurrentViewer else {
+                    group.cancelAll()
+                    break
+                }
                 let k = key(entry.source)
                 let source = entry.source
                 let cursor = cursors[k]
@@ -413,11 +474,12 @@ final class FeedStore {
                     } catch {
                         // A cancelled generator must not cancel Following. The parent
                         // task checks its own cancellation before applying any results.
-                        return SourceFetch(key: k, message: friendlyError(error))
+                        let status = (error as? XRPCError)?.status
+                        return SourceFetch(key: k, message: friendlyError(error),
+                                           paused: status == 429 || status == 503)
                     }
                 }
             }
-            var out: [SourceFetch] = []
             for await result in group { out.append(result) }
             return out
         }
@@ -426,6 +488,13 @@ final class FeedStore {
     private func page(_ source: FeedSource, cursor: String?) async throws -> BskyAPI.FeedPage {
         guard isCurrentViewer else { throw CancellationError() }
         let limit = Self.fetchLimit
+        if source.kind == .orbit {
+            let ranked = try await OrbitTrending.load(session: session, settings: settings)
+            let visible = OrbitTrending.visible(ranked, settings: settings)
+            // Keep the best of the sample for the mix, leaving the rest for Following.
+            let posts = entries.contains { $0.source.kind == .timeline } ? Array(visible.prefix(limit)) : visible
+            return BskyAPI.FeedPage(cursor: nil, feed: posts)
+        }
         if session.isLoggedIn {
             return try await session.withAuthRetry { t in
                 if source.kind == .timeline {
@@ -449,34 +518,74 @@ final class FeedStore {
     /// posts in the other buffers and freeze the feed — especially with hide-seen wiping one
     /// feed's fetches while another still had plenty.
     func interleave(_ entries: [FeedMixEntry]) -> [FeedViewPost] {
+        struct Queue {
+            let key: String
+            let weight: Double
+            let posts: [FeedViewPost]
+            var score: Double
+            var offset = 0
+            var ratio: Double { score / weight }
+        }
+        // Local offsets keep each hand-out O(1) in the size of the buffer.
+        // Preserve the mix order for ties and commit each source only once.
+        var keys = Set<String>()
+        var queues: [Queue] = entries.compactMap { entry in
+            let id = key(entry.source)
+            guard let posts = pending[id], !posts.isEmpty, keys.insert(id).inserted else { return nil }
+            return Queue(key: id, weight: Double(max(1, entry.weight)), posts: posts, score: served[id] ?? 0)
+        }
         var out: [FeedViewPost] = []
+        out.reserveCapacity(Self.pageTarget)
         while out.count < Self.pageTarget {
-            // A missing cursor ends fetching, not delivery. The final page of
-            // Following must still compete with generators that have another page.
-            let ready = entries.filter { !(pending[key($0.source)]?.isEmpty ?? true) }
-            guard !ready.isEmpty else { break }
-            guard let pick = ready.min(by: { servedRatio(of: $0) < servedRatio(of: $1) }) else { break }
-            let k = key(pick.source)
-            let post = pending[k, default: []].removeFirst()
-            sourceIds[post.id] = k
+            var pick: Int?
+            var lowest = Double.infinity
+            var ahead = -Double.infinity
+            for i in queues.indices where queues[i].offset < queues[i].posts.count {
+                let ratio = queues[i].ratio
+                if ratio < lowest { lowest = ratio; pick = i }
+                ahead = max(ahead, ratio)
+            }
+            guard let i = pick else { break }
+            let post = queues[i].posts[queues[i].offset]
+            sourceIds[post.id] = queues[i].key
             out.append(post)
-            served[k, default: 0] += 1
-            rebalance(ready)
+            queues[i].score += 1
+            // Include the winning source in catch-up even on its final item.
+            let floor = max(ahead, queues[i].ratio) - Self.maxCatchUp
+            for j in queues.indices where queues[j].offset < queues[j].posts.count && queues[j].ratio < floor {
+                queues[j].score = floor * queues[j].weight
+            }
+            queues[i].offset += 1
+        }
+        for queue in queues {
+            if queue.offset > 0 { pending[queue.key] = Array(queue.posts.dropFirst(queue.offset)) }
+            if queue.offset > 0 || queue.score != (served[queue.key] ?? 0) { served[queue.key] = queue.score }
         }
         return out
     }
 
-    /// Posts handed out so far, per unit of weight. Lowest is furthest behind its share.
-    private func servedRatio(of entry: FeedMixEntry) -> Double {
-        served[key(entry.source), default: 0] / Double(max(entry.weight, 1))
-    }
-
-    /// Nothing falls more than a post or two behind. A source that was briefly empty catches up
-    /// over the next couple of posts rather than banking a gap it later pays back as a run.
-    private func rebalance(_ entries: [FeedMixEntry]) {
-        guard let ahead = entries.map({ servedRatio(of: $0) }).max() else { return }
-        for entry in entries where servedRatio(of: entry) < ahead - Self.maxCatchUp {
-            served[key(entry.source)] = (ahead - Self.maxCatchUp) * Double(max(entry.weight, 1))
+    // Only pagination guarantees an unchanged prefix. Ordinary writes and
+    // refreshes still discard both caches, including edits with identical IDs.
+    func appendPage(_ page: [FeedViewPost]) {
+        guard !page.isEmpty else { return }
+        let hidden = InteractionStore.shared.hiddenURIs
+        let filtered = !hidden.isEmpty || !hiddenRead.isEmpty
+        var visible = visibleCache
+        var positions = positionCache
+        let start = filtered ? (visible?.rows.count ?? 0) : items.count
+        items += page
+        guard visible != nil || positions != nil else { return }
+        // A hide/unhide may have occurred since either snapshot was consumed.
+        if filtered && visible?.hidden != hidden { return }
+        let read = hiddenRead
+        let newRows = filtered ? page.filter { !hidden.contains($0.post.uri) && !read.contains($0.post.uri) } : page
+        if filtered {
+            visible?.rows += newRows
+            visibleCache = visible
+        }
+        if positions?.hidden == hidden {
+            positions?.index.append(newRows, startingAt: start)
+            positionCache = positions
         }
     }
 
@@ -486,21 +595,77 @@ final class FeedStore {
     /// posts once "Hide read posts" is on.
     var shownItems: [FeedViewPost] {
         guard isCurrentViewer else { return [] }
-        let interactions = InteractionStore.shared
-        return items.filter { !interactions.isHidden($0.post.uri) && !hiddenRead.contains($0.post.uri) }
+        // Access every observable input even on a cache hit. The two local
+        // setters discard the snapshot, while hides live in InteractionStore.
+        let all = items
+        let read = hiddenRead
+        let hidden = InteractionStore.shared.hiddenURIs
+        if hidden.isEmpty && read.isEmpty { return all }
+        if let visibleCache, visibleCache.hidden == hidden { return visibleCache.rows }
+        let rows = all.filter { !hidden.contains($0.post.uri) && !read.contains($0.post.uri) }
+        visibleCache = (hidden, rows)
+        return rows
+    }
+
+    @ObservationIgnored private var positionCache: (hidden: Set<String>, index: FeedPositions)?
+
+    var positions: FeedPositions {
+        guard isCurrentViewer else { return FeedPositions([]) }
+        // Register both observable inputs even when the lookup is already built.
+        let rows = shownItems
+        let hidden = InteractionStore.shared.hiddenURIs
+        if let positionCache, positionCache.hidden == hidden { return positionCache.index }
+        let index = FeedPositions(rows)
+        positionCache = (hidden, index)
+        return index
+    }
+
+    func shownItem(id: String?) -> FeedViewPost? {
+        guard let id, let index = positions.byID[id] else { return nil }
+        return shownItems[index]
+    }
+
+    func firstVisible(in uris: Set<String>) -> FeedViewPost? {
+        guard let index = positions.firstVisible(in: uris) else { return nil }
+        return shownItems[index]
+    }
+
+    private let videoSourceID = UUID()
+
+    /// Fullscreen stays in the feed that opened it. Only look one page ahead.
+    var videoSource: ProfileVideoSource {
+        ProfileVideoSource(id: videoSourceID) { [weak self] uri in
+            guard let self else { return nil }
+            let generation = self.generation
+            for pass in 0...1 {
+                guard !Task.isCancelled, self.generation == generation, isCurrentViewer else { return nil }
+                let page = shownItems
+                let index = positions
+                guard let current = index.byURI[uri] else { return nil }
+                if let next = ProfileVideoSelection.next(after: current, in: page, firstByURI: index.byURI,
+                        allowSensitive: settings.nsfw == .nsfw, isHidden: { InteractionStore.shared.isHidden($0) }) {
+                    return next
+                }
+                guard pass == 0, !reachedEnd else { break }
+                await loadMore()
+            }
+            return nil
+        }
     }
 
     /// Every feed the switcher offers — the built-ins, then the account's saved feeds — with their
     /// pictures once those have loaded.
     var allFeeds: [FeedSource] {
         var feeds = BuiltinFeeds.guestSources
-        for f in savedFeeds where !feeds.contains(where: { $0.id == f.id }) {
+        if session.isLoggedIn { feeds.insert(BuiltinFeeds.trendingPosts, at: 1) }
+        var ids = Set(feeds.map(\.id))
+        for f in savedFeeds where ids.insert(f.id).inserted {
             feeds.append(f)
         }
         // Anything switched on that isn't in either list — a feed added while signed out, say —
         // still belongs in the switcher.
         for entry in settings.activeFeeds(for: .home) + settings.activeFeeds(for: .onePost)
-        where !feeds.contains(where: { $0.id == entry.source.id }) {
+        where ids.insert(entry.source.id).inserted {
             feeds.append(entry.source)
         }
         return feeds.map { withAvatar($0) }
@@ -509,7 +674,7 @@ final class FeedStore {
     /// Which feed a post was served from. Nil for the logged-out curated feed, which isn't one.
     func source(of item: FeedViewPost) -> FeedSource? {
         guard let id = sourceIds[item.id] else { return nil }
-        let source = savedFeeds.first { $0.id == id }
+        let source = savedByID[id]
             ?? BuiltinFeeds.guestSources.first { $0.id == id }
             ?? entries.first { $0.source.id == id }?.source
         return source.map { withAvatar($0) }
@@ -522,19 +687,29 @@ final class FeedStore {
         return feed
     }
 
+    func updateReadSnapshot() {
+        hiddenRead = settings.hideSeen ? settings.seenSnapshot : []
+    }
+
     /// "Hide read posts": everything read so far leaves the feed now, and pages loaded from here on
     /// skip read posts too. It's a snapshot, so a post you scroll past afterwards doesn't vanish
     /// out from under your finger.
     func hideRead() {
         settings.hideSeen = true
-        hiddenRead = Set(settings.seenPostUris)
+        updateReadSnapshot()
         if shownItems.count < 24 { Task { await loadMore() } }
     }
 
-    /// Brings them back. They never left `items`, so it's instant.
+    /// Restore locally hidden rows immediately. If a fetch filtered out read
+    /// posts before they reached the feed, refill from the top as well.
     func showRead() {
         settings.hideSeen = false
-        hiddenRead = []
+        updateReadSnapshot()
+        guard skippedReadPosts else { return }
+        Task { [weak self] in
+            guard let self, !settings.hideSeen, skippedReadPosts else { return }
+            await refresh(keepingLoaded: true)
+        }
     }
 
     /// The account's saved feeds for the switcher, and pictures for every feed it lists.
@@ -570,29 +745,25 @@ final class FeedStore {
                 if let v = item["value"]?.stringValue { found.append(v) }
             }
         }
-        let uris = Array(found.prefix(25))
-        guard !uris.isEmpty else { return }
+        var seen = Set<String>()
+        let uris = Array(found.filter { seen.insert($0).inserted }.prefix(25))
+        guard !uris.isEmpty else { savedFeeds = []; return }
         var views: [GeneratorView] = []
-        if let batch = try? await session.withAuthRetry({ t in try await BskyAPI.feedGenerators(t, uris: uris) }) {
-            views = batch
-        } else {
-            guard isCurrentViewer, !Task.isCancelled else { return }
-            // One bad URI can sink the whole batch; ask one at a time instead — all at
-            // once, so one slow generator doesn't stall the switcher.
-            let byUri = await withTaskGroup(of: (String, GeneratorView?).self) { group in
-                for uri in uris {
-                    group.addTask { [session] in
-                        (uri, try? await session.withAuthRetry { t in try await BskyAPI.feedGenerator(t, uri: uri) })
-                    }
-                }
-                var out: [String: GeneratorView] = [:]
-                for await (uri, view) in group {
-                    if let view { out[uri] = view }
-                }
-                return out
+        do {
+            views = try await session.withAuthRetry { t in try await BskyAPI.feedGenerators(t, uris: uris) }
+        } catch let error as XRPCError where error.status == 400 && uris.count > 1 {
+            // Isolate invalid input in small batches. Never fan out on service
+            // errors, cancellation or throttling.
+            for start in stride(from: 0, to: uris.count, by: 5) {
+                guard isCurrentViewer, !Task.isCancelled else { return }
+                let chunk = Array(uris.dropFirst(start).prefix(5))
+                do {
+                    views += try await session.withAuthRetry { t in try await BskyAPI.feedGenerators(t, uris: chunk) }
+                } catch let error as XRPCError where error.status == 400 { continue }
+                catch { return }
             }
-            views = uris.compactMap { byUri[$0] }
-        }
+        } catch { return }
+        guard isCurrentViewer, !Task.isCancelled else { return }
         let byUri = Dictionary(views.map { ($0.uri, $0) }, uniquingKeysWith: { first, _ in first })
         savedFeeds = uris.compactMap { uri in
             byUri[uri].map {
@@ -617,6 +788,8 @@ final class FeedStore {
                 if pageInterrupted || !batch.isEmpty { return batch }
             } catch is CancellationError {
                 throw CancellationError()
+            } catch where pageInterrupted {
+                throw error
             } catch {
                 // Feeds that need auth, or that are simply down, fall through to the
                 // curated feed rather than leaving a signed-out visitor with nothing.
@@ -677,24 +850,38 @@ final class FeedStore {
     // MARK: Filtering (parity with artsky's client-side feed filters)
 
     func filter(_ posts: [FeedViewPost]) -> [FeedViewPost] {
-        // Built once per batch: `seenPostUris` runs to 2000 entries, and scanning it as an
-        // array for every post is what makes a big page feel like a stall.
-        let seen = settings.hideSeen ? Set(settings.seenPostUris) : []
+        let hideSeen = settings.hideSeen
+        let hiddenReposts = Set(settings.hideRepostsFromDids)
         return posts.filter { item in
             let post = item.post
             // de-dup across pages and mix sources
             guard seenUris.insert(item.id).inserted else { return false }
             // hide reposts from chosen accounts
             if let by = item.reason?.by?.did, item.reason?.isRepost == true,
-               settings.hideRepostsFromDids.contains(by) { return false }
+               hiddenReposts.contains(by) { return false }
             // muted / blocked authors
             if post.author.viewer?.muted == true || post.author.viewer?.blocking != nil { return false }
             // The eye panel's Posts and Content choices.
             if !settings.shows(post) { return false }
-            // hide-seen (Home re-tap)
-            if settings.hideSeen && seen.contains(post.uri) { return false }
+            // Skip previously read posts when the filter is enabled.
+            if hideSeen && settings.hasSeen(post.uri) {
+                skippedReadPosts = true
+                return false
+            }
             return true
         }
+    }
+}
+
+extension PostView {
+    /// Keep the original record for actions, moderation, and UTF-8 facet offsets.
+    func displayText(textOnly: Bool) -> String {
+        guard textOnly, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return text }
+        if let media = PostMedia.source(embed) {
+            return media.textAlternative(sensitive: ContentLabels.isNsfw(self))
+        }
+        if embed?.quotedRecord != nil { return "" }
+        return text
     }
 }
 
@@ -712,14 +899,12 @@ extension AppSettings {
         nsfw == .sfw && ContentLabels.isNsfw(post)
     }
 
-    /// The Posts choice: all posts, only ones with media, or only videos.
+    /// The Posts choice in the eye panel and Settings.
     func showsPostType(_ post: PostView) -> Bool {
-        let media = PostMedia.from(post)
         switch mediaMode {
-        case .all: return true
-        case .media: return media != nil
-        case .video: return media?.isVideo == true
-        case .text: return media == nil
+        case .all, .text: return true
+        case .media: return PostMedia.source(post.embed) != nil
+        case .video: return PostMedia.source(post.embed)?.isVideo == true
         }
     }
 }
@@ -758,6 +943,23 @@ func friendlyError(_ error: Error) -> String? {
 
 // MARK: - Media extraction (parity with getPostMediaInfo/getPostAllMedia)
 
+/// A mounted card can redraw many times while its media stays the same.
+/// Compare the actual embed data so refreshed URLs and edited captions win.
+final class PostMediaCache {
+    private var last: (source: PostMedia.Source, media: PostMedia)?
+
+    func media(for post: PostView) -> PostMedia? {
+        guard let source = PostMedia.source(post.embed) else {
+            last = nil
+            return nil
+        }
+        if let last, last.source == source { return last.media }
+        let media = PostMedia(items: source.items)
+        last = (source, media)
+        return media
+    }
+}
+
 struct PostMedia: Hashable, Sendable, Identifiable {
     var id: String { items.first?.thumbURL?.absoluteString ?? items.first?.playlistURL?.absoluteString ?? "media" }
     struct Item: Hashable, Sendable {
@@ -772,53 +974,153 @@ struct PostMedia: Hashable, Sendable, Identifiable {
     var isVideo: Bool { items.first?.isVideo == true }
     var firstAspect: Double { items.first?.aspect ?? 1 }
 
-    /// Media for a post: images, video, or a GIF external — nil for text posts.
+    /// Inspect the embed before building URLs. Filters and column layout run
+    /// over whole pages, including galleries that may never come on screen.
+    enum Source: Equatable {
+        case images([EmbedImageView])
+        case gallery([EmbedGalleryImageView])
+        case video(playlist: String, thumbnail: String?, alt: String?, aspect: Double)
+        case gif(EmbedExternalView)
+
+        var isVideo: Bool {
+            if case .video = self { return true }
+            return false
+        }
+
+        var playlistURL: URL? {
+            guard case .video(let playlist, _, _, _) = self else { return nil }
+            return URL(string: playlist)
+        }
+
+        // Thumbnail-only surfaces never need to parse every full-size URL
+        // (or even the playlist for a video poster).
+        var previewURL: URL? { preview(at: 0) }
+
+        func preview(at index: Int) -> URL? {
+            let image: EmbedImageView
+            switch self {
+            case let .images(images):
+                guard images.indices.contains(index) else { return nil }
+                image = images[index]
+            case let .gallery(images):
+                guard images.indices.contains(index) else { return nil }
+                image = images[index].asImageView
+            case let .video(_, thumbnail, _, _):
+                return index == 0 ? thumbnail.flatMap(URL.init(string:)) : nil
+            case let .gif(link):
+                return index == 0 ? URL(string: link.uri) : nil
+            }
+            return image.thumb.flatMap(URL.init(string:)) ?? image.fullsize.flatMap(URL.init(string:))
+        }
+
+        func textAlternative(sensitive: Bool) -> String {
+            if !sensitive {
+                let captions: [String]
+                switch self {
+                case let .images(images): captions = images.compactMap(\.alt)
+                case let .gallery(images): captions = images.compactMap(\.alt)
+                case let .video(_, _, alt, _): captions = [alt].compactMap { $0 }
+                case let .gif(link): captions = [link.description].compactMap { $0 }
+                }
+                let descriptions = captions.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !descriptions.isEmpty { return descriptions.joined(separator: "\n") }
+            }
+            if isVideo { return "Video" }
+            return count == 1 ? "Photo" : "\(count) photos"
+        }
+
+        var count: Int {
+            switch self {
+            case .images(let images): images.count
+            case .gallery(let images): images.count
+            case .video, .gif: 1
+            }
+        }
+
+        // VoiceOver only needs the captions. Don't parse the media URLs
+        // a second time when the card builds its accessibility label.
+        var accessibilityDescription: String {
+            let descriptions: [String]
+            switch self {
+            case let .video(_, _, alt, _):
+                if let alt, !alt.isEmpty { return "Video: \(alt)" }
+                return "Video, no description"
+            case .gif(let link):
+                if let text = link.description, !text.isEmpty { return text }
+                return "Image, no description"
+            case .images(let photos): descriptions = photos.compactMap(\.alt)
+            case .gallery(let photos): descriptions = photos.compactMap(\.alt)
+            }
+            let label = descriptions.lazy.filter { !$0.isEmpty }.joined(separator: ". ")
+            if !label.isEmpty { return label }
+            return count == 1 ? "Image, no description" : "\(count) images, no descriptions"
+        }
+
+        func sumHeights(_ height: (Double) -> CGFloat) -> CGFloat {
+            switch self {
+            case .images(let images): images.reduce(0) { $0 + height($1.aspectRatio?.ratio ?? 1) }
+            case .gallery(let images): images.reduce(0) { $0 + height($1.aspectRatio?.ratio ?? 1) }
+            case .video(_, _, _, let aspect): height(aspect)
+            case .gif: height(1)
+            }
+        }
+
+        private func photo(_ image: EmbedImageView) -> Item {
+            let thumb = image.thumb.flatMap(URL.init(string:))
+            return Item(thumbURL: thumb, fullURL: image.fullsize.map { URL(string: $0) } ?? thumb,
+                        alt: image.alt, aspect: image.aspectRatio?.ratio ?? 1, isVideo: false)
+        }
+
+        var first: Item? {
+            switch self {
+            case .images(let images): return images.first.map(photo)
+            case .gallery(let images): return images.first.map { photo($0.asImageView) }
+            case let .video(_, thumbnail, alt, aspect):
+                return Item(thumbURL: thumbnail.flatMap(URL.init(string:)), alt: alt, aspect: aspect,
+                            isVideo: true, playlistURL: playlistURL)
+            case .gif(let link):
+                let url = URL(string: link.uri)
+                return Item(thumbURL: url, fullURL: url, alt: link.description, aspect: 1, isVideo: false)
+            }
+        }
+
+        var items: [Item] {
+            switch self {
+            case .images(let images): images.map(photo)
+            case .gallery(let images): images.map { photo($0.asImageView) }
+            case .video, .gif: first.map { [$0] } ?? []
+            }
+        }
+    }
+
+    static func source(_ embed: EmbedView?) -> Source? {
+        guard let embed else { return nil }
+        if let photos = embed.images, !photos.isEmpty { return .images(photos) }
+        if let gallery = embed.items, !gallery.isEmpty { return .gallery(gallery) }
+        if embed.isVideo, let playlist = embed.playlist {
+            return .video(playlist: playlist, thumbnail: embed.thumbnail, alt: embed.alt,
+                          aspect: embed.aspectRatio?.ratio ?? (16.0 / 9))
+        }
+        if let media = embed.media {
+            if let photos = media.images, !photos.isEmpty { return .images(photos) }
+            if let gallery = media.items, !gallery.isEmpty { return .gallery(gallery) }
+            if media.type?.contains("embed.video") == true, let playlist = media.playlist {
+                return .video(playlist: playlist, thumbnail: media.thumbnail, alt: nil,
+                              aspect: media.aspectRatio?.ratio ?? (16.0 / 9))
+            }
+        }
+        if let link = embed.external, isGifExternal(link.uri) { return .gif(link) }
+        return nil
+    }
+
     static func from(_ post: PostView) -> PostMedia? {
         from(embed: post.embed)
     }
 
     static func from(embed: EmbedView?) -> PostMedia? {
-        guard let embed else { return nil }
-        // `embed.images` and the newer `embed.gallery` both land here.
-        let images = embed.allImages
-        if !images.isEmpty {
-            return PostMedia(items: images.map { img in
-                Item(thumbURL: img.thumb.flatMap(URL.init(string:)),
-                     fullURL: (img.fullsize ?? img.thumb).flatMap(URL.init(string:)),
-                     alt: img.alt, aspect: img.aspectRatio?.ratio ?? 1, isVideo: false, playlistURL: nil)
-            })
-        }
-        if embed.isVideo {
-            return PostMedia(items: [Item(thumbURL: embed.thumbnail.flatMap(URL.init(string:)),
-                                          fullURL: nil, alt: embed.alt,
-                                          aspect: embed.aspectRatio?.ratio ?? (16.0 / 9),
-                                          isVideo: true,
-                                          playlistURL: embed.playlist.flatMap(URL.init(string:)))])
-        }
-        // recordWithMedia: use the media half
-        if let media = embed.media {
-            let images = media.allImages
-            if !images.isEmpty {
-                return PostMedia(items: images.map { img in
-                    Item(thumbURL: img.thumb.flatMap(URL.init(string:)),
-                         fullURL: (img.fullsize ?? img.thumb).flatMap(URL.init(string:)),
-                         alt: img.alt, aspect: img.aspectRatio?.ratio ?? 1, isVideo: false, playlistURL: nil)
-                })
-            }
-            if media.type?.contains("embed.video") == true, let playlist = media.playlist {
-                return PostMedia(items: [Item(thumbURL: media.thumbnail.flatMap(URL.init(string:)),
-                                              fullURL: nil, alt: nil,
-                                              aspect: media.aspectRatio?.ratio ?? (16.0 / 9),
-                                              isVideo: true, playlistURL: URL(string: playlist))])
-            }
-        }
-        // A GIF posted by anyone, in any client, arrives as an external embed pointing at
-        // the image itself (artsky isGifExternalUri parity).
-        if let ext = embed.external, isGifExternal(ext.uri) {
-            return PostMedia(items: [Item(thumbURL: URL(string: ext.uri), fullURL: URL(string: ext.uri),
-                                          alt: ext.description, aspect: 1, isVideo: false, playlistURL: nil)])
-        }
-        return nil
+        guard let source = source(embed) else { return nil }
+        return PostMedia(items: source.items)
     }
 
     /// An external embed that is really a GIF, judged by the URL's own path rather than by

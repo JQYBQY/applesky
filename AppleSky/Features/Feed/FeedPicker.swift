@@ -14,34 +14,94 @@ extension AppSettings {
     }
 }
 
-/// The feed switcher's button: the feed's name and a chevron in a glass capsule. The grid and
-/// one-post mode both carry it, so the feed can be changed from either.
-struct FeedPickerButton: View {
-    @Binding var isOpen: Bool
-    var channel: FeedChannel = .home
+extension HomePane {
+    var feedChannel: FeedChannel? {
+        switch self {
+        case .feed: .home
+        case .immersive: .onePost
+        case .boards, .threads: nil
+        }
+    }
 
+    @MainActor func title(using settings: AppSettings) -> String {
+        switch self {
+        case .boards: "Pins"
+        case .threads: "Forum"
+        case .feed: settings.activeFeedTitle(for: .home)
+        case .immersive: settings.activeFeedTitle(for: .onePost)
+        }
+    }
+}
+
+/// A single glass background stays attached to the viewport as the pages move.
+struct HomePanePicker: View {
+    let pane: HomePane
+    @Binding var panel: FeedChannel?
+    @Binding var forumFilter: ForumFilter
+    @Binding var newBoard: Bool
     @Environment(AppSettings.self) private var settings
+    @Environment(SessionStore.self) private var session
+    @Environment(Router.self) private var router
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button {
-            withAnimation(.snappy(duration: 0.24)) { isOpen.toggle() }
-        } label: {
-            HStack(spacing: 4) {
-                Text(settings.activeFeedTitle(for: channel))
-                    .font(.headline)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.bold))
-                    .rotationEffect(.degrees(isOpen ? 180 : 0))
+        let title = pane.title(using: settings)
+        ZStack {
+            if let channel = pane.feedChannel {
+                Button {
+                    withAnimation(.snappy(duration: 0.24)) {
+                        panel = panel == channel ? nil : channel
+                    }
+                } label: { label(title, expanded: panel == channel) }
+                .accessibilityLabel("Feed: \(title). Change feed")
+            } else if !session.isLoggedIn {
+                Button { router.showingLogin = true } label: { label(title) }
+                    .accessibilityLabel(Text(verbatim: title))
+                    .accessibilityHint("Sign in to use this section")
+            } else {
+                Menu {
+                    if pane == .threads {
+                        ForumFilterPicker(filter: $forumFilter)
+                    } else {
+                        Button("New board", systemImage: "plus") { newBoard = true }
+                        Divider()
+                        ForEach(BoardsStore.shared.boards) { board in
+                            Button {
+                                router.push(.board(did: board.did, rkey: board.rkey))
+                            } label: {
+                                Label(board.title, systemImage: board.isPrivate ? "lock" : "rectangle.stack")
+                            }
+                        }
+                    }
+                } label: { label(title) }
+                .menuOrder(.fixed)
+                .accessibilityLabel(Text(verbatim: title))
+                .accessibilityValue(pane == .threads ? forumFilter.rawValue : "")
             }
-            .padding(.horizontal, 16)
-            .frame(height: 40)
-            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .tint(.primary)
         .glassEffect(.regular.interactive(), in: .capsule)
-        .accessibilityLabel("Feed: \(settings.activeFeedTitle(for: channel)). Change feed")
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: title)
+        .environment(\.colorScheme, pane == .immersive ? .dark : scheme)
+        .frame(maxWidth: 210)
+        .padding(.horizontal, pane == .feed || pane == .boards ? 62 : 106)
+        .accessibilityIdentifier("home-pane-picker")
+    }
+
+    private func label(_ title: String, expanded: Bool = false) -> some View {
+        HStack(spacing: 4) {
+            Text(verbatim: title).font(.headline).lineLimit(1).minimumScaleFactor(0.78)
+                .contentTransition(.opacity)
+            Image(systemName: "chevron.down")
+                .font(.caption2.weight(.bold))
+                .rotationEffect(.degrees(expanded ? 180 : 0))
+                .foregroundStyle(pane == .threads && forumFilter != .all ? Color.accentColor : .primary)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+        .contentShape(Capsule())
     }
 }
 

@@ -156,7 +156,7 @@ struct RelatedPostsScreen: View {
             }
             source = post
             index.remember(post)
-            let video = PostMedia.from(post)?.isVideo == true
+            let video = PostMedia.source(post.embed)?.isVideo == true
             if query.isEmpty {
                 let tag = post.record?.facets?.flatMap(\.features).compactMap(\.tag).first
                 let phrase = PostImagePolicy.text(post.text).split(whereSeparator: \.isWhitespace).prefix(7).joined(separator: " ")
@@ -182,14 +182,14 @@ struct RelatedPostsScreen: View {
                 message = "There’s no preview for this media."
                 return
             }
-            let files = Set(MatchKey.keys(post).filter { if case .text = $0 { return false }; return true })
+            let files = Set(MatchKey.mediaKeys(post))
             func candidates(_ posts: [PostView]) -> [VisualCandidate] {
                 var found: [VisualCandidate] = []
                 var seen = Set<String>()
                 for p in posts where p.uri != post.uri && index.eligible(p) {
-                    guard let m = PostMedia.from(p), m.isVideo == video,
-                          files.isDisjoint(with: MatchKey.keys(p)), seen.insert(p.uri).inserted,
-                          let url = m.items.first?.thumbURL ?? m.items.first?.fullURL else { continue }
+                    guard let m = PostMedia.source(p.embed), m.isVideo == video,
+                          files.isEmpty || files.isDisjoint(with: MatchKey.mediaKeys(p)),
+                          seen.insert(p.uri).inserted, let url = m.previewURL else { continue }
                     found.append(VisualCandidate(post: p, url: url))
                     if found.count == 24 { break }
                 }
@@ -261,7 +261,7 @@ struct MatchExamples: View {
                         router.push(.post(uri: post.uri))
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
-                            CachedImage(url: PostMedia.from(post)?.items.first?.thumbURL, targetWidth: 320, contentMode: .fit)
+                            CachedImage(url: PostMedia.source(post.embed)?.first?.thumbURL, targetWidth: 320, contentMode: .fit)
                                 .frame(maxWidth: .infinity).frame(height: 140)
                             Text("@\(post.author.handle)").font(.headline)
                             Text(PostImagePolicy.text(post.text)).font(.subheadline).lineLimit(3)
@@ -269,7 +269,7 @@ struct MatchExamples: View {
                     }.buttonStyle(.plain)
                     EarlierPostLink(post: post)
                 } header: {
-                    Text(PostMedia.from(post)?.isVideo == true ? "Video · Northern lights" : "Image · El Niño")
+                    Text(PostMedia.source(post.embed)?.isVideo == true ? "Video · Northern lights" : "Image · El Niño")
                 }
             }
         }

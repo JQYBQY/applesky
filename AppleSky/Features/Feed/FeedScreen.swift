@@ -7,10 +7,12 @@ final class VisibleCards {
     var uris: Set<String> = []
 }
 
-/// The middle pane of `HomePager`: the masonry feed, with its own header on top.
+/// The main pane of `HomePager`: the masonry feed, with its own header on top.
 struct FeedScreen: View {
     let store: FeedStore
     let visible: VisibleCards
+    @Binding var showingFeeds: Bool
+    var openPane: ((HomePane) -> Void)? = nil
 
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
@@ -19,14 +21,26 @@ struct FeedScreen: View {
     @State private var scrollToTop = 0
     /// False for the jump that hiding read posts makes.
     @State private var scrollToTopAnimated = true
-    @State private var showingFeeds = false
     @State private var unreadMessages = 0
 
     @Environment(\.scenePhase) private var scenePhase
 
+    private let controlHeight: CGFloat = 40
+
     var body: some View {
-        content
-        .safeAreaInset(edge: .top, spacing: 0) { header }
+        GeometryReader { geometry in
+            // Measure above the full-bleed grid so the first row clears the status bar and buttons.
+            let mode = settings.cardView
+            let width = geometry.size.width
+            let columns = mode.forcedColumns ?? AppSettings.columns(forWidth: width)
+            let column = MasonryColumns<FeedViewPost, PostCardView>.columnWidth(containerWidth: width, columns: columns)
+            let mediaWidth = PostCardView.mediaWidth(column: column, mode: mode)
+            content(topSpacing: geometry.safeAreaInsets.top + controlHeight + 8)
+                .onChange(of: mediaWidth, initial: true) { _, value in
+                    if value > 0 { store.previewWidth = value }
+                }
+        }
+        .overlay(alignment: .top) { header.homeSideControls() }
         .overlay(alignment: .top) { feedPanelLayer }
         // No full-screen scrim: the feed stays scrollable underneath, and a scroll closes
         // the panel (same idea as the feed switcher).
@@ -56,7 +70,7 @@ struct FeedScreen: View {
         .overlay(alignment: .bottom) {
             if let error = store.error, !store.shownItems.isEmpty {
                 Button {
-                    Task { await store.loadMore() }
+                    Task { await store.loadMore(retry: true) }
                 } label: {
                     Label(error, systemImage: "arrow.clockwise")
                         .font(.footnote)
@@ -69,10 +83,10 @@ struct FeedScreen: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .task(id: session.generation) {
+        .task(id: session.active?.did) {
             await store.loadSavedFeeds()
         }
-        .task(id: session.generation) { await loadUnreadMessages() }
+        .task(id: session.active?.did) { await loadUnreadMessages() }
         // Coming back from anywhere — messages included — is when the badge is worth rechecking.
         .onChange(of: router.homePath.isEmpty) { _, atRoot in
             if atRoot { Task { await loadUnreadMessages() } }
@@ -86,7 +100,7 @@ struct FeedScreen: View {
             scrollToTopAnimated = true
             scrollToTop += 1
         }
-        .onChange(of: settings.mediaMode) { Task { await store.refresh() } }
+        .onChange(of: settings.mediaMode.postFilter) { Task { await store.refresh() } }
         .onChange(of: settings.nsfw) { Task { await store.refresh() } }
     }
 
@@ -98,7 +112,8 @@ struct FeedScreen: View {
             FeedMixPanel(feeds: store.allFeeds,
                          onChange: { Task { await store.refresh() } },
                          close: closeFeeds,
-                         onFeedAdded: { Task { await store.loadSavedFeeds() } })
+                         onFeedAdded: { Task { await store.loadSavedFeeds() } },
+                         openPane: openPane)
                 // Clears the header, so the button you opened it with stays visible.
                 .padding(.top, 52)
                 .transition(.scale(scale: 0.94, anchor: .top).combined(with: .opacity))
@@ -110,31 +125,41 @@ struct FeedScreen: View {
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(topSpacing: CGFloat) -> some View {
+        @Bindable var router = router
         let items = store.shownItems
         let mixing = settings.isMixingFeeds()
-        if store.isLoading && items.isEmpty {
+        // Keep the pull gesture's scroll view mounted when the last visible
+        // posts are filtered out locally, or SwiftUI cancels the network task.
+        if store.isLoading && items.isEmpty && store.items.isEmpty && !store.refreshingPlaceholder {
             ProgressView("Loading feed…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = store.error, items.isEmpty {
             ErrorRetryView(message: error) { await store.refresh() }
-        } else if items.isEmpty {
-            RefreshablePlaceholder(refresh: { await store.refresh(hidingRead: true, keepingLoaded: true) }) {
+        } else if items.isEmpty && (!store.isLoading || store.refreshingPlaceholder) {
+            RefreshablePlaceholder(refresh: { await store.pullToRefresh(visible: [], fromPlaceholder: true) }) {
                 ContentUnavailableView("No posts", systemImage: "photo.on.rectangle.angled",
                                        description: Text(settings.hideSeen ? "All caught up — read posts are hidden." : "Try a different feed or filter."))
             }
+            .padding(.top, controlHeight + 8)
         } else {
             MasonryGrid(items: items,
                         estimatedHeight: { item, w in
-                            PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
+                            PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
                         },
                         onReachEnd: { Task { await store.loadMore() } },
+                        threadRoots: store.positions.roots,
+                        appendScope: store.packingScope,
+                        backdrop: .homeBackdrop,
+                        viewSettings: $router.showingQuickSettings,
+                        topSpacing: topSpacing,
                         scrollToTopSignal: scrollToTop,
                         scrollToTopAnimated: scrollToTopAnimated,
                         initialItem: { () -> String? in
                             defer { router.pendingFeedItem = nil }
                             return router.pendingFeedItem
-                        }) { item, width in
+                        },
+                        layoutAnchor: { store.firstVisible(in: visible.uris)?.id ?? router.feedItem }) { item, width in
                 PostCardView(item: item, width: width, visible: visible,
                              feedSource: mixing ? store.source(of: item) : nil,
                              tracksRead: true)
@@ -142,10 +167,14 @@ struct FeedScreen: View {
                     // still scrolls underneath.
                     .allowsHitTesting(!showingFeeds)
             }
-            .refreshable { await store.refresh(hidingRead: true, keepingLoaded: true) }
+            .environment(\.profileVideos, store.videoSource)
+            // Only posts extend under the status bar. The buttons stay in the safe area.
+            .ignoresSafeArea(.container, edges: .top)
+            .scrollEdgeEffectHidden(true, for: .top)
+            .refreshable { await store.pullToRefresh(visible: visible.uris) }
             // Scrolling puts away anything hanging over the feed.
             .onScrollPhaseChange { _, phase in
-                if phase == .idle, let item = items.first(where: { visible.uris.contains($0.post.uri) }) {
+                if phase == .idle, let item = store.firstVisible(in: visible.uris) {
                     router.feedItem = item.id
                 }
                 guard phase == .interacting else { return }
@@ -161,15 +190,7 @@ struct FeedScreen: View {
         }
     }
 
-    // MARK: Header — feed name in the centre, compose + account on the right
-    //
-    // This pane owns its header instead of the navigation bar: it has to slide away with
-    // the feed when you swipe to the next pane, the way Instagram's does.
-
-    /// Settings on the left, the feed switcher in the middle, messages on the right — three
-    /// separate pieces in a row. Every hit area lives *inside* its button's label, so a tap
-    /// anywhere on a pill hits the pill and never the card behind it. Writing a post is the
-    /// bottom bar's middle button, so it doesn't need a second home up here.
+    // HomePager owns the center picker. Only the side controls travel with the feed.
     private var header: some View {
         PaneHeader {
             HStack(spacing: 8) {
@@ -178,16 +199,12 @@ struct FeedScreen: View {
                 } label: {
                     Image(systemName: "gearshape")
                         .font(.title3)
-                        .frame(width: 40, height: 40)
+                        .frame(width: controlHeight, height: controlHeight)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: .circle)
                 .accessibilityLabel("Settings")
-
-                Spacer(minLength: 0)
-
-                FeedPickerButton(isOpen: $showingFeeds)
 
                 Spacer(minLength: 0)
 
@@ -198,13 +215,17 @@ struct FeedScreen: View {
 
     /// Straight into DMs, with whatever is waiting counted on the button.
     private var messagesButton: some View {
+        messageControl.glassEffect(.regular.interactive(), in: .circle)
+    }
+
+    private var messageControl: some View {
         Button {
             guard session.isLoggedIn else { router.showingLogin = true; return }
             router.push(.messages)
         } label: {
             Image(systemName: "paperplane")
                 .font(.title3)
-                .frame(width: 40, height: 40)
+                .frame(width: controlHeight, height: controlHeight)
                 .contentShape(Circle())
                 .overlay(alignment: .topTrailing) {
                     if unreadMessages > 0 {
@@ -219,7 +240,6 @@ struct FeedScreen: View {
                 }
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel(unreadMessages > 0 ? "Messages, \(unreadMessages) unread" : "Messages")
     }
 

@@ -96,6 +96,12 @@ struct ViewerState: Codable, Hashable, Sendable {
     var blocking: String?     // at-uri of my block record
     var following: String?    // at-uri of my follow record
     var followedBy: String?
+    var knownFollowers: KnownFollowers?
+
+    struct KnownFollowers: Codable, Hashable, Sendable {
+        var count: Int
+        var followers: [ProfileViewBasic]
+    }
     var like: String?         // on posts: at-uri of my like record
     var repost: String?
     var threadMuted: Bool?
@@ -280,14 +286,15 @@ struct EmbedRecordView: Codable, Hashable, Sendable {
         func hash(into hasher: inout Hasher) { hasher.combine(view) }
     }
 
-    var isNotFound: Bool { type?.hasSuffix("notFoundPost") == true }
-    var isBlocked: Bool { type?.hasSuffix("blockedPost") == true }
+    var isNotFound: Bool { type?.hasSuffix("notFoundPost") == true || type?.hasSuffix("#viewNotFound") == true }
+    var isBlocked: Bool { type?.hasSuffix("blockedPost") == true || type?.hasSuffix("#viewBlocked") == true }
 }
 
 // MARK: - Post
 
 struct PostRecord: Codable, Hashable, Sendable {
     var type: String?
+    var tags: [String]?
     var text: String?
     var createdAt: String?
     var facets: [Facet]?
@@ -301,7 +308,7 @@ struct PostRecord: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type = "$type"
-        case text, createdAt, facets, reply, langs, labels, embed
+        case text, createdAt, facets, reply, langs, labels, embed, tags
     }
 }
 
@@ -349,9 +356,12 @@ struct RawEmbed: Codable, Hashable, Sendable {
         } else if ["app.bsky.embed.images", "app.bsky.embed.gallery", "app.bsky.embed.video"].contains(type ?? "") {
             media = try? Media(from: decoder)
         }
-        guard let record = try? c.nestedContainer(keyedBy: RecordKeys.self, forKey: .record) else { return }
+        // Most photo and video embeds have no quote. Avoid throwing a
+        // missing-key error for each one during feed decoding.
+        guard c.contains(.record),
+              let record = try? c.nestedContainer(keyedBy: RecordKeys.self, forKey: .record) else { return }
         recordUri = (try? record.decodeIfPresent(String.self, forKey: .uri)) ?? nil
-        if recordUri == nil, let inner = try? record.nestedContainer(keyedBy: RecordKeys.self, forKey: .record) {
+        if recordUri == nil, record.contains(.record), let inner = try? record.nestedContainer(keyedBy: RecordKeys.self, forKey: .record) {
             recordUri = (try? inner.decodeIfPresent(String.self, forKey: .uri)) ?? nil
         }
     }
@@ -396,6 +406,7 @@ struct PostView: Codable, Hashable, Identifiable, Sendable {
     var likeCount: Int?
     var quoteCount: Int?
     var indexedAt: String?
+    var editedAt: String?
     var labels: [ATLabel]?
     var viewer: ViewerState?
     var id: String { uri }
@@ -403,12 +414,125 @@ struct PostView: Codable, Hashable, Identifiable, Sendable {
     var text: String { record?.text ?? "" }
 }
 
+/// For paged lists of original posts only. Reposts in home feeds have
+/// distinct slot IDs and must not be collapsed by URI.
+struct PostPageIndex {
+    private var seen = Set<String>()
+
+    mutating func newPosts(_ page: [PostView], reset: Bool = false) -> [PostView] {
+        if reset { seen.removeAll(keepingCapacity: true) }
+        return page.filter { seen.insert($0.uri).inserted }
+    }
+}
+
 struct FeedViewPost: Codable, Hashable, Identifiable, Sendable {
-    var post: PostView
-    var reply: FeedReplyRef? = nil
-    var reason: FeedReason? = nil
-    /// Unique per feed slot: repost of X and original X can coexist.
-    var id: String { "\(post.uri)|\(reason?.by?.did ?? "")" }
+    // A hydrated feed row contains up to three full posts. Keep the array
+    // compact and share immutable parts across filters, pages and SwiftUI.
+    private final class Part<Value: Sendable>: Sendable {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
+    private var content: Part<PostView>
+    private var context: Part<FeedReplyRef>?
+    private var source: Part<FeedReason>?
+    private(set) var id: String
+
+    init(post: PostView, reply: FeedReplyRef? = nil, reason: FeedReason? = nil) {
+        content = Part(post)
+        context = reply.map(Part.init)
+        source = reason.map(Part.init)
+        id = Self.slot(post.uri, reason?.by?.did)
+    }
+
+    private static func slot(_ uri: String, _ did: String?) -> String {
+        "\(uri)|\(did ?? "")"
+    }
+
+    var post: PostView {
+        get { content.value }
+        set {
+            content = Part(newValue)
+            id = Self.slot(newValue.uri, reason?.by?.did)
+        }
+    }
+    var reply: FeedReplyRef? {
+        get { context?.value }
+        set { context = newValue.map(Part.init) }
+    }
+    var reason: FeedReason? {
+        get { source?.value }
+        set {
+            source = newValue.map(Part.init)
+            id = Self.slot(post.uri, newValue?.by?.did)
+        }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        (lhs.content === rhs.content || lhs.post == rhs.post) &&
+        (lhs.context === rhs.context || lhs.reply == rhs.reply) &&
+        (lhs.source === rhs.source || lhs.reason == rhs.reason)
+    }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+
+    private enum CodingKeys: CodingKey { case post, reply, reason }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(post: fields.decode(PostView.self, forKey: .post),
+                      reply: fields.decodeIfPresent(FeedReplyRef.self, forKey: .reply),
+                      reason: fields.decodeIfPresent(FeedReason.self, forKey: .reason))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(post, forKey: .post)
+        try fields.encodeIfPresent(reply, forKey: .reply)
+        try fields.encodeIfPresent(reason, forKey: .reason)
+    }
+}
+
+/// Thread membership comes from reply references, never from a quote or reply count.
+struct FeedThreadContext: Equatable, Sendable {
+    enum Kind: Sendable { case start, continuation, reply, nestedReply }
+    let kind: Kind
+    let handle: String?
+    let parentURI: String?
+
+    var title: String {
+        switch kind {
+        case .start: "Thread start"
+        case .continuation: "In thread"
+        case .reply: handle.map { "Replying to @\($0)" } ?? "Reply"
+        case .nestedReply: handle.map { "Thread reply to @\($0)" } ?? "Thread reply"
+        }
+    }
+}
+
+extension FeedViewPost {
+    private var parentURI: String? { post.record?.reply?.parent.uri ?? reply?.parent?.uri }
+
+    var threadRootURI: String? { post.record?.reply?.root.uri ?? reply?.root?.uri }
+
+    func threadContext(roots: Set<String>) -> FeedThreadContext? {
+        guard post.record?.reply != nil || reply?.parent != nil || reply?.root != nil else {
+            guard roots.contains(post.uri) else { return nil }
+            return FeedThreadContext(kind: .start, handle: nil, parentURI: nil)
+        }
+        let parent = reply?.parent
+        let sameAuthor = parent?.author?.did == post.author.did ||
+            (parent?.author == nil && parentURI.flatMap(ATUri.init)?.did == post.author.did)
+        let nested = parent?.record?.reply != nil ||
+            (parentURI != nil && threadRootURI != nil && parentURI != threadRootURI)
+        let kind: FeedThreadContext.Kind = sameAuthor ? .continuation : (nested ? .nestedReply : .reply)
+        return FeedThreadContext(kind: kind, handle: parent?.author?.handle, parentURI: parentURI)
+    }
+
+    /// Chronological feeds can show the child first. Siblings are separate conversations.
+    func isConnected(to neighbor: FeedViewPost) -> Bool {
+        parentURI == neighbor.post.uri || neighbor.parentURI == post.uri
+    }
 }
 
 struct FeedReplyRef: Codable, Hashable, Sendable {
@@ -518,6 +642,20 @@ struct ConvoView: Codable, Hashable, Identifiable, Sendable {
     var muted: Bool?
     var status: String?          // "request" | "accepted"
     var unreadCount: Int?
+}
+
+/// A single snapshot for both the conversation and its reply previews.
+struct ChatTranscript {
+    let messages: [MessageView]
+    private let offsets: [String: Int]
+
+    init(_ messages: [MessageView] = []) {
+        self.messages = messages
+        offsets = Dictionary(messages.indices.lazy.map { (messages[$0].id, $0) },
+                             uniquingKeysWith: { first, _ in first })
+    }
+
+    func message(id: String) -> MessageView? { offsets[id].map { messages[$0] } }
 }
 
 struct MessageView: Codable, Hashable, Identifiable, Sendable {

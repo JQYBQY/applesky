@@ -1,9 +1,50 @@
 import Foundation
+import UIKit
 import Testing
 @testable import AppleSky
 
 @MainActor
 struct NavigationResumeTests {
+    @Test func onlyRootsWithTheirOwnHeadersNeedPopBarHandling() {
+        #expect(SidebarItem.allCases.filter(\.hidesStackBar) == [.home, .search])
+    }
+
+    @Test func outgoingBarKeepsItsInsetDuringDragAndCancellation() {
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let page = UIView(frame: container.bounds)
+        let bar = UIView(frame: CGRect(x: 0, y: 47, width: 390, height: 44))
+        container.addSubview(page)
+        container.addSubview(bar)
+        let image = UIView()
+        let button = CGPoint(x: 16, y: 0)
+        for end in [CGFloat(0), 390] {
+            let cover = PopBarCover(bar: bar, page: page, snapshot: image, frame: bar.frame)
+            #expect(bar.mask != nil)
+            #expect(image.superview === page)
+            #expect(!image.isUserInteractionEnabled)
+            #expect(image.accessibilityElementsHidden)
+            for x in [0, 26, 47, 36, end] {
+                page.frame.origin.x = x
+                let visible = image.convert(button, to: container)
+                #expect(visible.x == page.frame.minX + 16)
+                #expect(visible.y == bar.frame.minY)
+            }
+            cover.finish()
+            #expect(bar.mask == nil)
+            #expect(image.superview == nil)
+            page.frame.origin.x = 0
+        }
+    }
+
+    @Test func completedPopDoesNotClearAnotherBarsMask() {
+        let bar = UIView()
+        let cover = PopBarCover(bar: bar, page: UIView(), snapshot: UIView(), frame: .zero)
+        let replacement = UIView()
+        bar.mask = replacement
+        cover.finish()
+        #expect(bar.mask === replacement)
+    }
+
     private let viewer = "did:plc:viewer"
     private let uri = "at://did:plc:artist/app.bsky.feed.post/reply"
 
@@ -64,6 +105,12 @@ struct NavigationResumeTests {
         #expect(router.location(wide: false).profileSection == nil)
     }
 
+    @Test func trendAndNewPostsRestoreTheirOwnDestinations() {
+        for target in [Destination.newPostNotifications, .trend(title: "Topic", feed: "at://did:plc:a/app.bsky.feed.generator/topic")] {
+            #expect(SavedScreen(target)?.destination(viewer: viewer) == target)
+        }
+    }
+
     @Test func tabletAndLongStacks() {
         let router = Router()
         router.sidebar = .settings
@@ -76,6 +123,15 @@ struct NavigationResumeTests {
         #expect(saved.screens.last == .post(uri))
     }
 
+    @Test func forumTopicsRestoreWithoutChangingNormalPosts() throws {
+        let item = Destination.forumTopic(uri: uri)
+        let saved = try #require(SavedScreen(item))
+        let data = try JSONEncoder().encode(saved)
+        let restored = try JSONDecoder().decode(SavedScreen.self, from: data)
+        #expect(restored.destination(viewer: nil) == item)
+        #expect(restored != SavedScreen(.post(uri: uri)))
+    }
+
     @Test func replyLinksStartWithActionsOnly() {
         let author = ProfileViewBasic(did: "did:plc:artist", handle: "artist.example")
         var post = PostView(uri: uri, cid: "cid", author: author, record: PostRecord(text: "Link"))
@@ -84,5 +140,39 @@ struct NavigationResumeTests {
         let parent = StrongRef(uri: "at://did:plc:other/app.bsky.feed.post/parent", cid: "parent")
         post.record?.reply = ReplyRef(root: parent, parent: parent)
         #expect(BrowserDock.startsMinimized(post))
+    }
+}
+
+struct HomePaneOrderTests {
+    @MainActor @Test func paneTitlesKeepTheCorrectFeedAndSection() throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(HomePane.boards.title(using: settings) == "Pins")
+        #expect(HomePane.threads.title(using: settings) == "Forum")
+        #expect(HomePane.feed.title(using: settings) == settings.activeFeedTitle(for: .home))
+        #expect(HomePane.immersive.title(using: settings) == settings.activeFeedTitle(for: .onePost))
+        #expect(HomePane.allCases.compactMap(\.feedChannel) == [.home, .onePost])
+    }
+
+    @Test func savedBoardsAreBeyondForum() {
+        #expect(HomePane.allCases == [.boards, .threads, .feed, .immersive])
+    }
+
+    @Test func homeStartsOnAnEntirePage() {
+        for width in [320, 375, 393, 430, 852, 1024] {
+            let distance = CGFloat(width * (HomePane.allCases.count - 1))
+            #expect(abs(HomePane.feed.initialFraction * distance - CGFloat(width * 2)) < 0.001)
+        }
+    }
+
+    @Test func oldAndNewPaneIDsSurviveRelaunch() throws {
+        for (key, pane) in zip(["boards", "threads", "feed", "immersive"], HomePane.allCases) {
+            let bytes = try JSONEncoder().encode(key)
+            #expect(try JSONDecoder().decode(HomePane.self, from: bytes) == pane)
+            #expect(try JSONEncoder().encode(pane) == bytes)
+        }
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(HomePane.self, from: Data("\"bad\"".utf8)) }
     }
 }

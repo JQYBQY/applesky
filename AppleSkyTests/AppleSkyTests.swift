@@ -403,6 +403,23 @@ struct PostExportAndDiscoveryTests {
 }
 
 struct CardScrubTests {
+    @Test func distinctLayoutNamesAndSymbols() {
+        #expect(CardViewMode.allCases.map(\.label) == ["Grid", "Timeline", "Photo Feed", "Compact"])
+        #expect(Set(CardViewMode.allCases.map(\.icon)).count == 4)
+    }
+
+    @Test func artModeUsesOneCanvasAndKeepsTheStoredMode() {
+        #expect(CardViewMode(rawValue: "artOnly") == .artOnly)
+        #expect(CardViewMode.artOnly.forcedColumns == 1)
+        #expect(CardViewMode.oneColumn.forcedColumns == 1)
+        #expect(CardViewMode.full.forcedColumns == nil)
+        #expect(CardViewMode.minimalist.forcedColumns == nil)
+        #expect(ArtFeedLayout.height(width: 320, aspect: 0.8) == 400)
+        #expect(ArtFeedLayout.height(width: 320, aspect: .nan) == 320)
+        #expect(ArtFeedLayout.page(8, count: 4) == 3)
+        #expect(ArtFeedLayout.dots(page: 11, count: 12) == 5..<12)
+    }
+
     @Test func followsTheFingerInBothDirectionsAndCancelsOutside() {
         let menu = CGRect(x: 100, y: 300, width: 152, height: 134)
         let path = [409, 367, 325, 367, 409].map {

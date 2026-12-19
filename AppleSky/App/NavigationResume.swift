@@ -7,9 +7,14 @@ enum AppTab: String, Codable {
     case home, search, compose, notifications, profile
 }
 
-/// The three Home panes, left to right.
-enum HomePane: String, Codable {
-    case threads, feed, immersive
+/// Physical page order. Preserve old raw values in navigation snapshots.
+enum HomePane: String, Codable, CaseIterable {
+    case boards, threads, feed, immersive
+
+    /// Initial offset is a fraction of the scrollable distance, not the content width.
+    var initialFraction: CGFloat {
+        CGFloat(Self.allCases.firstIndex(of: self) ?? 0) / CGFloat(max(1, Self.allCases.count - 1))
+    }
 }
 
 /// Rows in the iPad sidebar. On a phone the bottom bar carries the main destinations and
@@ -21,10 +26,11 @@ enum SidebarItem: String, CaseIterable, Codable {
 /// Keep only stable identifiers. Live profile requests, playback closures, private
 /// message contents and external browser URLs never enter the navigation file.
 enum SavedScreen: Codable, Equatable {
-    case post(String), profile(String), tag(String), search(String)
+    case forumTopic(String)
+    case post(String), profile(String), tag(String), search(String), trend(String, String)
     case board(String, String), boards, boardsOf(String), quotes(String)
     case related(String), followers(String), following(String), convo(String)
-    case messages, savedThreads, notifications, settings, moderationSettings, feedManager
+    case messages, savedThreads, notifications, newPostNotifications, settings, moderationSettings, feedManager
     case feed(String), list(String), lists(String), starterPack(String), starterPacks(String)
     case account, bookmarks, notificationSettings, translationSettings
 
@@ -34,6 +40,7 @@ enum SavedScreen: Codable, Equatable {
         case .profile(let actor, _): self = .profile(actor)
         case .tag(let tag): self = .tag(tag)
         case .search(let query): self = .search(query)
+        case .trend(let title, let feed): self = .trend(title, feed)
         case .board(let did, let key): self = .board(did, key)
         case .boards: self = .boards
         case .boardsOf(let actor): self = .boardsOf(actor)
@@ -44,7 +51,9 @@ enum SavedScreen: Codable, Equatable {
         case .convo(let id, _): self = .convo(id)
         case .messages: self = .messages
         case .savedThreads: self = .savedThreads
+        case .forumTopic(let uri): self = .forumTopic(uri)
         case .notifications: self = .notifications
+        case .newPostNotifications: self = .newPostNotifications
         case .settings: self = .settings
         case .moderationSettings: self = .moderationSettings
         case .feedManager: self = .feedManager
@@ -67,6 +76,7 @@ enum SavedScreen: Codable, Equatable {
         case .profile(let actor): .profile(actor: actor)
         case .tag(let tag): .tag(tag)
         case .search(let query): .search(query: query)
+        case .trend(let title, let feed): .trend(title: title, feed: feed)
         case .board(let did, let key): .board(did: did, rkey: key)
         case .boards: .boards
         case .boardsOf(let actor): .boardsOf(actor: actor)
@@ -77,7 +87,9 @@ enum SavedScreen: Codable, Equatable {
         case .convo(let id): .convo(id: id, title: "Messages")
         case .messages: .messages
         case .savedThreads: .savedThreads
+        case .forumTopic(let uri): .forumTopic(uri: uri)
         case .notifications: .notifications
+        case .newPostNotifications: .newPostNotifications
         case .settings: .settings
         case .moderationSettings: .moderationSettings
         case .feedManager: .feedManager

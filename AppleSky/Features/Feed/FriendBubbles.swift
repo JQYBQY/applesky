@@ -16,27 +16,39 @@ enum FriendEngagements {
     /// Cap is generous; the overlay shrinks bubbles as the count grows.
     static let maxBubbles = 8
 
+    /// A missing count is unknown. Only a confirmed zero can skip the request.
+    static func needsPage(count: Int?) -> Bool { count != 0 }
+
     @MainActor
     static func load(for post: PostView, session: SessionStore,
                      limit: Int = FriendEngagements.maxBubbles) async -> [FriendEngagement] {
-        guard session.isLoggedIn, let me = session.activeDid else { return [] }
+        guard !Task.isCancelled, limit > 0, session.isLoggedIn, let me = session.activeDid else { return [] }
         let uri = post.uri
-        async let likesPage = try? session.withAuthRetry { t in try await BskyAPI.likes(t, uri: uri) }
-        async let repostsPage = try? session.withAuthRetry { t in try await BskyAPI.repostedBy(t, uri: uri) }
+        let checkLikes = needsPage(count: post.likeCount)
+        let checkReposts = needsPage(count: post.repostCount)
+        guard checkLikes || checkReposts else { return [] }
+        async let likesPage = checkLikes ? try? session.withAuthRetry { t in try await BskyAPI.likes(t, uri: uri) } : nil
+        async let repostsPage = checkReposts ? try? session.withAuthRetry { t in try await BskyAPI.repostedBy(t, uri: uri) } : nil
         let likes = await likesPage?.likes ?? []
         let reposts = await repostsPage?.repostedBy ?? []
+        guard !Task.isCancelled, session.activeDid == me else { return [] }
 
         var seen = Set<String>()
         var out: [FriendEngagement] = []
         func consider(_ profile: ProfileViewBasic, kind: FriendEngagement.Kind) {
-            guard out.count < limit else { return }
             guard profile.did != me else { return }
             guard isMutual(profile) else { return }
             guard seen.insert(profile.did).inserted else { return }
             out.append(FriendEngagement(profile: profile, kind: kind))
         }
-        for like in likes { consider(like.actor, kind: .like) }
-        for actor in reposts { consider(actor, kind: .repost) }
+        for like in likes {
+            consider(like.actor, kind: .like)
+            if out.count == limit { return out }
+        }
+        for actor in reposts {
+            consider(actor, kind: .repost)
+            if out.count == limit { break }
+        }
         return out
     }
 
@@ -102,7 +114,7 @@ struct FriendBubblesOverlay: View {
         let count = friends.count
         let cluster = FriendBubbleMetrics.clusterSize(count: count)
         ZStack(alignment: .topLeading) {
-            ForEach(Array(friends.enumerated()), id: \.element.id) { index, friend in
+            ForEach(friends.enumerated(), id: \.element.id) { index, friend in
                 FriendBubble(friend: friend, index: index, count: count,
                              animating: animating,
                              onTap: { onTap(friend) },
@@ -207,6 +219,9 @@ private struct FriendBubble: View {
 struct FriendBubbleReplyBar: View {
     let friend: FriendEngagement
     let post: PostView
+    let bottomInset: CGFloat
+    // Only a mounted reply composer needs keyboard notifications.
+    @State private var keyboard = KeyboardBackdrop()
     var onOpenProfile: () -> Void = {}
     var onClose: () -> Void
     var onSent: () -> Void
@@ -287,6 +302,7 @@ struct FriendBubbleReplyBar: View {
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity)
         .background(Color(white: 0.14).ignoresSafeArea(edges: .bottom))
+        .padding(.bottom, keyboard.height > 0 ? keyboard.height : bottomInset)
         .onAppear { focused = true }
     }
 
@@ -326,7 +342,7 @@ struct FriendBubbleReplyBar: View {
 @Observable
 final class KeyboardBackdrop {
     private(set) var height: CGFloat = 0
-    nonisolated(unsafe) private var observer: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var observer: NSObjectProtocol?
 
     init() {
         observer = NotificationCenter.default.addObserver(

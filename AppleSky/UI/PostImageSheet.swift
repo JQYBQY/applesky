@@ -10,7 +10,7 @@ enum PostImagePolicy {
                   let author = q.author, safe(author, q.value, q.labels),
                   q.embeds?.allSatisfy({ safeLink($0) }) != false else { return false }
         }
-        return !post.text.isEmpty || !media(post).isEmpty || post.embed?.quotedRecord != nil
+        return !post.text.isEmpty || !media(post).isEmpty || post.embed?.quotedRecord != nil || link(post) != nil
     }
 
     private static func safe(_ author: ProfileViewBasic, _ record: PostRecord?, _ labels: [ATLabel]?) -> Bool {
@@ -24,7 +24,15 @@ enum PostImagePolicy {
     }
 
     static func text(_ source: String) -> String {
-        RichText.spoilerSegments(source).map { $0.isSpoiler ? "████" : $0.text }.joined()
+        guard source.contains("||") else { return source }
+        return RichText.spoilerSegments(source).map { $0.isSpoiler ? "████" : $0.text }.joined()
+    }
+
+    static func link(_ post: PostView) -> EmbedExternalView? {
+        guard let external = post.embed?.external ?? post.embed?.media?.external,
+              let url = URL(string: external.uri), let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), url.host != nil else { return nil }
+        return external
     }
 
     static func media(_ post: PostView) -> [String] {
@@ -59,7 +67,10 @@ struct PostImageSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 18) {
-                if loading {
+                if !PostImagePolicy.allows(post) {
+                    ContentUnavailableView("Image sharing unavailable", systemImage: "photo",
+                        description: Text("This post or an attachment is restricted or unavailable. You can still share the link."))
+                } else if loading {
                     ProgressView().frame(maxHeight: .infinity)
                 } else if let preview, let png {
                     Image(uiImage: preview).resizable().scaledToFit()
@@ -180,6 +191,16 @@ struct PostImageRenderer {
                         }
                     }
                 }.clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            if let link = PostImagePolicy.link(post) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let title = link.title, !title.isEmpty {
+                        Text(verbatim: PostImagePolicy.text(title)).font(.headline).lineLimit(3)
+                    }
+                    Text(verbatim: link.uri).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                }
+                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
             }
             if let quote = post.embed?.quotedRecord, let author = quote.author {
                 VStack(alignment: .leading, spacing: 5) {

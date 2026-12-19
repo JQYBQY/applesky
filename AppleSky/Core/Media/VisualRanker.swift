@@ -11,18 +11,31 @@ enum VisualRanker {
 
     @concurrent
     static func rank(reference: URL, candidates: [URL],
-                     load: @Sendable (URL) async -> CGImage?) async throws -> [Result] {
+                     load: @escaping @Sendable (URL) async -> CGImage?) async throws -> [Result] {
         try Task.checkCancellation()
         guard let source = await load(reference), let base = try feature(source) else {
             throw URLError(.cannotDecodeContentData)
         }
         var scores: [Result] = []
-        for (index, url) in candidates.enumerated() {
-            try Task.checkCancellation()
-            guard let image = await load(url), let print = try? feature(image) else { continue }
-            var distance: Float = 0
-            do { try base.computeDistance(&distance, to: print) } catch { continue }
-            if distance.isFinite { scores.append(Result(index: index, distance: distance)) }
+        // Overlap small thumbnail downloads with a single Vision request.
+        // Schedule one replacement per result, so slow hosts cannot build
+        // an unbounded queue of decodes. The original indices break ties.
+        try await withThrowingTaskGroup(of: (Int, CGImage?).self) { group in
+            var pending = candidates.enumerated().makeIterator()
+            for _ in 0..<3 {
+                guard let (index, url) = pending.next() else { break }
+                group.addTask { (index, await load(url)) }
+            }
+            while let (index, image) = try await group.next() {
+                try Task.checkCancellation()
+                if let (next, url) = pending.next() {
+                    group.addTask { (next, await load(url)) }
+                }
+                guard let image, let print = try? feature(image) else { continue }
+                var distance: Float = 0
+                do { try base.computeDistance(&distance, to: print) } catch { continue }
+                if distance.isFinite { scores.append(Result(index: index, distance: distance)) }
+            }
         }
         return scores.sorted { ($0.distance, $0.index) < ($1.distance, $1.index) }
     }

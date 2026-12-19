@@ -1,22 +1,20 @@
 import SwiftUI
 import UIKit
 
-/// Home as three side-by-side panes, the way Instagram moves between its feed and Reels.
+/// Home as four side-by-side panes, the way Instagram moves between its feed and Reels.
 ///
 /// It's Apple's own paging: the panes follow your finger as you drag and settle on whichever
 /// one the swipe carries you to when you let go. There's no rubber-band at either end — the
-/// side panes are the edges, and a fast flick into one used to land and bounce back. Only the
-/// tab bar stays put.
+/// side panes are the edges, and a fast flick into one used to land and bounce back.
+/// The center picker and tab bar stay in place.
 ///
-/// Saved threads sit on the left (swipe right to reach them), the masonry feed in the middle,
-/// Flow on the right (swipe left) — one post at a time, full screen. Swiping left once more,
-/// on a post in Flow, slides that post's author in under your finger — the same shortcut a
-/// post screen has. The feed and Flow share one `FeedStore`, so the right pane is the same
-/// feed you were just scrolling — same filters, same pagination.
+/// Drag right for Forum, right again for Saved Boards, or left from Home for Flow. Flow keeps its album and
+/// author gestures; its close control and Home re-tap always return to the feed.
 struct HomePager: View {
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
+    @Environment(\.scenePhase) private var scenePhase
     @State private var interactions = InteractionStore.shared
 
     @State private var store: FeedStore?
@@ -26,28 +24,34 @@ struct HomePager: View {
     @State private var visible = VisibleCards()
     @State private var pane: HomePane? = .feed
     @State private var restoredPane = false
+    @State private var feedPanel: FeedChannel?
+    @State private var forumFilter: ForumFilter = .all
+    @State private var newBoard = false
     /// Which post one-post mode is on; re-synced to the feed each time you head there.
     @State private var immersiveId: String?
-    /// Saved threads only hit the network once you actually move toward them.
-    @State private var threadsReached = false
     /// One-post mode's comments are open: Home holds its swiping and hides the tab bar.
     @State private var onePostCommentsOpen = false
 
-    private var current: HomePane { pane ?? .feed }
+    private var current: HomePane { pane ?? router.homePane }
+    private var zoomingMedia: Bool { current == .immersive && OnePostImages.shared.zoomedURI != nil }
 
     /// Whichever feed one-post mode is reading right now.
     private var immersiveStore: FeedStore? {
-        settings.onePostHasOwnFeeds ? (onePostStore ?? store) : store
+        settings.onePostHasOwnFeeds ? onePostStore : store
     }
 
     var body: some View {
         ScrollView(.horizontal) {
-            // Not lazy: all three panes stay alive so each keeps its own scroll position when
+            // Not lazy: all four panes stay alive so each keeps its own scroll position when
             // you swipe away and back. Their *work* is gated instead — threads waits for a swipe
             // toward it, video only runs on the active pane.
             HStack(spacing: 0) {
                 // Panes that aren't showing stay out of the accessibility tree — VoiceOver
                 // shouldn't wander into a pane parked off screen.
+                boardsPane
+                    .containerRelativeFrame(.horizontal)
+                    .accessibilityHidden(current != .boards)
+                    .id(HomePane.boards)
                 threadsPane
                     .containerRelativeFrame(.horizontal)
                     .accessibilityHidden(current != .threads)
@@ -62,20 +66,23 @@ struct HomePager: View {
                     .id(HomePane.immersive)
             }
             .scrollTargetLayout()
-            .background(NoEdgeBounce())
+            .background(NoEdgeBounce(inFlow: current == .immersive))
         }
         .scrollTargetBehavior(.paging)
-        // Start in the middle. With all three panes laid out up front, the anchor is what
-        // decides the first frame — `scrollPosition` alone lands on the leading pane.
-        .defaultScrollAnchor(.center)
-        .scrollPosition(id: $pane)
+        // Four pages have no middle page. Put the first frame on Home, then restore by ID.
+        .defaultScrollAnchor(UnitPoint(x: HomePane.feed.initialFraction, y: 0.5), for: .initialOffset)
+        .scrollPosition(id: $pane, anchor: .center)
         .scrollIndicators(.hidden)
-        .scrollDisabled(onePostCommentsOpen)
-        // Past the last pane there's nowhere left for the scroll view to go, so a left swipe
-        // on one-post mode is this gesture's alone: it opens the post's author.
+        .scrollDisabled(onePostCommentsOpen || zoomingMedia)
+        // Flow still owns its leftward author gesture after the last image.
         .interactiveProfilePush(
-            post: current == .immersive && onePostAtLastImage && !onePostCommentsOpen ? onePost : nil)
-        // Every pane brings its own header, so the stack's bar would only be in the way.
+            post: current == .immersive && onePostAtLastImage && !onePostCommentsOpen && !zoomingMedia ? onePost : nil)
+        .overlay(alignment: .top) {
+            HomePanePicker(pane: current, panel: $feedPanel, forumFilter: $forumFilter, newBoard: $newBoard)
+                .opacity(onePostCommentsOpen ? 0 : 1)
+                .allowsHitTesting(!onePostCommentsOpen)
+                .accessibilityHidden(onePostCommentsOpen)
+        }
         .toolbar(.hidden, for: .navigationBar)
         // The comments panel runs to the bottom of the screen, where the tab bar would sit on it.
         .toolbar(onePostCommentsOpen ? .hidden : .visible, for: .tabBar)
@@ -84,14 +91,21 @@ struct HomePager: View {
             guard !restoredPane else { return }
             restoredPane = true
             pane = router.homePane
-            threadsReached = pane == .threads
+        }
+        .onChange(of: settings.mediaMode.postFilter) {
+            reloadOnePostFeed()
         }
         .onChange(of: immersiveId) { _, id in
             if current == .immersive, let id { router.flowItem = id }
         }
         .onChange(of: pane) { _, new in
-            if let new { router.homePane = new }
-            if new == .threads { threadsReached = true }
+            if let new {
+                router.homePane = new
+                if feedPanel != new.feedChannel { feedPanel = nil }
+            }
+            if new == .immersive, onePostStore == nil, settings.onePostHasOwnFeeds, store != nil {
+                reloadOnePostFeed()
+            }
             if router.showingQuickSettings {
                 withAnimation(.snappy(duration: 0.18)) {
                     router.showingQuickSettings = false
@@ -100,11 +114,11 @@ struct HomePager: View {
         }
         .onScrollPhaseChange { _, phase in
             guard phase == .interacting else { return }
+            feedPanel = nil
             // Everything the side panes need happens as the swipe *begins*, while they're
             // still off screen: Flow re-points at the card you were looking at, so
             // it's already on that post when it comes into view instead of scrolling there.
             syncOnePost()
-            threadsReached = true
             if router.showingQuickSettings {
                 withAnimation(.snappy(duration: 0.18)) {
                     router.showingQuickSettings = false
@@ -135,11 +149,20 @@ struct HomePager: View {
                 onePostStore = nil
                 immersiveId = nil
             }
-            if s.items.isEmpty && !s.isLoading { await s.refresh() }
+            if current == .immersive, settings.onePostHasOwnFeeds, onePostStore == nil {
+                reloadOnePostFeed()
+            }
+            if s.items.isEmpty && !s.isLoading && s.error == nil { await s.refresh() }
             guard !Task.isCancelled, s.isCurrentViewer else { return }
-            if settings.onePostHasOwnFeeds, onePostStore == nil { reloadOnePostFeed() }
-            else if !settings.onePostHasOwnFeeds { restoreFlow(in: s) }
+            if !settings.onePostHasOwnFeeds { restoreFlow(in: s) }
         }
+    }
+
+    private func panelBinding(_ channel: FeedChannel) -> Binding<Bool> {
+        Binding(get: { feedPanel == channel }, set: { open in
+            if open { feedPanel = channel }
+            else if feedPanel == channel { feedPanel = nil }
+        })
     }
 
     // MARK: Panes
@@ -147,7 +170,8 @@ struct HomePager: View {
     @ViewBuilder
     private var feedPane: some View {
         if let store, store.isCurrentViewer {
-            FeedScreen(store: store, visible: visible)
+            FeedScreen(store: store, visible: visible, showingFeeds: panelBinding(.home), openPane: { move(to: $0) })
+                .environment(\.feedPlaybackActive, current == .feed && router.tab == .home && router.homePath.isEmpty)
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -159,8 +183,9 @@ struct HomePager: View {
             // Only active while it's the pane showing *and* nothing is pushed over it — a
             // profile opened from a post shouldn't have the video playing underneath.
             ImmersiveFeedPane(store: immersiveStore, currentId: $immersiveId,
-                              isActive: current == .immersive && router.homePath.isEmpty,
-                              commentsOpen: $onePostCommentsOpen,
+                              isActive: current == .immersive && router.tab == .home
+                                  && router.homePath.isEmpty && scenePhase == .active,
+                              commentsOpen: $onePostCommentsOpen, showingFeeds: panelBinding(.onePost),
                               close: { move(to: .feed) },
                               onFeedChange: reloadOnePostFeed)
         } else {
@@ -168,8 +193,15 @@ struct HomePager: View {
         }
     }
 
+    private var boardsPane: some View {
+        BoardsScreen(actor: nil, embedded: true,
+                     isActive: current == .boards && router.homePath.isEmpty && router.tab == .home, newBoard: $newBoard)
+    }
+
     private var threadsPane: some View {
-        SavedThreadsScreen(embedded: true, isActive: threadsReached)
+        SavedThreadsScreen(embedded: true, isActive: current == .threads && router.homePath.isEmpty, paneFilter: $forumFilter)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .threadPostSurface()
     }
 
     // MARK: Moving between panes
@@ -180,8 +212,7 @@ struct HomePager: View {
         guard target != current else { return }
         if target != .immersive { onePostCommentsOpen = false }
         if target == .immersive { syncOnePost() }
-        if target == .threads { threadsReached = true }
-        withAnimation(.smooth(duration: 0.3)) { pane = target }
+        withAnimation(.easeOut(duration: 0.15)) { pane = target }
     }
 
     /// One-post mode's feeds changed: it gets its own store, or goes back to Home's.
@@ -189,6 +220,11 @@ struct HomePager: View {
         guard settings.onePostHasOwnFeeds else {
             onePostStore = nil
             syncOnePost()
+            return
+        }
+        // A separate Reels feed is only needed once the user visits it.
+        guard current == .immersive else {
+            onePostStore = nil
             return
         }
         let s = FeedStore(session: session, settings: settings, channel: .onePost)
@@ -205,7 +241,7 @@ struct HomePager: View {
     private func restoreFlow(in store: FeedStore) {
         guard let id = router.pendingFlowItem else { return }
         router.pendingFlowItem = nil
-        if current == .immersive, store.shownItems.contains(where: { $0.id == id }) {
+        if current == .immersive, store.positions.byID[id] != nil {
             immersiveId = id
         }
     }
@@ -213,15 +249,14 @@ struct HomePager: View {
     /// The same post that Flow currently displays.
     private var onePost: PostView? {
         guard let store = immersiveStore else { return nil }
-        let items = store.shownItems
-        return (items.first { $0.id == immersiveId } ?? items.first)?.post
+        return (store.shownItem(id: immersiveId) ?? store.shownItems.first)?.post
     }
 
     /// True when the post one-post mode is showing has no more images to its right. Only then
     /// does a left swipe mean its author; before that it's the next image.
     private var onePostAtLastImage: Bool {
         guard let post = onePost else { return true }
-        let count = PostMedia.from(post)?.items.count ?? 1
+        let count = PostMedia.source(post.embed)?.count ?? 1
         return count <= 1 || OnePostImages.shared.position(for: post.uri) >= count - 1
     }
 
@@ -231,8 +266,7 @@ struct HomePager: View {
         // Only while one-post mode is reading the same feed; with feeds of its own it keeps
         // its own place.
         guard !settings.onePostHasOwnFeeds, current != .immersive, let store else { return }
-        let items = store.shownItems
-        guard let id = items.first(where: { visible.uris.contains($0.post.uri) })?.id ?? items.first?.id
+        guard let id = store.firstVisible(in: visible.uris)?.id ?? store.shownItems.first?.id
         else { return }
         immersiveId = id
     }
@@ -242,21 +276,87 @@ struct HomePager: View {
 /// setting for it — `scrollBounceBehavior` only covers content that already fits — so this finds
 /// the backing `UIScrollView` once it's in a window. Dragging past an end simply stops there.
 private struct NoEdgeBounce: UIViewRepresentable {
+    let inFlow: Bool
     func makeUIView(context: Context) -> Probe {
         let probe = Probe()
         probe.isUserInteractionEnabled = false
         return probe
     }
 
-    func updateUIView(_ view: Probe, context: Context) {}
+    func updateUIView(_ view: Probe, context: Context) {
+        view.gate.enabled = inFlow
+    }
+
+    static func dismantleUIView(_ view: Probe, coordinator: ()) { view.gate.remove() }
 
     final class Probe: UIView {
+        let gate = DirectionGate()
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            gate.remove()
             guard window != nil else { return }
             var ancestor = superview
             while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
-            (ancestor as? UIScrollView)?.bounces = false
+            if let scroll = ancestor as? UIScrollView {
+                scroll.bounces = false
+                scroll.delaysContentTouches = false
+                gate.attach(to: scroll)
+            }
+        }
+    }
+
+    /// Only the outer Home pager waits for this decision. The vertical feed,
+    /// scrubber and album gestures keep their own recognition rules.
+    final class DirectionGate: NSObject, UIGestureRecognizerDelegate {
+        weak var scroll: UIScrollView?
+        weak var pan: UIPanGestureRecognizer?
+        var enabled = false
+
+        func attach(to scroll: UIScrollView) {
+            self.scroll = scroll
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(observe))
+            pan.delegate = self
+            pan.cancelsTouchesInView = false
+            pan.delaysTouchesBegan = false
+            pan.delaysTouchesEnded = false
+            pan.maximumNumberOfTouches = 1
+            scroll.addGestureRecognizer(pan)
+            self.pan = pan
+        }
+
+        func remove() {
+            if let pan { pan.view?.removeGestureRecognizer(pan) }
+            pan = nil
+            scroll = nil
+        }
+
+        @objc private func observe() {}
+
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard enabled, let pan, let scroll else { return false }
+            let v = pan.velocity(in: scroll)
+            return FlowPaging.reservesVerticalSwipe(x: v.x, y: v.y)
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            enabled && other === scroll?.panGestureRecognizer
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            other !== scroll?.panGestureRecognizer
+        }
+    }
+}
+
+extension View {
+    /// Fade the moving edge buttons before they cross behind the stationary picker.
+    func homeSideControls(enabled: Bool = true) -> some View {
+        visualEffect { content, geometry in
+            let frame = geometry.frame(in: .scrollView(axis: .horizontal))
+            let travel = abs(frame.minX) / max(1, frame.width)
+            return content.opacity(enabled ? max(0, 1 - travel * 5) : 1)
         }
     }
 }

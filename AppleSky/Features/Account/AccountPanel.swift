@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Top-right toolbar button showing the signed-in account's avatar (a generic glyph when
+/// Toolbar button showing the signed-in account's avatar (a generic glyph when
 /// logged out). Opens `AccountPanel`. The unread count used to ride on this avatar; it's on
 /// the Notifications tab in the bottom bar now.
 struct AccountToolbarButton: View {
@@ -26,11 +26,12 @@ struct AccountToolbarButton: View {
 /// Sheet behind the avatar button: your profile, accounts, messages, settings, and
 /// a preview of recent notifications.
 struct AccountPanel: View {
+    @Environment(AppSettings.self) private var settings
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
 
-    @State private var notifications: [NotificationView] = []
+    @State private var notificationGroups: [NotificationGroup] = []
     @State private var subjects: [String: PostView] = [:]
     @State private var loading = true
     @State private var profile: ProfileViewDetailed?
@@ -94,7 +95,6 @@ struct AccountPanel: View {
                             session.setActive(other.did)
                             InteractionStore.shared.reset()
                             BoardsStore.shared.reset()
-                            SavedThreadsStore.shared.reset()
                             Task { await load() }
                         } label: {
                             HStack(spacing: 10) {
@@ -125,12 +125,12 @@ struct AccountPanel: View {
     @ViewBuilder
     private var notificationsSection: some View {
         Section {
-            if loading && notifications.isEmpty {
+            if loading && notificationGroups.isEmpty {
                 HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
-            } else if notifications.isEmpty {
+            } else if notificationGroups.isEmpty {
                 Text("No notifications yet").foregroundStyle(.secondary)
             } else {
-                NotificationRows(notifications: notifications, subjects: subjects, compact: true) {
+                NotificationRows(groups: notificationGroups, subjects: subjects, compact: true) {
                     router.pushDismissingSheets($0)
                 }
                 Button {
@@ -158,7 +158,7 @@ struct AccountPanel: View {
             Button {
                 router.pushDismissingSheets(.savedThreads)
             } label: {
-                Label("Saved threads", systemImage: "bubble.left.and.text.bubble.right")
+                Label("Watched Threads", systemImage: "bell")
             }
             if session.isLoggedIn {
                 Button {
@@ -178,7 +178,6 @@ struct AccountPanel: View {
                         await session.logout(did: did)
                         InteractionStore.shared.reset()
                         BoardsStore.shared.reset()
-                        SavedThreadsStore.shared.reset()
                         await load()
                     }
                 } label: {
@@ -202,7 +201,7 @@ struct AccountPanel: View {
     }
 
     private func load() async {
-        notifications = []
+        notificationGroups = []
         subjects = [:]
         profile = nil
         loading = false
@@ -213,14 +212,17 @@ struct AccountPanel: View {
             try await BskyAPI.notifications(t, limit: Self.previewCount)
         }
         guard !Task.isCancelled, session.activeDid == did else { return }
-        notifications = Array((page?.notifications ?? []).prefix(Self.previewCount))
-        let posts = await session.notificationPreviews(for: notifications)
+        let notifications = Array((page?.notifications ?? []).prefix(Self.previewCount))
+        session.notificationReads.rememberSubscriptions(notifications, alreadySeen: settings.hasSeen)
+        notificationGroups = NotificationGroup.group(notifications, bundlePosts: true)
+        let posts = await session.notificationPreviews(for: notifications.filter { $0.reason != "subscribed-post" })
         guard !Task.isCancelled, session.activeDid == did else { return }
         for post in posts { subjects[post.uri] = post }
         let account = try? await session.withAuthRetry { t in try await BskyAPI.profile(t, actor: did) }
         guard !Task.isCancelled, session.activeDid == did else { return }
         profile = account
         // Opening the panel counts as seeing them, matching the notifications screen.
+        session.notificationReads.clearBadge()
         try? await session.withAuthRetry { t in try await BskyAPI.updateSeenNotifications(t) }
     }
 }
@@ -231,7 +233,6 @@ extension SessionStore {
         setActive(did)
         InteractionStore.shared.reset()
         BoardsStore.shared.reset()
-        SavedThreadsStore.shared.reset()
     }
 }
 

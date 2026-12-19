@@ -237,13 +237,101 @@ enum KeychainStore {
 let publicAppView = URL(string: "https://public.api.bsky.app")!
 let defaultPDS = URL(string: "https://bsky.social")!
 
-/// Multi-account OAuth sign-in, token refresh and guest access. Existing bearer
-/// sessions keep working until they expire or the reader signs out.
+/// The service has a single seen timestamp. Keep individual taps in sync
+/// across already-loaded All, Mentions, new-post and account views.
+struct NotificationReads {
+    private var opened: Set<String> = []
+    // Updating the server badge marks the entire inbox read. Remember which
+    // loaded subscription posts still need to be seen in the dedicated list.
+    private var pendingPosts: [String: String] = [:]
+    private(set) var badge = 0
+    private(set) var revision = 0
+
+    func unread(_ item: NotificationView) -> Bool {
+        (item.isRead == false || (item.reason == "subscribed-post" && pendingPosts[item.uri] == item.id))
+            && !opened.contains(item.id)
+    }
+
+    mutating func rememberSubscriptions(_ items: [NotificationView], alreadySeen: (String) -> Bool = { _ in false }) {
+        for item in items where item.reason == "subscribed-post" && item.isRead == false && !opened.contains(item.id) {
+            if alreadySeen(item.uri) {
+                opened.insert(item.id)
+                pendingPosts.removeValue(forKey: item.uri)
+            } else {
+                pendingPosts[item.uri] = item.id
+            }
+        }
+    }
+
+    func hasPendingPost(_ uri: String) -> Bool { pendingPosts[uri] != nil }
+
+    mutating func markPostViewed(_ uri: String) {
+        guard let id = pendingPosts.removeValue(forKey: uri) else { return }
+        opened.insert(id)
+        revision += 1
+    }
+
+    mutating func markOpened(_ items: [NotificationView]) {
+        for item in items where unread(item) {
+            opened.insert(item.id)
+            if item.reason == "subscribed-post" { pendingPosts.removeValue(forKey: item.uri) }
+            badge = max(0, badge - 1)
+            revision += 1
+        }
+    }
+
+    mutating func clearBadge() {
+        revision += 1
+        badge = 0
+    }
+
+    mutating func applyBadge(_ count: Int, requestedAt version: Int) {
+        guard version == revision else { return }
+        badge = max(0, count)
+    }
+}
+
+/// Multi-account sign-in, token refresh and guest access.
 @MainActor
 @Observable
 final class SessionStore {
     private(set) var accounts: [Account] = []
     private(set) var activeDid: String? = nil
+    private(set) var forum: ForumWatch? = nil
+    var notificationReads = NotificationReads()
+
+    func viewedSubscription(_ uri: String) {
+        // Most scrolled posts have no alert. Avoid invalidating the inbox for them.
+        guard notificationReads.hasPendingPost(uri) else { return }
+        notificationReads.markPostViewed(uri)
+    }
+    // Search and Home share the same bounded Following sample for five minutes.
+    @ObservationIgnored private var sample: (viewer: String, date: Date, posts: [FeedViewPost])?
+    @ObservationIgnored private var sampleRequest: (id: UUID, task: Task<[FeedViewPost], Error>)?
+
+    func trendingSample() async throws -> [FeedViewPost] {
+        try Task.checkCancellation()
+        guard let viewer = activeDid else { throw CancellationError() }
+        if let sample, sample.viewer == viewer, Date().timeIntervalSince(sample.date) < 300 {
+            return sample.posts
+        }
+        if let sampleRequest { return try await sampleRequest.task.value }
+        let id = UUID()
+        let request = Task { [self] in
+            try await withAuthRetry { transport in
+                try await BskyAPI.trendingPages { cursor in
+                    try await BskyAPI.timeline(transport, limit: 100, cursor: cursor)
+                }
+            }
+        }
+        sampleRequest = (id, request)
+        defer { if sampleRequest?.id == id { sampleRequest = nil } }
+        let posts = try await request.value
+        guard sampleRequest?.id == id, activeDid == viewer else { throw CancellationError() }
+        if !posts.isEmpty { sample = (viewer, Date(), posts) }
+        return posts
+    }
+
     /// Bumped whenever auth state changes so dependent views can reload.
     private(set) var generation = 0
     /// Remembered accounts, most recent first. Each entry starts an OAuth flow.
@@ -273,6 +361,7 @@ final class SessionStore {
         let backupDid = SessionBackup.read()?.activeDid
         let saved = UserDefaults.standard.string(forKey: "activeDid") ?? backupDid
         activeDid = loaded.contains { $0.did == saved } ? saved : loaded.first?.did
+        forum = activeDid.map { ForumWatch(account: $0) }
         if let activeDid { SessionBackup.write(activeDid: activeDid) }
         guard !KeychainStore.readFromSharedGroup else { return }
         var logins = KeychainStore.loadLogins()
@@ -323,6 +412,34 @@ final class SessionStore {
         remember(account)
     }
 
+    /// Hosted email sign-in uses the existing bearer refresh and sign-out paths.
+    /// The password and code belong only to this request, never to a saved account.
+    func signInWithEmail(_ email: String, password: String, code: String) async throws {
+        let request = try HostedEmailLogin.request(email: email, password: password, code: code)
+        let version = generation
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        let client = URLSession(configuration: config)
+        defer { client.invalidateAndCancel() }
+        let (data, response) = try await client.data(for: request, delegate: ATOAuth.NoRedirects.shared)
+        try HostedEmailLogin.check(response, data: data)
+        let result = try JSONDecoder().decode(SessionResponse.self, from: data)
+        guard result.did.hasPrefix("did:"), !result.handle.isEmpty, !result.accessJwt.isEmpty,
+              !result.refreshJwt.isEmpty, result.active != false else { throw HostedEmailLogin.Failure.unavailable }
+        let pds = BskyAPI.pdsEndpoint(result.didDoc, did: result.did) ?? defaultPDS
+        guard let host = pds.host?.lowercased(), pds.port == nil || pds.port == 443,
+              host == "bsky.social" || host.hasSuffix(".bsky.network") || host.hasSuffix(".bsky.social")
+        else { throw HostedEmailLogin.Failure.unavailable }
+        try Task.checkCancellation()
+        guard version == generation else { throw CancellationError() }
+        let account = Account(did: result.did, handle: result.handle, pds: pds,
+                              accessJwt: result.accessJwt, refreshJwt: result.refreshJwt, refreshedAt: Date())
+        store(account)
+        remember(account)
+    }
+
     // MARK: Account storage and bearer session responses
 
     struct SessionResponse: Decodable {
@@ -331,6 +448,7 @@ final class SessionStore {
         var accessJwt: String
         var refreshJwt: String
         var didDoc: JSONValue?
+        var active: Bool?
     }
 
     /// Adds or replaces an account, makes it the active one and saves.
@@ -399,6 +517,14 @@ final class SessionStore {
         if let current = activeDid, current != did {
             previousDid = current
             UserDefaults.standard.set(current, forKey: "previousActiveDid")
+        }
+        if did != activeDid {
+            notificationReads = NotificationReads()
+            sampleRequest?.task.cancel()
+            sampleRequest = nil
+            sample = nil
+            forum?.invalidate()
+            forum = did.map { ForumWatch(account: $0) }
         }
         activeDid = did
         UserDefaults.standard.set(did, forKey: "activeDid")

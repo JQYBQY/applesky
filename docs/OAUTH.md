@@ -1,13 +1,27 @@
 # OAuth (implemented)
 
-AppleSky uses **AT Protocol OAuth** for all sign-ins, including remembered accounts.
-A remembered account supplies its DID for discovery. Existing bearer sessions can still
-refresh until the server requires sign-in again. Registration remains separate.
+AppleSky uses **AT Protocol OAuth** for handles, DIDs and remembered accounts.
+A remembered account supplies its DID for discovery. Registration remains separate.
 
-## Security model
+## Hosted email sign-in
 
-- The user's password is only ever typed into their PDS's own login page inside an
-  `ASWebAuthenticationSession` browser sheet — never into the app.
+The same Sign in button accepts a Bluesky-hosted email and either the account password or
+a dedicated [app password](https://bsky.app/settings/app-passwords). The direct route gives
+AppleSky access to the supplied password while signing in. Use a handle for OAuth to keep
+the account password on the provider page.
+AppleSky submits them directly to the HTTPS [createSession endpoint](https://github.com/bluesky-social/atproto/blob/main/lexicons/com/atproto/server/createSession.json)
+on bsky.social. Redirects are refused. A verification code is requested only if the server challenges the sign-in.
+Email addresses bypass public handle search and OAuth discovery. For other providers, use a handle.
+
+The sign-in request uses an ephemeral session with cookies, credential storage and caching disabled.
+The email, password and code are excluded from saved accounts and the remembered picker.
+The resulting bearer session uses the same storage and refresh path as existing bearer accounts.
+Access to direct messages depends on the permissions granted to the app password.
+
+## OAuth security model
+
+- In the OAuth flow, enter your password on the provider's own login page in the
+  `ASWebAuthenticationSession` browser sheet.
 - **PKCE (S256)** + `state` + issuer check protect the authorization code.
 - **PAR**: the authorization request is pushed server-side first; the browser URL carries only a
   `request_uri`.

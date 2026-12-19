@@ -27,6 +27,7 @@ private struct ModerationPage: View {
                 }
             }
             if let did {
+                if store.loaded { mutedWords(did: did) }
                 Section("Accounts") {
                     AccountRestrictions(did: did, blocked: true)
                     AccountRestrictions(did: did, blocked: false)
@@ -39,7 +40,6 @@ private struct ModerationPage: View {
                 }
                 if store.loaded {
                     services
-                    mutedWords(did: did)
                 } else if store.loading {
                     ProgressView().frame(maxWidth: .infinity)
                 }

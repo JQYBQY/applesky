@@ -3,19 +3,80 @@ import Testing
 @testable import AppleSky
 
 struct BrowserDockTests {
-    @Test func pullsStepThroughPreviewAndComments() {
-        func pull(_ y: CGFloat, minimized: Bool, post: Bool = true) -> BrowserDock.Pull {
-            BrowserDock.pull(translation: CGSize(width: 0, height: y), minimized: minimized, hasPost: post)
+    @Test func menuUsesTheDisplayedPageAndIgnoresPlaceholders() throws {
+        let request = BrowserRequest.uiTestSample
+        let next = try #require(URL(string: "https://example.org/articles/7?lang=en#notes"))
+        #expect(request.pageURL(next) == next)
+        #expect(request.pageURL(nil) == request.url)
+        #expect(request.pageURL(URL(string: "about:blank")) == request.url)
+        #expect(request.pageURL(URL(string: "mailto:someone@example.org")) == request.url)
+        #expect(request.pageURL(URL(string: "https:/no-host")) == request.url)
+    }
+
+    @Test func drawerTracksTheEntirePullAndKeepsItsBottomAnchored() {
+        let travel = BrowserDock.Travel(actions: 52, preview: 136, full: 740)
+        for distance: CGFloat in [0, 1, 16, 32, 80, 240, 520, 604] {
+            #expect(travel.height(pull: -distance, expanded: false, minimized: false) == 136 + distance)
+            #expect(travel.height(pull: -distance, expanded: false, minimized: true) == 52 + distance)
+            #expect(travel.height(pull: distance, expanded: true, minimized: false) == 740 - distance)
         }
-        #expect(pull(-10, minimized: true) == .none)
-        #expect(pull(-50, minimized: true) == .preview)
-        #expect(pull(-50, minimized: false) == .thread)
-        #expect(pull(-110, minimized: true) == .thread)
-        #expect(pull(-110, minimized: true, post: false) == .preview)
-        #expect(pull(50, minimized: false) == .minimize)
-        #expect(pull(50, minimized: true) == .close)
-        #expect(BrowserDock.pull(translation: CGSize(width: 72, height: 42),
-                                 minimized: false, hasPost: true) == .close)
+        #expect(travel.height(pull: -900, expanded: false, minimized: false) == 740)
+        #expect(travel.height(pull: 900, expanded: true, minimized: false) == 52)
+        #expect(travel.height(pull: 60, expanded: false, minimized: false) == 76)
+    }
+
+    @Test func threadPullOnlyTakesDownwardGesturesAtTheTop() {
+        let down = CGPoint(x: 12, y: 105)
+        #expect(BrowserDock.takesThreadPull(offset: 0, velocity: down))
+        #expect(BrowserDock.takesThreadPull(offset: -2, velocity: down))
+        #expect(!BrowserDock.takesThreadPull(offset: 34, velocity: down))
+        #expect(!BrowserDock.takesThreadPull(offset: 0, velocity: CGPoint(x: 63, y: 18)))
+        #expect(!BrowserDock.takesThreadPull(offset: 0, velocity: CGPoint(x: 0, y: -35)))
+    }
+
+    @Test func deliberatePullsSettleEvenAfterPausingOrSlowingAtRelease() {
+        for distance: CGFloat in [28, 40, 92, 460, 520, 700] {
+            for speed: CGFloat in [-80, 0, 80] {
+                #expect(BrowserDock.landing(pull: -distance, velocity: speed, expanded: false,
+                                            minimized: false, hasPost: true) == .thread)
+                #expect(BrowserDock.landing(pull: distance, velocity: speed, expanded: true,
+                                            minimized: false, hasPost: true) == .preview)
+                #expect(BrowserDock.landing(pull: distance, velocity: speed, expanded: true,
+                                            minimized: true, hasPost: true) == .minimize)
+            }
+        }
+    }
+
+    @MainActor @Test func explicitBlueskyBrowserKeepsTheSourceAndNavigationStack() throws {
+        let post = try #require(BrowserRequest.uiTestSample.post)
+        let url = try #require(bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle))
+        let router = Router()
+        router.push(.post(uri: post.uri))
+        let original = router.homePath
+        router.openBrowser(url: url, post: post)
+        #expect(router.browserRequest?.url == url)
+        #expect(router.browserRequest?.post == post)
+        #expect(router.pendingLink == nil)
+        router.browserRequest = nil
+        #expect(router.homePath == original)
+    }
+
+    @Test func flicksAndSlowDragsRespectTheStartingPosition() {
+        func release(_ y: CGFloat, speed: CGFloat = 0, expanded: Bool = false,
+                     minimized: Bool = true, post: Bool = true) -> BrowserDock.Landing {
+            BrowserDock.landing(pull: y, velocity: speed, expanded: expanded, minimized: minimized, hasPost: post)
+        }
+        #expect(release(-10, speed: -900) == .stay)
+        #expect(release(-22) == .stay)
+        #expect(release(-22, speed: -800) == .thread)
+        #expect(release(22, speed: 800, expanded: true) == .minimize)
+        #expect(release(22, speed: -800, expanded: true) == .stay)
+        #expect(release(-50) == .preview)
+        #expect(release(-50, minimized: false) == .thread)
+        #expect(release(-110) == .thread)
+        #expect(release(-110, post: false) == .preview)
+        #expect(release(50, minimized: false) == .minimize)
+        #expect(release(50) == .stay)
     }
 
     @MainActor @Test func actionRowKeepsLargeCountsOnOneLine() {

@@ -10,7 +10,7 @@ final class PlayerLayerView: UIView {
 }
 
 struct PlayerSurface: UIViewRepresentable {
-    let player: AVPlayer
+    let player: AVPlayer?
     var gravity: AVLayerVideoGravity = .resizeAspect
     var clearLetterbox = false
     /// Called once the surface exists so frame capture can hold onto it.
@@ -27,7 +27,7 @@ struct PlayerSurface: UIViewRepresentable {
 
     func updateUIView(_ view: PlayerLayerView, context: Context) {
         if view.playerLayer.player !== player { view.playerLayer.player = player }
-        view.playerLayer.videoGravity = gravity
+        if view.playerLayer.videoGravity != gravity { view.playerLayer.videoGravity = gravity }
     }
 }
 
@@ -37,15 +37,60 @@ struct PlayerSurface: UIViewRepresentable {
 @MainActor
 @Observable
 final class VideoPlayback {
-    let player = AVPlayer()
+    // Offscreen Flow pages display the bar without allocating a player or starting a stream.
+    @ObservationIgnored private var backingPlayer: AVPlayer?
+    var hasAllocatedPlayer: Bool { backingPlayer != nil }
+    var player: AVPlayer { player(for: nil) }
 
-    private(set) var current: Double = 0
-    private(set) var duration: Double = 0
+    // SwiftUI may create the layer before load() runs. Both entry points must
+    // take the same prepared player when opening a post from a card.
+    func player(for url: URL?) -> AVPlayer {
+        if let backingPlayer { return backingPlayer }
+        let created = url.flatMap { VideoWarmup.shared.takePlayer(for: $0) } ?? AVPlayer()
+        backingPlayer = created
+        return created
+    }
+
+    @ObservationIgnored private weak var configuredItem: AVPlayerItem?
+    @ObservationIgnored private var durationObserver: NSKeyValueObservation?
+    @ObservationIgnored private var captionsTask: Task<Void, Never>?
+
+    private(set) var current: Double = 0 { didSet { updateClock() } }
+    private(set) var duration: Double = 0 { didSet { updateClock() } }
+    // The scrubber still receives every tick. Only whole seconds change
+    // the control row and the accessibility strings.
+    private(set) var elapsedSecond = 0
+    private(set) var remainingSeconds = 0
+
+    private func updateClock() {
+        let elapsed = Int(current.rounded())
+        let left = Int(remaining.rounded())
+        if elapsed != elapsedSecond { elapsedSecond = elapsed }
+        if left != remainingSeconds { remainingSeconds = left }
+    }
     /// Intent, *not* `timeControlStatus`. The button must not flip to "play" every time the
     /// player dips into `.waitingToPlayAtSpecifiedRate` mid-stream.
     private(set) var playing = false
     private(set) var pausedByUser = false
-    private(set) var muted = VideoMute.shared.muted
+    private(set) var muted: Bool
+    private let preference: VideoMute
+    private let activateAudio: () throws -> Void
+    @ObservationIgnored private var volumeObserver: NSKeyValueObservation?
+    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
+    @ObservationIgnored private var resumeAfterInterruption = false
+
+    init(preference: VideoMute = .shared, activateAudio: @escaping () throws -> Void = {
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playback || session.mode != .moviePlayback {
+            try session.setCategory(.playback, mode: .moviePlayback)
+        }
+        try session.setActive(true)
+    }) {
+        self.preference = preference
+        self.muted = preference.muted
+        self.activateAudio = activateAudio
+    }
+
     private(set) var speed: Float = 1
     /// True from the moment a finger lands on the scrub bar until it lifts.
     private(set) var scrubbing = false
@@ -59,141 +104,159 @@ final class VideoPlayback {
     var boosting = false
     /// The hold has been dragged far enough that 2× will stick when the finger lifts.
     var boostLocked = false
-    /// When false, reaching the end calls `onEnded` instead of looping — Flow autoscroll.
-    var loops = true
-    /// Fired once when playback reaches the end and `loops` is false.
-    var onEnded: (() -> Void)?
+    var endBehavior: VideoEndBehavior = .replay
+    private(set) var completions = 0
+    var zoomed = false
 
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     /// On-screen surface for frame capture. HLS playlists usually won't decode through
     /// `AVAssetImageGenerator`, so we snapshot this view instead.
     private weak var surfaceView: PlayerLayerView?
-    /// Pixel-buffer tap for frame capture when the layer snapshot comes up empty.
-    private var videoOutput: AVPlayerItemVideoOutput?
     private var resumeAfterScrub = false
     /// Latest requested scrub position plus how exact it has to be. Only one seek is ever in
     /// flight; the rest coalesce into this, which is what keeps dragging fluid (QA1820).
     private var pendingSeek: (time: CMTime, tolerance: CMTime)?
     private var seekInFlight = false
-    /// Free replay already used for a short clip when `loops` is false (Flow autoscroll).
+    /// Give short clips a second pass before advancing.
     private var shortClipReplayed = false
 
     /// Subtitle tracks the HLS playlist carries. Bluesky publishes uploaded WebVTT captions
     /// as renditions in the stream, so AVFoundation surfaces them and we don't parse anything.
-    private(set) var captionOptions: [AVMediaSelectionOption] = []
+    private var captionTrack: (group: AVMediaSelectionGroup, option: AVMediaSelectionOption)?
     private(set) var captionsOn = false
-    var hasCaptions: Bool { !captionOptions.isEmpty }
+    var hasCaptions: Bool { captionTrack != nil }
 
     var fraction: Double { duration > 0 ? min(max(current / duration, 0), 1) : 0 }
     var remaining: Double { max(duration - current, 0) }
 
     func load(url: URL, autoplay: Bool) {
-        if (player.currentItem?.asset as? AVURLAsset)?.url != url {
-            let item = AVPlayerItem(url: url)
+        let player = player(for: url)
+        let existing = player.currentItem
+        let matches = (existing?.asset as? AVURLAsset)?.url == url && existing?.status != .failed
+        if !matches || configuredItem !== existing {
+            captionsTask?.cancel()
+            let item = (matches ? existing : nil) ?? VideoPlaybackManager.shared.makeItem(for: url)
             current = 0
             duration = 0
             shortClipReplayed = false
             removeObservers()
-            player.replaceCurrentItem(with: item)
-            muted = VideoMute.shared.muted
+            if existing !== item { player.replaceCurrentItem(with: item) }
+            configuredItem = item
+            muted = preference.muted
             player.isMuted = muted
             player.actionAtItemEnd = .none
             player.preventsDisplaySleepDuringVideoPlayback = true
 
-            captionOptions = []
+            captionTrack = nil
             captionsOn = false
-            attachVideoOutput(to: item)
 
-            // The scrub bar and the time label need a duration before the first frame plays.
-            Task { [weak self] in
-                guard let seconds = try? await item.asset.load(.duration).seconds,
-                      seconds.isFinite, seconds > 0 else { return }
-                guard let self, player.currentItem === item, duration == 0 else { return }
-                duration = seconds
-            }
-
-            Task { [weak self] in
+            captionsTask = Task { [weak self] in
                 guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) else { return }
-                guard let self, player.currentItem === item else { return }
+                guard !Task.isCancelled, let self, backingPlayer?.currentItem === item else { return }
                 // "Forced" subtitles are burned-in translations of on-screen text, not captions.
-                captionOptions = group.options.filter {
+                let options = group.options.filter {
                     !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles)
                 }
-                captionsOn = item.currentMediaSelection.selectedMediaOption(in: group) != nil
+                guard !options.isEmpty else { return }
+                let preferred = AVMediaSelectionGroup.mediaSelectionOptions(
+                    from: options, filteredAndSortedAccordingToPreferredLanguages: Locale.preferredLanguages)
+                guard let option = preferred.first ?? options.first else { return }
+                captionTrack = (group, option)
+                if let selected = item.currentMediaSelection.selectedMediaOption(in: group) {
+                    captionsOn = options.contains(selected)
+                }
             }
         }
         // Always: `teardown()` pulls the observers when the view goes away, and the view can
         // come back with the same URL — without this the clock freezes while the video plays.
         addObservers()
         if autoplay && !pausedByUser { play() }
+        else { setMuted(preference.muted) }
     }
 
-    /// Turns the first available caption track on or off.
+    /// Reuse the current item's selection group. A tap never starts another track load.
     func toggleCaptions() {
-        guard let item = player.currentItem else { return }
-        Task {
-            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) else { return }
-            if captionsOn {
-                item.select(nil, in: group)
-                captionsOn = false
-            } else {
-                // Prefer a track in the reader's own language, else whatever is first.
-                let preferred = AVMediaSelectionGroup.mediaSelectionOptions(
-                    from: captionOptions, filteredAndSortedAccordingToPreferredLanguages: Locale.preferredLanguages)
-                guard let option = preferred.first ?? captionOptions.first else { return }
-                item.select(option, in: group)
-                captionsOn = true
-            }
-        }
-    }
-
-    private func attachVideoOutput(to item: AVPlayerItem) {
-        if let existing = item.outputs.compactMap({ $0 as? AVPlayerItemVideoOutput }).first {
-            videoOutput = existing
-            return
-        }
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
-        ])
-        item.add(output)
-        videoOutput = output
+        guard let item = backingPlayer?.currentItem, item === configuredItem, let captionTrack else { return }
+        item.select(captionsOn ? nil : captionTrack.option, in: captionTrack.group)
+        captionsOn.toggle()
     }
 
     private func addObservers() {
         guard let item = player.currentItem else { return }
+        // Late notifications from a released page must never revive its player.
+        let observed = ObjectIdentifier(item)
+        // Duration can change as HLS loads. Read it on change instead of polling
+        // AVFoundation on the main thread at every scrubber tick.
+        if durationObserver == nil {
+            durationObserver = item.observe(\.duration, options: [.initial, .new]) { [weak self] _, change in
+                guard let seconds = change.newValue?.seconds, seconds.isFinite, seconds > 0 else { return }
+                Task { @MainActor in
+                    guard let self, let current = self.backingPlayer?.currentItem,
+                          ObjectIdentifier(current) == observed, self.duration != seconds else { return }
+                    self.duration = seconds
+                }
+            }
+        }
+        if volumeObserver == nil {
+            volumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.old, .new]) { [weak self] _, change in
+                guard let old = change.oldValue, let new = change.newValue, old != new else { return }
+                Task { @MainActor in
+                    guard UIApplication.shared.applicationState == .active,
+                          let self, let current = self.backingPlayer?.currentItem,
+                          ObjectIdentifier(current) == observed else { return }
+                    self.volumeChanged()
+                }
+            }
+        }
+        if interruptionObserver == nil {
+            interruptionObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: AVAudioSession.sharedInstance(), queue: .main
+            ) { [weak self] note in
+                guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+                let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                Task { @MainActor in
+                    guard let self, let item = self.backingPlayer?.currentItem,
+                          ObjectIdentifier(item) == observed else { return }
+                    self.handleInterruption(type: type, options: options)
+                }
+            }
+        }
         if endObserver == nil {
             endObserver = NotificationCenter.default.addObserver(
                 forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
             ) { [weak self] _ in
                 // Hop explicitly — `assumeIsolated` traps if the callback isn't on MainActor.
                 Task { @MainActor in
-                    guard let self else { return }
-                    if self.loops {
-                        // Loop. `playing` is intent, so a video you paused at the end stays paused.
+                    guard let self, let currentItem = self.backingPlayer?.currentItem,
+                          ObjectIdentifier(currentItem) == observed else { return }
+                    if self.endBehavior == .replay || (self.zoomed && self.endBehavior == .advance) {
                         self.replayFromStart()
-                    } else if self.duration > 0, self.duration < 4, !self.shortClipReplayed {
-                        // Flow autoscroll: clips under 4s get one free replay before advancing.
+                    } else if self.endBehavior == .advance, self.duration > 0,
+                              self.duration < 4, !self.shortClipReplayed {
                         self.shortClipReplayed = true
                         self.replayFromStart()
                     } else {
+                        let advance = self.playing && self.endBehavior == .advance
+                        self.player.pause()
                         self.playing = false
-                        self.onEnded?()
+                        self.replayFromStart()
+                        if advance { self.completions += 1 }
                     }
                 }
             }
         }
         if timeObserver == nil {
-            // 30 Hz: the fill has to slide, not step.
+            // Scrubbing tracks the finger separately. Avoid 30 main-thread updates per second.
             timeObserver = player.addPeriodicTimeObserver(
-                forInterval: CMTime(value: 1, timescale: 30), queue: .main
+                forInterval: CMTime(value: 1, timescale: 12), queue: .main
             ) { [weak self] time in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if !self.scrubbing, !self.seekInFlight, time.seconds.isFinite { self.current = time.seconds }
-                    if let d = self.player.currentItem?.duration.seconds, d.isFinite, d > 0 {
-                        self.duration = d
-                    }
+                MainActor.assumeIsolated {
+                    guard let self, self.configuredItem.map(ObjectIdentifier.init) == observed,
+                          !self.scrubbing, !self.seekInFlight else { return }
+                    let seconds = time.seconds
+                    if seconds.isFinite, self.current != seconds { self.current = seconds }
                 }
             }
         }
@@ -204,6 +267,36 @@ final class VideoPlayback {
         timeObserver = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
+        if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+        interruptionObserver = nil
+        durationObserver?.invalidate()
+        durationObserver = nil
+        volumeObserver?.invalidate()
+        volumeObserver = nil
+        resumeAfterInterruption = false
+    }
+
+    func handleInterruption(type: UInt, options: UInt) {
+        guard let player = backingPlayer, VideoPlaybackManager.shared.isCurrent(player) else {
+            resumeAfterInterruption = false
+            return
+        }
+        switch AVAudioSession.InterruptionType(rawValue: type) {
+        case .began:
+            guard playing, !scrubbing else { return }
+            resumeAfterInterruption = true
+            player.pause()
+            playing = false
+        case .ended:
+            guard resumeAfterInterruption else { return }
+            resumeAfterInterruption = false
+            if AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) {
+                play()
+            } else {
+                pause()
+            }
+        default: break
+        }
     }
 
     /// Keep the live player view so "Save frame" can snapshot what is on screen.
@@ -219,15 +312,19 @@ final class VideoPlayback {
 
     func play() {
         VideoPlaybackManager.shared.makeCurrent(player)
-        player.isMuted = muted
+        resumeAfterInterruption = false
         playing = true
         pausedByUser = false
+        // Restoring an unmuted preference must also activate iOS audio. Tapping
+        // Unmute isn't guaranteed to happen in this launch or on this player.
+        applySound(preference.muted)
         // Not `play()`: this starts on whatever is already buffered instead of waiting for
         // the player to decide it has enough.
         player.playImmediately(atRate: speed)
     }
 
     func pause() {
+        resumeAfterInterruption = false
         player.pause()
         playing = false
         pausedByUser = true
@@ -275,11 +372,12 @@ final class VideoPlayback {
         guard !seekInFlight, let next = pendingSeek else { return }
         pendingSeek = nil
         seekInFlight = true
-        player.seek(to: next.time, toleranceBefore: next.tolerance, toleranceAfter: next.tolerance) { _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                seekInFlight = false
-                drainSeeks()
+        let seekingPlayer = ObjectIdentifier(player)
+        player.seek(to: next.time, toleranceBefore: next.tolerance, toleranceAfter: next.tolerance) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let active = self.backingPlayer, ObjectIdentifier(active) == seekingPlayer else { return }
+                self.seekInFlight = false
+                self.drainSeeks()
             }
         }
     }
@@ -293,32 +391,64 @@ final class VideoPlayback {
 
     func setSpeed(_ value: Float) {
         speed = value
-        if playing { player.rate = value }
+        if playing { backingPlayer?.rate = value }
+    }
+
+    /// Never change device volume or unmute a background preview.
+    func volumeChanged() {
+        guard muted, playing, let backingPlayer, VideoPlaybackManager.shared.isCurrent(backingPlayer) else { return }
+        toggleMuted()
     }
 
     func toggleMuted() {
-        setMuted(!muted)
-        VideoMute.shared.muted = muted
-        // Unmuting should be audible even with the ring switch off, like every video app.
-        if !muted {
-            try? AVAudioSession.sharedInstance().setCategory(.playback)
-            try? AVAudioSession.sharedInstance().setActive(true)
-        }
+        let requested = !muted
+        applySound(requested)
+        if preference.muted != requested { preference.muted = requested }
     }
 
-    /// Applies mute without writing the app-wide setting — used when another video flipped it.
+    /// Sync a different player's setting without allocating an inactive player.
     func setMuted(_ value: Bool) {
-        muted = value
-        player.isMuted = value
+        guard value != muted || backingPlayer?.isMuted != value else { return }
+        applySound(value)
+    }
+
+    private func applySound(_ requestedMute: Bool) {
+        muted = requestedMute
+        guard let player = backingPlayer else { return }
+        if !requestedMute, playing, VideoPlaybackManager.shared.isCurrent(player) {
+            do {
+                try activateAudio()
+            } catch {
+                // A call or another session can deny activation. Keep the speaker
+                // tappable for retry without changing the saved sound preference.
+                muted = true
+            }
+        }
+        player.isMuted = muted
     }
 
     /// The frame under the playhead, for "save this frame" in one-post mode.
     /// Prefer a live snapshot — Bluesky video is HLS, and exact `AVAssetImageGenerator`
     /// seeks usually fail on playlists.
-    func currentFrame() async -> UIImage? {
+    func currentFrame(pausing: Bool = false) async -> UIImage? {
+        guard let item = backingPlayer?.currentItem, !Task.isCancelled else { return nil }
+        // Request a pixel buffer only while capturing. Attach before pausing
+        // so the HLS fallback can receive the frame as the playhead settles.
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        item.add(output)
+        defer { item.remove(output) }
+        if pausing { pause() }
+        do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
+        guard backingPlayer?.currentItem === item else { return nil }
         if let snap = snapshotSurface(), !isMostlyEmpty(snap) { return snap }
-        if let buffer = pixelBufferFrame() { return buffer }
-        return await generateFrameFromAsset()
+        for _ in 0..<6 {
+            if let buffer = pixelBufferFrame(item, output: output) { return buffer }
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { return nil }
+            guard backingPlayer?.currentItem === item else { return nil }
+        }
+        let image = await generateFrameFromAsset()
+        guard !Task.isCancelled, backingPlayer?.currentItem === item else { return nil }
+        return image
     }
 
     private func snapshotSurface() -> UIImage? {
@@ -355,10 +485,9 @@ final class VideoPlayback {
         return lit < max(2, (width * height) / 20)
     }
 
-    private func pixelBufferFrame() -> UIImage? {
-        guard let item = player.currentItem else { return nil }
-        if videoOutput == nil { attachVideoOutput(to: item) }
-        guard let output = videoOutput else { return nil }
+    private static let frameContext = CIContext(options: [.cacheIntermediates: false])
+
+    private func pixelBufferFrame(_ item: AVPlayerItem, output: AVPlayerItemVideoOutput) -> UIImage? {
         let time = item.currentTime()
         // Host time: copy the buffer that is actually on screen right now.
         let host = CACurrentMediaTime()
@@ -368,8 +497,7 @@ final class VideoPlayback {
                                           itemTimeForDisplay: &display)
         else { return nil }
         let ci = CIImage(cvPixelBuffer: buffer)
-        let context = CIContext(options: nil)
-        guard let cg = context.createCGImage(ci, from: ci.extent) else { return nil }
+        guard let cg = Self.frameContext.createCGImage(ci, from: ci.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
 
@@ -392,6 +520,23 @@ final class VideoPlayback {
         return UIImage(cgImage: cg)
     }
 
+    /// Keep the last control state during a pane swipe, but release the stream and
+    /// decoder. An inactive neighbor may never have owned a player at all.
+    func unloadFlowVideo() {
+        guard let backingPlayer else { return }
+        teardown()
+        captionsTask?.cancel()
+        captionsTask = nil
+        configuredItem = nil
+        backingPlayer.replaceCurrentItem(with: nil)
+        self.backingPlayer = nil
+        playing = false
+        seekInFlight = false
+        resumeAfterScrub = false
+        captionTrack = nil
+        captionsOn = false
+    }
+
     func teardown() {
         removeObservers()
         scrubbing = false
@@ -400,8 +545,7 @@ final class VideoPlayback {
         pendingSeek = nil
         shortClipReplayed = false
         surfaceView = nil
-        videoOutput = nil
-        VideoPlaybackManager.shared.deactivate(player)
+        if let backingPlayer { VideoPlaybackManager.shared.deactivate(backingPlayer) }
     }
 }
 
@@ -430,15 +574,43 @@ final class ActiveVideo {
     }
 }
 
-/// Minimal video player: the picture, a scrub line flush with its bottom edge, and one black
-/// bar of controls under it — play/pause, time remaining, speed, mute, full screen, Picture
-/// in Picture. Used wherever a video is the thing you came to watch (post detail, one-post
-/// mode); the masonry feed keeps its silent autoplaying thumbnails.
+struct PostVideoTap {
+    enum Target { case inlinePicture, controls, fullscreenPicture, outside }
+    var target: Target
+    var scrubbing, boosting, blocked: Bool
+
+    var opensFullscreen: Bool {
+        target == .inlinePicture && !scrubbing && !boosting && !blocked
+    }
+}
+
+extension View {
+    // Each post has its own namespace. Keep photo galleries on their existing transition.
+    @ViewBuilder func postVideoSource(_ isVideo: Bool, index: Int, in namespace: Namespace.ID) -> some View {
+        if isVideo { self.matchedTransitionSource(id: index, in: namespace) }
+        else { self }
+    }
+
+    @ViewBuilder func postVideoZoom(_ isVideo: Bool, index: Int, in namespace: Namespace.ID) -> some View {
+        if isVideo { self.navigationTransition(.zoom(sourceID: index, in: namespace)) }
+        else { self }
+    }
+
+    @ViewBuilder fileprivate func inlineVideoSource(_ source: (URL, Namespace.ID)?) -> some View {
+        if let (url, namespace) = source { self.matchedTransitionSource(id: url, in: namespace) }
+        else { self }
+    }
+}
+
+/// Post detail and Flow share one player and a single row of controls.
+/// The masonry feed keeps its silent autoplaying thumbnails.
 struct MinimalVideoPlayer: View {
     let url: URL
     let aspect: Double
     /// False while the post's media is still blurred — revealing it starts playback.
     var autoplay = true
+    /// Flow keeps the poster and control row mounted across pane changes.
+    var playbackEnabled = true
     /// The post this video belongs to, so a double tap on the picture can like it.
     var post: PostView? = nil
     /// Thumbnail that stands in until the player has drawn its first frame, so a video
@@ -453,66 +625,80 @@ struct MinimalVideoPlayer: View {
     /// How far down from the top of a full-height player the 2× chip should sit so it clears
     /// chrome like the feed picker. Zero outside one-post mode.
     var boostTopInset: CGFloat = 0
-    /// Full screen and Picture in Picture. Flow is already the whole screen, so there's
-    /// nothing for them to do there.
-    var showsStageControls = true
-
-    /// When false, the player fires `onEnded` at the end instead of looping (Flow autoscroll).
-    var loops = true
+    /// Only the active Flow page can advance its pager.
     var onEnded: (() -> Void)? = nil
-    var exitFlow: (() -> Void)? = nil
+    var collapseCaption: (() -> Void)? = nil
 
     static let barHeight: CGFloat = 52
 
     @State private var video = VideoPlayback()
     @State private var inlineLayer: AVPlayerLayer?
     @State private var fullScreen = false
+    @Namespace private var videoZoom
 
     private var clampedAspect: Double { max(0.4, min(aspect, 2.5)) }
 
     var body: some View {
         VideoStage(video: video, aspect: clampedAspect, fillsHeight: fillsHeight,
-                   bottomInset: bottomInset, isFullScreen: false,
-                   onFullScreen: exitFlow ?? { fullScreen = true }, showsStageControls: showsStageControls,
+                   bottomInset: bottomInset, isFullScreen: false, context: fillsHeight ? .reel : .inline,
+                   onFullScreen: { if autoplay && !fullScreen { fullScreen = true } },
+                   inlineZoom: (url, videoZoom), pictureBlocked: !autoplay || fullScreen,
+                   playbackEnabled: playbackEnabled,
                    boostTopInset: boostTopInset, post: post, posterURL: posterURL,
-                   onLayer: { inlineLayer = $0 })
-        .task(id: url) { video.load(url: url, autoplay: autoplay) }
-        .onAppear {
-            video.loops = loops
-            video.onEnded = onEnded
+                   onEnded: onEnded, collapseCaption: collapseCaption, onLayer: { inlineLayer = $0 })
+        .allowsHitTesting(playbackEnabled)
+        .accessibilityHidden(!playbackEnabled)
+        .task(id: playbackEnabled ? url : nil) {
+            // The cover still owns this player while a scene change suspends Flow.
+            guard !Task.isCancelled, !fullScreen else { return }
+            guard playbackEnabled else {
+                stopPlayback()
+                return
+            }
             ActiveVideo.shared.bind(video, url: url, post: post)
+            video.load(url: url, autoplay: autoplay)
         }
         .onDisappear {
             guard !fullScreen else { return }
-            ActiveVideo.shared.unbind(video)
-            video.onEnded = nil
-            video.teardown()
-        }
-        .onChange(of: loops) { _, value in
-            video.loops = value
-            video.onEnded = onEnded
+            stopPlayback()
         }
         .onChange(of: autoplay) { _, canPlay in
+            guard playbackEnabled else { return }
             if canPlay { video.play() } else { video.pause() }
         }
         .onChange(of: VideoMute.shared.muted) { _, muted in
-            video.setMuted(muted)
+            if playbackEnabled { video.setMuted(muted) }
         }
         .fullScreenCover(isPresented: $fullScreen) {
             MediaCover { motion in
                 FullscreenVideo(url: url, aspect: clampedAspect, poster: posterURL, post: post,
-                                motion: motion, original: video)
+                                motion: motion, original: video, context: fillsHeight ? .reel : .fullscreen)
             }
+            .navigationTransition(.zoom(sourceID: url, in: videoZoom))
         }
         .onChange(of: fullScreen) { _, on in
             // One AVPlayer only draws into one layer; hand it over and take it back.
-            inlineLayer?.player = on ? nil : video.player
+            if !on && !playbackEnabled {
+                stopPlayback()
+            } else {
+                inlineLayer?.player = on ? nil : video.player
+            }
+        }
+    }
+
+    private func stopPlayback() {
+        ActiveVideo.shared.unbind(video)
+        if fillsHeight {
+            inlineLayer = nil
+            video.unloadFlowVideo()
+        } else {
+            video.teardown()
         }
     }
 }
 
 /// Picture + scrub line + control bar, stacked. Shared by the inline and full-screen
-/// presentations. Fullscreen reserves the outer thirds for skipping. A hold
+/// presentations. Flow and fullscreen reserve narrow edge strips for skipping. A hold
 /// on either side runs at 2× in both presentations.
 struct VideoStage: View {
     let video: VideoPlayback
@@ -520,9 +706,12 @@ struct VideoStage: View {
     let fillsHeight: Bool
     let bottomInset: CGFloat
     let isFullScreen: Bool
+    let context: VideoContext
     let onFullScreen: () -> Void
-    /// False in one-post mode, which drops full screen from the bar.
-    var showsStageControls = true
+    var inlineZoom: (URL, Namespace.ID)? = nil
+    var pictureBlocked = false
+    var playbackEnabled = true
+    @Environment(AppSettings.self) private var settings
     /// Clears one-post top chrome (safe area + feed button) when the player fills the page.
     var boostTopInset: CGFloat = 0
     /// The post this video belongs to, for double tap to like.
@@ -531,6 +720,8 @@ struct VideoStage: View {
     var posterURL: URL? = nil
     var onSwipeUp: (() -> Void)? = nil
     var motion: MediaDismissal? = nil
+    var onEnded: (() -> Void)? = nil
+    var collapseCaption: (() -> Void)? = nil
     var onLayer: (AVPlayerLayer) -> Void = { _ in }
 
     @State private var frameReady = FrameReadiness()
@@ -542,24 +733,49 @@ struct VideoStage: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
-                picture
+                Group {
+                    if playbackEnabled {
+                        picture
+                    } else {
+                        Color.black.overlay { poster }
+                    }
+                }
+                .transition(.identity)
                 VideoControlBar(video: video, isFullScreen: isFullScreen,
                                 onFullScreen: onFullScreen,
-                                showsStageControls: showsStageControls)
+                                context: context, showsAutoscroll: fillsHeight && onEnded != nil)
                     .opacity(motion?.controlsOpacity ?? 1)
+                    .transaction { transaction in
+                        if fillsHeight && !isFullScreen { transaction.animation = nil }
+                    }
                 if bottomInset > 0 { Color.black.frame(height: bottomInset) }
             }
-            VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight)
+            VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight, inFlow: fillsHeight && !isFullScreen)
                 .padding(.bottom, MinimalVideoPlayer.barHeight + bottomInset
                          - Self.scrubZoneHeight / 2)
                 .opacity(motion?.controlsOpacity ?? 1)
         }
         .overlay(alignment: .top) { boostChip }
+        // A borrowed player has two stages. Only the visible one owns its end action.
+        .onChange(of: endBehavior, initial: true) { _, behavior in
+            if let behavior { video.endBehavior = behavior }
+        }
+        .onChange(of: video.completions) {
+            guard endBehavior == .advance, !video.playing else { return }
+            onEnded?()
+        }
+    }
+
+    private var endBehavior: VideoEndBehavior? {
+        guard playbackEnabled, !pictureBlocked else { return nil }
+        guard fillsHeight else { return .replay }
+        return .resolve(autoplay: context.autoplay(preference: settings.videoAutoplay),
+                        autoscroll: settings.videoAutoscroll, hasNextSource: onEnded != nil)
     }
 
     @ViewBuilder
     private var picture: some View {
-        let surface = PlayerSurface(player: video.player, clearLetterbox: isFullScreen) { view in
+        let surface = PlayerSurface(player: pictureBlocked ? nil : video.player(for: inlineZoom?.0), clearLetterbox: isFullScreen) { view in
             frameReady.watch(view.playerLayer)
             video.attachSurface(view)
             onLayer(view.playerLayer)
@@ -568,30 +784,51 @@ struct VideoStage: View {
             .overlay(alignment: .bottom) { scrubTime }
             .overlay { poster }
 
-        if fillsHeight {
-            // The letterbox belongs to the fullscreen gesture area too. Flow's
-            // native vertical pager takes swipe-up and Home handles swipe-right.
-            surface
-                .scaleEffect(motion?.scale ?? 1)
-                .offset(motion?.offset ?? .zero)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(isFullScreen ? Color.clear : Color.black)
-                .overlay {
-                    FullscreenVideoTouches(video: video, post: post, exit: onFullScreen,
-                                           onSwipeUp: isFullScreen ? onSwipeUp : {}, motion: motion)
+        if fillsHeight && !isFullScreen {
+            // The Reel owns the pinch so a finger over the caption can participate.
+            GeometryReader { geo in
+                surface
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .modifier(ReelPictureTransform())
+                    .clipped()
+                    .background(.black)
+                    .overlay { VideoPictureTaps(video: video, post: post, collapseCaption: collapseCaption) }
+                    .modifier(VideoSpeedZones(video: video))
+            }
+            .inlineVideoSource(inlineZoom)
+            .overlay { pauseChrome }
+        } else if fillsHeight {
+            ZoomableVideoPicture(video: video, aspect: aspect, motion: motion,
+                                 topInset: boostTopInset) {
+                surface
+            } touches: {
+                if let motion {
+                    FullscreenVideoTouches(video: video, post: post, onSwipeUp: onSwipeUp, motion: motion)
+                } else {
+                    VideoPictureTaps(video: video, post: post)
                 }
-                .modifier(VideoSpeedZones(video: video))
-                .overlay { pauseChrome.opacity(motion?.controlsOpacity ?? 1) }
+            }
+            .inlineVideoSource(inlineZoom)
+            .overlay { pauseChrome.opacity(motion?.controlsOpacity ?? 1) }
         } else {
-            surface
-                .modifier(VideoSpeedZones(video: video))
-                .doubleTapToLike(post, enabled: post != nil)
-                .onTapGesture {
-                    guard !video.scrubbing, !video.boosting else { return }
-                    video.togglePlayback()
-                }
-                .overlay { pauseChrome }
+            ZoomableVideoPicture(video: video, aspect: aspect, motion: nil, topInset: 0) {
+                surface
+            } touches: {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture(perform: expandPicture)
+                    .doubleTapToLike(post, enabled: post != nil && !pictureBlocked)
+                    .accessibilityAction(named: "Full screen", expandPicture)
+            }
+            .aspectRatio(aspect, contentMode: .fit)
+            .inlineVideoSource(inlineZoom)
+            .overlay { pauseChrome }
         }
+    }
+
+    private func expandPicture() {
+        let tap = PostVideoTap(target: fillsHeight || isFullScreen ? .fullscreenPicture : .inlinePicture,
+                               scrubbing: video.scrubbing, boosting: video.boosting, blocked: pictureBlocked)
+        if tap.opensFullscreen { onFullScreen() }
     }
 
     /// The thumbnail, held over the picture until the layer has actually drawn a frame —
@@ -602,7 +839,7 @@ struct VideoStage: View {
         if let posterURL {
             CachedImage(url: posterURL, targetWidth: 600, contentMode: .fit)
                 .aspectRatio(aspect, contentMode: .fit)
-                .opacity(frameReady.ready ? 0 : 1)
+                .opacity(playbackEnabled && frameReady.ready ? 0 : 1)
                 .animation(.easeOut(duration: 0.12), value: frameReady.ready)
                 .allowsHitTesting(false)
         }
@@ -664,17 +901,71 @@ struct VideoStage: View {
     /// label steps aside for it.
     @ViewBuilder
     private var scrubTime: some View {
-        GeometryReader { geo in
-            Text("\(timeLabel(video.current)) / \(timeLabel(video.duration))")
-                .font(.system(size: 20, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.4), radius: 6)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, min(96, geo.size.height / 2))
+        // A transparent clock still observes every player tick. Only create
+        // the label during a scrub, and use the already-rounded display time.
+        ZStack {
+            if video.scrubbing {
+                GeometryReader { geo in
+                    Text("\(timeLabel(Double(video.elapsedSecond))) / \(timeLabel(video.duration))")
+                        .font(.system(size: 20, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.4), radius: 6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, min(96, geo.size.height / 2))
+                }
+                .transition(.opacity)
+            }
         }
         .allowsHitTesting(false)
-        .opacity(video.scrubbing ? 1 : 0)
         .animation(.easeOut(duration: 0.12), value: video.scrubbing)
+    }
+}
+
+/// Let vertical pans reach Flow even when a swipe starts on the timeline.
+private struct FlowScrubPan: UIGestureRecognizerRepresentable {
+    let video: VideoPlayback
+    let width: CGFloat
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view)
+            return abs(velocity.x) > abs(velocity.y)
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        switch pan.state {
+        case .began, .changed:
+            video.beginScrub()
+            video.scrub(to: context.converter.localLocation.x / max(1, width) * video.duration)
+        case .ended, .cancelled, .failed:
+            video.endScrub()
+        default:
+            break
+        }
+    }
+}
+
+/// Only the fill needs playback ticks. Keep gesture recognition and the
+/// accessibility label outside its update path.
+private struct VideoProgressFill: View {
+    let video: VideoPlayback
+    let width: CGFloat
+    let minimum: CGFloat
+
+    var body: some View {
+        Capsule().fill(.white)
+            .frame(width: max(minimum, width * video.fraction))
     }
 }
 
@@ -683,38 +974,46 @@ struct VideoStage: View {
 private struct VideoScrubBar: View {
     let video: VideoPlayback
     let zoneHeight: CGFloat
+    let inFlow: Bool
 
     private var barHeight: CGFloat { video.scrubbing ? 12 : 3 }
 
     var body: some View {
         GeometryReader { geo in
-            VStack(spacing: 0) {
+            let bar = VStack(spacing: 0) {
                 ZStack(alignment: .leading) {
                     Capsule().fill(.white.opacity(0.3))
-                    Capsule().fill(.white)
-                        .frame(width: max(barHeight, geo.size.width * video.fraction))
+                    VideoProgressFill(video: video, width: geo.size.width, minimum: barHeight)
                 }
                 .frame(height: barHeight)
                 .frame(height: zoneHeight / 2, alignment: .bottom)
                 Color.clear.frame(height: zoneHeight / 2)
             }
             .contentShape(.rect)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        video.beginScrub()
-                        video.scrub(to: value.location.x / geo.size.width * video.duration)
-                    }
-                    .onEnded { _ in video.endScrub() }
-            )
             .animation(.snappy(duration: 0.14), value: video.scrubbing)
+            if inFlow {
+                bar.gesture(FlowScrubPan(video: video, width: geo.size.width))
+                    .onTapGesture { point in
+                        video.seek(to: point.x / max(1, geo.size.width) * video.duration)
+                    }
+            } else {
+                bar
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                video.beginScrub()
+                                video.scrub(to: value.location.x / geo.size.width * video.duration)
+                            }
+                            .onEnded { _ in video.endScrub() }
+                    )
+            }
         }
         .frame(height: zoneHeight)
         // Scrubbing is a horizontal drag of its own: swipe-back stays out of this strip.
         .swipeToPopExempt()
         .accessibilityElement()
         .accessibilityLabel("Scrub")
-        .accessibilityValue("\(timeLabel(video.current)) of \(timeLabel(video.duration))")
+        .accessibilityValue("\(timeLabel(Double(video.elapsedSecond))) of \(timeLabel(video.duration))")
         .accessibilityAdjustableAction { direction in
             let step = max(video.duration / 20, 1)
             video.seek(to: video.current + (direction == .increment ? step : -step))
@@ -729,79 +1028,145 @@ private struct VideoControlBar: View {
     let video: VideoPlayback
     let isFullScreen: Bool
     let onFullScreen: () -> Void
-    /// Full screen; off where the video already has the whole screen.
-    var showsStageControls = true
+    let context: VideoContext
+    private var immersive: Bool { context != .inline }
+    let showsAutoscroll: Bool
+    @Environment(AppSettings.self) private var settings
 
-    /// Every control on the right sits on this pitch, so the row never shifts under a
-    /// finger when the speed label grows from "1x" to "1.25x".
-    private static let slot: CGFloat = 48
+    @State private var scrollNotice: String?
 
+    private var showsPause: Bool {
+        video.playing || (immersive && context.autoplay(preference: settings.videoAutoplay)
+                          && !video.pausedByUser && video.duration == 0)
+    }
+
+    /// Reserve space for the long speed labels and use 44-point buttons on narrow screens.
     var body: some View {
-        HStack(spacing: 0) {
+        GeometryReader { geo in
+            let extraButtons = (context.showsAutoplay ? 1 : 0) + (showsAutoscroll ? 1 : 0)
+            row(compact: immersive && geo.size.width < CGFloat(320 + 50 * extraButtons),
+                showTime: extraButtons < 2 || geo.size.width >= 350)
+        }
+        .frame(height: MinimalVideoPlayer.barHeight)
+        .background(.black)
+    }
+
+    private func row(compact: Bool, showTime: Bool) -> some View {
+        let slot: CGFloat = compact ? 44 : 48
+        return HStack(spacing: 0) {
             Button {
                 video.togglePlayback()
             } label: {
-                Image(systemName: video.playing ? "pause.fill" : "play.fill")
+                Image(systemName: showsPause ? "pause.fill" : "play.fill")
                     .font(.system(size: 20))
-                    .frame(width: Self.slot, height: 44)
+                    .frame(width: slot, height: 44)
                     .contentShape(.rect)
             }
-            .accessibilityLabel(video.playing ? "Pause" : "Play")
+            .accessibilityLabel(showsPause ? "Pause" : "Play")
 
-            Text("-\(timeLabel(video.remaining))")
-                .font(.system(size: 14).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.62))
-                .padding(.leading, 11)
-                .opacity(video.scrubbing ? 0 : 1)
-                .accessibilityLabel("\(timeLabel(video.remaining)) remaining")
+            if showTime {
+                VideoRemainingTime(video: video)
+                    .padding(.leading, immersive ? 2 : 11)
+            }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: immersive ? 0 : 8)
+
+            if context.showsAutoplay {
+                Button {
+                    settings.videoAutoplay.toggle()
+                    if settings.videoAutoplay && !video.playing { video.play() }
+                } label: {
+                    Text("AUTO")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        .foregroundStyle(settings.videoAutoplay ? .black : .white)
+                        .frame(width: 40, height: 22)
+                        .background(settings.videoAutoplay ? Color.cyan : .clear, in: Capsule())
+                        .overlay {
+                            if !settings.videoAutoplay { Capsule().strokeBorder(.white.opacity(0.7), lineWidth: 1.5) }
+                        }
+                        .frame(width: slot, height: 44)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel("Autoplay")
+                .accessibilityValue(settings.videoAutoplay ? "On" : "Off")
+                .accessibilityHint("Start the current video automatically")
+                .accessibilityAddTraits(.isToggle)
+            }
+
+            if showsAutoscroll {
+                icon(settings.videoAutoscroll ? "arrow.down.circle.fill" : "arrow.down.circle",
+                     slot: slot, label: "Auto-scroll") {
+                    settings.videoAutoscroll.toggle()
+                    scrollNotice = settings.videoAutoscroll ? "Auto-scroll on · Next post after video" : "Auto-scroll off"
+                }
+                .foregroundStyle(settings.videoAutoscroll ? Color.accentColor : .white)
+                .accessibilityValue(settings.videoAutoscroll ? "On" : "Off")
+                .accessibilityHint("Move to the next post when this video ends")
+                .accessibilityAddTraits(.isToggle)
+            }
 
             Button {
                 video.cycleSpeed()
             } label: {
                 Text(speedLabel)
                     .font(.system(size: 20, weight: .bold).monospacedDigit())
-                    .frame(height: 44)
-                    .padding(.horizontal, 6)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(width: immersive ? (compact ? 48 : 56) : nil, height: 44)
+                    .padding(.horizontal, immersive ? 0 : 6)
                     .contentShape(.rect)
             }
-            .padding(.trailing, 8)
+            .padding(.trailing, immersive ? 0 : 8)
             .accessibilityLabel("Playback speed, \(speedLabel)")
 
-            if video.hasCaptions {
+            if immersive || video.hasCaptions {
                 icon(video.captionsOn ? "captions.bubble.fill" : "captions.bubble",
-                     label: video.captionsOn ? "Turn captions off" : "Turn captions on") {
+                     slot: slot, label: !video.hasCaptions ? "Subtitles unavailable"
+                        : (video.captionsOn ? "Turn captions off" : "Turn captions on")) {
                     video.toggleCaptions()
                 }
+                .disabled(!video.hasCaptions)
+                .foregroundStyle(.white.opacity(video.hasCaptions ? 1 : 0.45))
+                .accessibilityIdentifier("video-subtitles")
             }
 
             icon(video.muted ? "speaker.slash" : "speaker.wave.2",
-                 label: video.muted ? "Unmute" : "Mute") { video.toggleMuted() }
+                 slot: slot, label: video.muted ? "Unmute" : "Mute") { video.toggleMuted() }
 
-            if showsStageControls {
-                // Full screen takes the right-hand corner, where a thumb finds it first.
-                icon(isFullScreen ? "arrow.up.right.and.arrow.down.left"
-                                  : "arrow.down.left.and.arrow.up.right",
-                     label: isFullScreen ? "Exit full screen" : "Full screen", action: onFullScreen)
-            }
+            icon(isFullScreen ? "arrow.up.right.and.arrow.down.left"
+                              : "arrow.down.left.and.arrow.up.right",
+                 slot: slot, label: isFullScreen ? "Exit full screen" : "Full screen", action: onFullScreen)
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 10)
+        .padding(.leading, compact ? 2 : 8)
+        .padding(.trailing, compact ? 2 : 10)
         .foregroundStyle(.white)
         .buttonStyle(.plain)
         .opacity(video.scrubbing ? 0.38 : 1)
         .animation(.easeOut(duration: 0.14), value: video.scrubbing)
+        .overlay(alignment: .bottom) {
+            if let scrollNotice {
+                Text(scrollNotice)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.black.opacity(0.88), in: Capsule())
+                    .offset(y: -72)
+                    .allowsHitTesting(false)
+                    .task(id: scrollNotice) {
+                        do { try await Task.sleep(for: .seconds(1.6)) } catch { return }
+                        self.scrollNotice = nil
+                    }
+            }
+        }
         .frame(maxWidth: .infinity)
         .frame(height: MinimalVideoPlayer.barHeight)
-        .background(.black)
     }
 
-    private func icon(_ system: String, label: String, action: @escaping () -> Void) -> some View {
+    private func icon(_ system: String, slot: CGFloat, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: system)
                 .font(.system(size: 20, weight: .medium))
-                .frame(width: Self.slot, height: 44)
+                .frame(width: slot, height: 44)
                 .contentShape(.rect)
         }
         .accessibilityLabel(label)
@@ -810,6 +1175,151 @@ private struct VideoControlBar: View {
     private var speedLabel: String {
         let value = video.speed
         return (value == value.rounded() ? String(Int(value)) : String(format: "%g", value)) + "x"
+    }
+}
+
+/// Only the clock observes the countdown, so a tick does not rebuild the buttons.
+private struct VideoRemainingTime: View {
+    let video: VideoPlayback
+
+    var body: some View {
+        let label = timeLabel(Double(video.remainingSeconds))
+        Text("-\(label)")
+            .font(.system(size: 14).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.62))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .opacity(video.scrubbing ? 0 : 1)
+            .accessibilityLabel("\(label) remaining")
+    }
+}
+
+/// Transform the picture and poster together. Tap zones, controls and swipe distances
+/// always use the unscaled viewport.
+private struct ZoomableVideoPicture<Picture: View, Touches: View>: View {
+    let video: VideoPlayback
+    let aspect: CGFloat
+    let motion: MediaDismissal?
+    let topInset: CGFloat
+    @ViewBuilder let picture: () -> Picture
+    @ViewBuilder let touches: () -> Touches
+
+    @State private var zoom = VideoZoom()
+    @State private var pinching = false
+    @GestureState private var translation: CGSize = .zero
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = geo.size
+            let visible = zoom.panned(by: pinching ? .zero : translation, in: size, aspect: aspect)
+            picture()
+                .frame(width: size.width, height: size.height)
+                .scaleEffect(visible.scale)
+                .offset(visible.offset)
+                .frame(width: size.width, height: size.height)
+                .clipped()
+                .scaleEffect(motion?.scale ?? 1)
+                .offset(motion?.offset ?? .zero)
+                .background(motion == nil ? Color.black : Color.clear)
+                .overlay {
+                    touches()
+                        .gesture(VideoPinch(zoom: $zoom, pinching: $pinching,
+                                            size: size, aspect: aspect))
+                        .simultaneousGesture(pan(in: size), isEnabled: zoom.scale > 1 && !pinching)
+                }
+                .modifier(VideoSpeedZones(video: video))
+                .overlay(alignment: .top) {
+                    if zoom.scale > 1 && !pinching {
+                        Button {
+                            withAnimation(.snappy(duration: 0.2)) { zoom = VideoZoom() }
+                        } label: {
+                            Text(String(format: "%.1f×", Double(zoom.scale)))
+                                .font(.caption.bold().monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(.black.opacity(0.65), in: .capsule)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Reset video zoom")
+                        .padding(.top, max(8, topInset))
+                    }
+                }
+                .onChange(of: size) { zoom = VideoZoom() }
+        }
+        .onChange(of: pinching || zoom.scale > 1) { _, active in
+            video.zoomed = active
+            if active { motion?.cancel() }
+        }
+        .onDisappear {
+            zoom = VideoZoom()
+            pinching = false
+            video.zoomed = false
+        }
+    }
+
+    private func pan(in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 6)
+            .updating($translation) { value, delta, _ in delta = value.translation }
+            .onEnded { value in
+                guard !pinching else { return }
+                zoom = zoom.panned(by: value.translation, in: size, aspect: aspect)
+            }
+    }
+}
+
+/// Keep the point between both fingers under the pinch, including two-finger translation.
+struct VideoPinch: UIGestureRecognizerRepresentable {
+    @Binding var zoom: VideoZoom
+    @Binding var pinching: Bool
+    let size: CGSize
+    let aspect: CGFloat
+    var topInset: CGFloat = 0
+    var enabled = true
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            otherGestureRecognizer is UIPanGestureRecognizer
+        }
+
+        var initial = VideoZoom()
+        var anchor: CGPoint = .zero
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPinchGestureRecognizer {
+        let pinch = UIPinchGestureRecognizer()
+        pinch.delegate = context.coordinator
+        pinch.isEnabled = enabled
+        return pinch
+    }
+
+    func updateUIGestureRecognizer(_ pinch: UIPinchGestureRecognizer, context: Context) {
+        if pinch.isEnabled != enabled { pinch.isEnabled = enabled }
+    }
+
+    func handleUIGestureRecognizerAction(_ pinch: UIPinchGestureRecognizer, context: Context) {
+        let state = context.coordinator
+        var point = context.converter.localLocation
+        point.y -= topInset
+        switch pinch.state {
+        case .began:
+            pinching = true
+            state.initial = zoom
+            state.anchor = point
+            fallthrough
+        case .changed:
+            guard pinch.numberOfTouches == 2 else { return }
+            zoom = state.initial.pinched(by: pinch.scale, from: state.anchor,
+                                         to: point, in: size, aspect: aspect)
+        case .ended, .cancelled, .failed:
+            pinching = false
+            if zoom.scale < 1.05 { zoom = VideoZoom() }
+        default: break
+        }
     }
 }
 
@@ -873,7 +1383,7 @@ private struct HoldSpeedZone: View {
     }
 
     private func begin() {
-        guard !active, video.playing else { return }
+        guard !active, video.playing, !video.zoomed else { return }
         previousSpeed = video.speed
         locked = false
         active = true
@@ -895,7 +1405,8 @@ private struct HoldSpeedZone: View {
 private func timeLabel(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
     let total = Int(seconds.rounded())
-    return String(format: "%d:%02d", total / 60, total % 60)
+    let tail = total % 60
+    return "\(total / 60):\(tail < 10 ? "0" : "")\(tail)"
 }
 
 /// Press and hold, as a UIKit long press on the screen's own controller view rather than a

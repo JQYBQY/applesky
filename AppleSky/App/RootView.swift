@@ -10,8 +10,6 @@ struct RootView: View {
     /// iPad and a phone in landscape get a sidebar; a portrait phone gets the bottom bar.
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
-    /// Badge on the Notifications tab.
-    @State private var unreadNotifications = 0
     @State private var notificationVisit = 0
     /// The signed-in account's picture, cut to a circle for the Profile tab.
     @State private var profileTabAvatar: UIImage?
@@ -48,6 +46,8 @@ struct RootView: View {
             ActivityAlerts.shared.openFor = nil
             guard did == session.active?.did else { return }
             // A tap can resume a still-mounted tab with an old filter.
+            session.notificationReads.clearBadge()
+            ActivityAlerts.shared.clearNotification()
             router.notificationFilter = nil
             notificationVisit += 1
             if horizontalSizeClass == .regular {
@@ -58,39 +58,10 @@ struct RootView: View {
                 router.tab = .notifications
             }
         }
-        .task(id: router.pendingLink) { await openPendingLink() }
         .task {
             if ProcessInfo.processInfo.arguments.contains("--uitest-browser") {
                 router.browserRequest = .uiTestSample
             }
-        }
-    }
-
-    /// Bluesky links carry handles, but a Destination needs a DID, so opening one can mean
-    /// a resolve round trip. Kept here rather than in Router because it needs the session.
-    private func openPendingLink() async {
-        guard let url = router.pendingLink, let target = BskyLink.target(for: url) else { return }
-        router.pendingLink = nil
-        switch target {
-        case .ready(let destination):
-            router.push(destination)
-        case .needsResolve(let actor, let collection, let rkey):
-            router.resolvingLink = true
-            defer { router.resolvingLink = false }
-            let did: String?
-            if actor.hasPrefix("did:") {
-                did = actor
-            } else {
-                did = try? await session.withAuthRetry { t in
-                    try await BskyAPI.resolveHandleAnywhere(t, handle: actor)
-                }
-            }
-            guard let did, let destination = BskyLink.destination(did: did, collection: collection, rkey: rkey) else {
-                // Nothing native fits — fall back to the in-app browser rather than dead-ending.
-                router.openBrowser(url: url, post: nil)
-                return
-            }
-            router.push(destination)
         }
     }
 
@@ -148,7 +119,7 @@ struct RootView: View {
                 }
             }
         } detail: {
-            ZoomNavigationStack(path: $router.homePath) { sidebarRoot }
+            ZoomNavigationStack(path: $router.homePath, rootItem: router.sidebar ?? .home) { sidebarRoot }
         }
         .onChange(of: router.sidebar) {
             // Keep the tab in step so `router.push` targets the stack that's on screen.
@@ -176,23 +147,28 @@ struct RootView: View {
         @Bindable var router = router
         return TabView(selection: tabSelection) {
             Tab("Home", systemImage: "house", value: AppTab.home) {
-                stack($router.homePath) { HomePager().id(session.active?.did) }
+                stack($router.homePath, rootItem: .home) { HomePager().id(session.active?.did) }
             }
             // No `role: .search`: that turns the tab into a search field, and Search here is a
             // whole screen of its own.
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search) {
-                stack($router.searchPath) { SearchScreen() }
+                stack($router.searchPath, rootItem: .search) { SearchScreen() }
             }
             Tab("New post", systemImage: "plus.app", value: AppTab.compose) {
                 // Never shown: choosing this tab opens the composer instead (`tabSelection`).
                 Color.clear
             }
             Tab("Notifications", systemImage: "bell", value: AppTab.notifications) {
-                stack($router.notificationsPath) { NotificationsScreen().id(notificationVisit) }
+                stack($router.notificationsPath, rootItem: .notifications) { NotificationsScreen().id(notificationVisit) }
             }
-            .badge(unreadNotifications)
+            .badge(session.notificationReads.badge)
             Tab(value: AppTab.profile) {
-                stack($router.profilePath) { profileRoot }
+                stack($router.profilePath, rootItem: .profile) {
+                    profileRoot
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) { AccountToolbarButton() }
+                        }
+                }
             } label: {
                 Label {
                     Text("Profile")
@@ -247,9 +223,9 @@ struct RootView: View {
         return circle.withRenderingMode(.alwaysOriginal)
     }
 
-    private func stack<Root: View>(_ path: Binding<[Destination]>,
+    private func stack<Root: View>(_ path: Binding<[Destination]>, rootItem: SidebarItem,
                                    @ViewBuilder root: () -> Root) -> some View {
-        ZoomNavigationStack(path: path) {
+        ZoomNavigationStack(path: path, rootItem: rootItem) {
             root()
                 .background(Color.canvas.ignoresSafeArea())
         }
@@ -268,10 +244,13 @@ struct RootView: View {
     /// The Notifications badge. Refreshed when the account changes, when the app comes back
     /// to the foreground, and when you leave the Notifications tab (which marks them seen).
     private func refreshUnread() async {
-        guard session.isLoggedIn else { unreadNotifications = 0; return }
-        unreadNotifications = (try? await session.withAuthRetry { t in
+        guard let viewer = session.activeDid else { return }
+        let version = session.notificationReads.revision
+        let generation = session.generation
+        guard let count = try? await session.withAuthRetry({ t in
             try await BskyAPI.unreadNotificationCount(t)
-        }) ?? 0
+        }), !Task.isCancelled, viewer == session.activeDid, generation == session.generation else { return }
+        session.notificationReads.applyBadge(count, requestedAt: version)
     }
 }
 
@@ -293,7 +272,7 @@ extension SidebarItem {
         case .notifications: "Notifications"
         case .messages: "Messages"
         case .boards: "Boards"
-        case .savedThreads: "Saved threads"
+        case .savedThreads: "Watched Threads"
         case .lists: "Lists"
         case .profile: "Profile"
         case .settings: "Settings"
@@ -307,7 +286,7 @@ extension SidebarItem {
         case .notifications: "bell"
         case .messages: "bubble.left.and.bubble.right"
         case .boards: "rectangle.stack"
-        case .savedThreads: "bookmark"
+        case .savedThreads: "bell"
         case .lists: "list.bullet.rectangle"
         case .profile: "person.crop.circle"
         case .settings: "gearshape"
@@ -317,6 +296,7 @@ extension SidebarItem {
 
 /// Present from the current screen, including when a thread is already in a sheet.
 struct PostPresentations: ViewModifier {
+    @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
 
     func body(content: Content) -> some View {
@@ -326,6 +306,11 @@ struct PostPresentations: ViewModifier {
             .sheet(item: $router.composeRequest) { request in
                 ComposeScreen(request: request)
             }
+            .sheet(item: $router.gridShareRequest) { GridPostShare(request: $0) }
+            .sheet(item: $router.postEdit) { request in
+                if request.history { EditHistorySheet(post: request.post) }
+                else { EditPostSheet(post: request.post) }
+            }
             .sheet(item: $router.postImageRequest) { PostImageSheet(post: $0) }
             .sheet(item: $router.postInfoRequest) { post in
                 PostInfoScreen(uri: post.uri)
@@ -334,5 +319,41 @@ struct PostPresentations: ViewModifier {
                     .presentationContentInteraction(.scrolls)
             }
             .fullScreenCover(item: $router.browserRequest) { InAppBrowser(request: $0) }
+            .task(id: router.pendingLink) { await openPendingLink() }
+    }
+
+    /// Bluesky links carry handles, but a Destination needs a DID, so opening one can mean
+    /// a resolve round trip. Kept here rather than in Router because it needs the session.
+    private func openPendingLink() async {
+        guard let url = router.pendingLink else { return }
+        // Clearing the task ID before the await cancels handle resolution.
+        defer {
+            if router.pendingLink == url, !Task.isCancelled {
+                router.pendingLink = nil
+                router.resolvingLink = false
+            }
+        }
+        guard let target = BskyLink.target(for: url) else { return }
+        switch target {
+        case .ready(let destination):
+            router.push(destination)
+        case .needsResolve(let actor, let collection, let rkey):
+            router.resolvingLink = true
+            let did: String?
+            if actor.hasPrefix("did:") {
+                did = actor
+            } else {
+                did = try? await session.withAuthRetry { t in
+                    try await BskyAPI.resolveHandleAnywhere(t, handle: actor)
+                }
+            }
+            guard !Task.isCancelled, router.pendingLink == url else { return }
+            guard let did, let destination = BskyLink.destination(did: did, collection: collection, rkey: rkey) else {
+                // Nothing native fits — fall back to the in-app browser rather than dead-ending.
+                router.openBrowser(url: url, post: nil)
+                return
+            }
+            router.push(destination)
+        }
     }
 }

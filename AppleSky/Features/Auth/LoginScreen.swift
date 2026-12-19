@@ -1,13 +1,22 @@
 import SwiftUI
 import AuthenticationServices
 
-/// OAuth sign-in for new and remembered accounts.
+/// One sign-in form. Handles and remembered accounts use OAuth, while
+/// hosted email addresses reveal an inline password field.
 struct LoginScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(\.dismiss) private var dismiss
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
 
     @State private var identifier = ""
+    @State private var password = ""
+    @State private var verificationCode = ""
+    @State private var needsCode = false
+    @State private var submission: Task<Void, Never>?
+    @FocusState private var focus: Field?
+    private enum Field { case password, code }
+
+    private var email: String? { LoginIdentifier(identifier).email }
     @State private var busy = false
     @State private var error: String?
 
@@ -47,15 +56,17 @@ struct LoginScreen: View {
 
                 Section {
                     HStack(spacing: 10) {
-                        TextField("you.bsky.social", text: $identifier)
+                        TextField("Email or handle", text: $identifier)
                             .textContentType(.username)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                            .keyboardType(.URL)
+                            .keyboardType(.emailAddress)
+                            .privacySensitive()
+                            .disabled(busy)
                             .submitLabel(.go)
-                            .onSubmit { Task { await signInOAuth() } }
+                            .onSubmit { submit() }
                         Button {
-                            Task { await signInOAuth() }
+                            submit()
                         } label: {
                             if busy && continuing == nil {
                                 ProgressView()
@@ -64,6 +75,7 @@ struct LoginScreen: View {
                                     .lineLimit(1)
                             }
                         }
+                        .accessibilityIdentifier("Login.submit")
                         .buttonStyle(.borderedProminent)
                         .disabled(busy)
                         .fixedSize()
@@ -94,12 +106,39 @@ struct LoginScreen: View {
                         .accessibilityIdentifier("handle-suggestion")
                     }
 
-                    Button("Sign in with email", systemImage: "envelope") {
-                        Task { await signInOAuth(email: true) }
+                    if email != nil {
+                        SecureField("Bluesky password", text: $password)
+                            .textContentType(.password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .privacySensitive()
+                            .focused($focus, equals: .password)
+                            .submitLabel(.go)
+                            .disabled(busy)
+                            .onSubmit { submit() }
+                            .onChange(of: password) {
+                                needsCode = false
+                                verificationCode = ""
+                                error = nil
+                            }
+                        if needsCode {
+                            SecureField("Email verification code", text: $verificationCode)
+                                .textContentType(.oneTimeCode)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                                .privacySensitive()
+                                .focused($focus, equals: .code)
+                                .submitLabel(.go)
+                                .disabled(busy)
+                                .onSubmit { submit() }
+                        }
                     }
-                    .disabled(busy)
                 } footer: {
-                    Text("For email, enter your address on Bluesky’s sign-in page.")
+                    if email != nil {
+                        Text("Use your Bluesky password or an app password. AppleSky sends it directly to Bluesky and does not save it.")
+                    } else {
+                        Text("Enter your Bluesky email or handle. Start with @ for handle suggestions.")
+                    }
                 }
 
                 if let error {
@@ -110,18 +149,32 @@ struct LoginScreen: View {
                 }
 
                 Section {
-                    Button("Create a new account") { showingSignUp = true }
+                    Button("Create a new account") {
+                        clearCredentials()
+                        showingSignUp = true
+                    }
+                    .disabled(busy)
                 }
             }
             .navigationTitle("Sign in")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        submission?.cancel()
+                        dismiss()
+                    }
+                }
             }
             .sheet(isPresented: $showingSignUp) { SignUpScreen() }
-            .onChange(of: identifier) { _, typed in suggest(typed) }
+            .onChange(of: identifier) { _, typed in
+                clearCredentials()
+                suggest(typed)
+            }
             .onDisappear {
                 lookup?.cancel()
+                submission?.cancel()
+                clearCredentials()
                 session.endedSession = nil
             }
         }
@@ -142,7 +195,7 @@ struct LoginScreen: View {
 
     private func savedLoginRow(_ login: SavedLogin) -> some View {
         Button {
-            Task { await continueAs(login) }
+            submit(remembered: login)
         } label: {
             HStack(spacing: 12) {
                 AvatarView(url: login.avatar, size: 40)
@@ -169,13 +222,77 @@ struct LoginScreen: View {
         .accessibilityIdentifier("saved-login")
     }
 
-    private func continueAs(_ login: SavedLogin) async {
+    private func clearCredentials() {
+        password = ""
+        verificationCode = ""
+        needsCode = false
+        error = nil
+    }
+
+    private func submit(remembered: SavedLogin? = nil) {
         guard !busy else { return }
-        continuing = login.did
-        defer { continuing = nil }
-        picked = login.handle
-        identifier = login.handle
-        await signInOAuth()
+        let login = LoginIdentifier(remembered?.did ?? identifier)
+        switch login.route {
+        case .incompleteEmail:
+            error = HostedEmailLogin.Failure.invalidEmail.localizedDescription
+            return
+        case .email:
+            if password.isEmpty { focus = .password; return }
+            if needsCode && verificationCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                focus = .code
+                return
+            }
+        case .oauth:
+            clearCredentials()
+        }
+        lookup?.cancel()
+        suggestions = []
+        busy = true
+        error = nil
+        continuing = remembered?.did
+        submission = Task {
+            defer {
+                busy = false
+                continuing = nil
+                submission = nil
+            }
+            do {
+                try Task.checkCancellation()
+                switch login.route {
+                case .email(let address):
+                    try await session.signInWithEmail(address, password: password, code: verificationCode)
+                case .oauth(let value):
+                    let pending = try await session.beginOAuth(identifier: value)
+                    try Task.checkCancellation()
+                    let callback = try await webAuthenticationSession.authenticate(
+                        using: pending.authorizeURL,
+                        callbackURLScheme: ATOAuth.Config.production.callbackScheme)
+                    try Task.checkCancellation()
+                    try await session.completeOAuth(pending: pending, callback: callback)
+                case .incompleteEmail: return
+                }
+                clearCredentials()
+                finishLogin()
+            } catch is CancellationError {
+            } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
+            } catch let failure as HostedEmailLogin.Failure {
+                if failure == .verificationRequired || failure == .invalidCode {
+                    needsCode = true
+                    verificationCode = ""
+                    focus = .code
+                } else if failure == .expiredCode || failure == .rejected {
+                    needsCode = false
+                    verificationCode = ""
+                }
+                error = failure.localizedDescription
+            } catch {
+                if login.isEmail {
+                    self.error = HostedEmailLogin.Failure.unavailable.localizedDescription
+                } else {
+                    self.error = friendlyError(error)
+                }
+            }
+        }
     }
 
     // MARK: Handle typeahead
@@ -185,9 +302,7 @@ struct LoginScreen: View {
     /// servers the AppView has never indexed still turn up.
     private func suggest(_ typed: String) {
         lookup?.cancel()
-        let query = LoginIdentifier(typed).value.lowercased()
-        guard !query.hasPrefix("did:") else { suggestions = []; return }
-        guard query.count >= 2 else { suggestions = []; return }
+        guard let query = LoginIdentifier(typed).suggestionQuery else { suggestions = []; return }
         // Picking a suggestion writes it into the field; don't turn around and re-suggest it.
         guard query != picked?.lowercased() else { suggestions = []; return }
         lookup = Task {
@@ -214,35 +329,10 @@ struct LoginScreen: View {
         suggestions = []
     }
 
-    private func signInOAuth(email: Bool = false) async {
-        guard !busy else { return }
-        lookup?.cancel()
-        suggestions = []
-        let viaEmail = email || LoginIdentifier(continuing ?? identifier).isEmail
-        busy = true
-        error = nil
-        defer { busy = false }
-        do {
-            let pending = try await session.beginOAuth(
-                identifier: viaEmail ? nil : (continuing ?? identifier))
-            let callback = try await webAuthenticationSession.authenticate(
-                using: pending.authorizeURL,
-                callbackURLScheme: ATOAuth.Config.production.callbackScheme,
-                preferredBrowserSession: viaEmail ? .ephemeral : nil)
-            try await session.completeOAuth(pending: pending, callback: callback)
-            finishLogin()
-        } catch is CancellationError {
-        } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
-        } catch {
-            self.error = friendlyError(error)
-        }
-    }
-
     private func finishLogin() {
         session.endedSession = nil
         InteractionStore.shared.reset()
         BoardsStore.shared.reset()
-        SavedThreadsStore.shared.reset()
         dismiss()
     }
 }

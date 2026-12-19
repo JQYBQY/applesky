@@ -6,6 +6,15 @@ struct BrowserRequest: Identifiable, Hashable {
     let url: URL
     let post: PostView?
     var id: String { url.absoluteString + (post?.uri ?? "") }
+
+    /// The capsule and all three page actions must agree, including after
+    /// redirects, in-page navigation and Back. Ignore WebKit placeholder URLs.
+    func pageURL(_ current: URL?) -> URL {
+        guard let current, let scheme = current.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = current.host(), !host.isEmpty else { return url }
+        return current
+    }
 }
 
 extension BrowserRequest {
@@ -30,7 +39,7 @@ final class WebViewModel {
     var progress: Double = 0
     var isLoading = false
     var canGoBack = false
-    var host: String = ""
+    var currentURL: URL?
     /// Page scroll direction for the dock: true once the page is scrolled meaningfully
     /// down (minimize the dock), false when it returns to the top (bring it back).
     @ObservationIgnored var onPageScroll: ((_ minimize: Bool) -> Void)?
@@ -105,7 +114,7 @@ struct WebView: UIViewRepresentable {
                     Task { @MainActor in model.canGoBack = web.canGoBack }
                 },
                 web.observe(\.url, options: [.new]) { [model] web, _ in
-                    Task { @MainActor in model.host = web.url?.host() ?? model.host }
+                    Task { @MainActor in model.currentURL = web.url }
                 },
                 // The page's own scroll view is what decides whether the docked post
                 // minimizes — reading the page and keeping the post a thumb-pull away.
@@ -124,6 +133,12 @@ struct WebView: UIViewRepresentable {
                 await UIApplication.shared.open(url)
                 return .cancel
             }
+            // New-window links have no destination WKWebView. Keep the same
+            // browser and its Back history instead of dropping the tap.
+            if navigationAction.targetFrame == nil, navigationAction.navigationType == .linkActivated {
+                webView.load(navigationAction.request)
+                return .cancel
+            }
             return .allow
         }
     }
@@ -133,14 +148,9 @@ struct WebView: UIViewRepresentable {
 struct InAppBrowser: View {
     let request: BrowserRequest
 
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var model = WebViewModel()
     @State private var minimized: Bool
-    @State private var showingThread = false
-    @State private var actions = Router()
-    @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.22))) private var pullOffset: CGFloat = 0
+    @State private var manuallyMinimized = false
 
     init(request: BrowserRequest) {
         self.request = request
@@ -150,7 +160,7 @@ struct InAppBrowser: View {
     var body: some View {
         ZStack(alignment: .top) {
             WebView(url: request.url, model: model)
-                .ignoresSafeArea(.container, edges: .bottom)
+
             if model.isLoading {
                 ProgressView(value: max(model.progress, 0.02))
                     .progressViewStyle(.linear)
@@ -158,61 +168,163 @@ struct InAppBrowser: View {
                     .frame(height: 2)
             }
         }
-        .overlay(alignment: .bottom) {
-            BrowserBottomBar {
-                controls
-            } content: {
-                dock
-                    .simultaneousGesture(dockDrag)
-                    .modifier(PostPresentations())
-                    .environment(actions)
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { model.reserveBottom($0) }
-            .offset(y: pullOffset)
-        }
-        .animation(.snappy(duration: 0.24), value: minimized)
-        .sheet(isPresented: $showingThread) {
-            if let post = request.post {
-                NavigationStack {
-                    PresentedThread(post: post, browserDocked: true)
-                        .toolbar(.hidden, for: .navigationBar)
-                }
-                .safeAreaPadding(.top, 20)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(Color.canvas)
-                .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
-                    let t = value.translation
-                    if t.width > 60 && t.width > abs(t.height) { showingThread = false }
-                })
-            }
+        .background(Color.canvas.ignoresSafeArea())
+        .overlay {
+            BrowserDrawer(request: request, minimized: Binding(
+                get: { minimized },
+                set: { minimized = $0; manuallyMinimized = $0 }
+            ), model: model)
         }
         .onAppear {
             let reply = BrowserDock.startsMinimized(request.post)
-            model.onPageScroll = { [minimized = $minimized] down in
-                if down || !reply { minimized.wrappedValue = down }
+            model.onPageScroll = { [minimized = $minimized, manual = $manuallyMinimized] down in
+                if down || (!reply && !manual.wrappedValue) {
+                    withAnimation(.snappy(duration: 0.24)) { minimized.wrappedValue = down }
+                }
             }
         }
         .onDisappear { model.onPageScroll = nil }
     }
+}
 
-    private var dock: some View {
-        VStack(spacing: 0) {
-            Button(action: expand) {
-                Capsule()
-                    .fill(.secondary.opacity(0.32))
-                    .frame(width: 40, height: 4)
-                    .frame(maxWidth: .infinity, minHeight: 20)
-                    .contentShape(Rectangle())
+/// The dock grows from the bottom. The page never moves during a pull and
+/// WebKit sees only the resting inset, never the per-frame drag distance.
+private struct BrowserDrawer: View {
+    let request: BrowserRequest
+    @Binding var minimized: Bool
+    let model: WebViewModel
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(Router.self) private var parent
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var actions = Router()
+    @State private var scroll = BrowserThreadScroll()
+    @State private var showingThread = false
+    @State private var mounted = false
+    @State private var pull: CGFloat?
+    @State private var showingOptions = false
+    @State private var sharePage: BrowserShare?
+    @State private var headerHeight: CGFloat = 0
+    @State private var actionHeight: CGFloat = BrowserDock.minimumActionHeight + 4
+    @State private var controlsHeight: CGFloat = 44
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var restingHeight: CGFloat {
+        controlsHeight + BrowserDock.gap + BrowserDock.handleHeight + actionHeight + (minimized ? 0 : headerHeight)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let travel = BrowserDock.Travel(actions: actionHeight, preview: actionHeight + headerHeight,
+                                            full: max(actionHeight, geo.size.height - BrowserDock.handleHeight))
+            let height = travel.height(pull: request.post == nil ? 0 : (pull ?? 0),
+                                       expanded: showingThread, minimized: minimized)
+            if showingOptions {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture { showingOptions = false }
+                    .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("browser-grabber")
-            .accessibilityLabel(request.post == nil ? "Show link" : "Show post and comments")
-
-            if let post = request.post {
-                if !minimized {
-                    postPreview(post)
+            BrowserBottomBar {
+                controls
+                    .allowsHitTesting(!showingThread && pull == nil)
+                    .accessibilityHidden(showingThread)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controlsHeight = $0 }
+            } content: {
+                VStack(spacing: 0) {
+                    grabber
+                    viewport(height: height, full: travel.full)
                 }
+                .contentShape(Rectangle())
+                .gesture(BrowserDrawerPan(scroll: scroll, expanded: showingThread, handle: pan))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("browser-dock")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .clipped()
+            .background(alignment: .bottom) {
+                Rectangle().fill(.background).frame(height: 1).ignoresSafeArea(edges: .bottom)
+            }
+            .overlay(alignment: .bottom) {
+                if showingOptions && !showingThread {
+                    pageOptions(request.pageURL(model.currentURL))
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, restingHeight + 8)
+                        .transition(.identity)
+                }
+            }
+        }
+        .sheet(item: $sharePage) { $0 }
+        .onChange(of: actions.homePath.last) { _, destination in
+            guard let destination else { return }
+            dismiss()
+            parent.push(destination)
+        }
+        .onChange(of: minimized) { showingOptions = false }
+        .onChange(of: model.currentURL) { showingOptions = false }
+        .onChange(of: restingHeight, initial: true) { _, height in model.reserveBottom(height) }
+    }
+
+    /// Move the top edge and reveal the fixed-size thread beneath it. Resizing
+    /// the thread on each frame would put its composer over the moving post.
+    private func viewport(height: CGFloat, full: CGFloat) -> some View {
+        let reading = showingThread && pull == nil
+        return Color.clear
+            .frame(height: height)
+            .overlay(alignment: .top) {
+                if let post = request.post {
+                    postPreview(post)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                        .accessibilityHidden(minimized || mounted)
+                        .allowsHitTesting(!minimized && !mounted && pull == nil)
+                    if mounted {
+                        NavigationStack {
+                            PresentedThread(post: post, browserScroll: scroll, drawerMoving: !reading)
+                                .toolbar(.hidden, for: .navigationBar)
+                        }
+                        .frame(height: full)
+                        .background(.background)
+                        .accessibilityHidden(!showingThread)
+                        .allowsHitTesting(showingThread)
+                        .transition(.identity)
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                actionRow
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(.background)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { actionHeight = $0 }
+                    .modifier(PostPresentations())
+                    .environment(actions)
+                    .offset(y: reading ? actionHeight : 0)
+                    .allowsHitTesting(!showingThread && pull == nil)
+                    .accessibilityHidden(showingThread)
+            }
+            .clipped()
+    }
+
+    private var grabber: some View {
+        let label: String = showingThread ? "Collapse comments" :
+            (request.post == nil ? "Show link" : "Show post and comments")
+        return Button {
+            if showingThread { collapse() } else { expand() }
+        } label: {
+            Capsule()
+                .fill(.secondary.opacity(0.32))
+                .frame(width: 40, height: 4)
+                .frame(maxWidth: .infinity, minHeight: BrowserDock.handleHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("browser-grabber")
+        .accessibilityLabel(Text(label))
+    }
+
+    private var actionRow: some View {
+        VStack(spacing: 0) {
+            if let post = request.post {
                 PostActionCluster(post: post, onReply: expand, browserDock: true)
                     .padding(.horizontal, 8)
                     .padding(.bottom, 4)
@@ -230,9 +342,6 @@ struct InAppBrowser: View {
                 .padding(.bottom, 4)
             }
         }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("browser-dock")
     }
 
     private func postPreview(_ post: PostView) -> some View {
@@ -245,6 +354,7 @@ struct InAppBrowser: View {
                 }
                 Spacer()
                 Image(systemName: "chevron.up").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                WatchButton(post: post)
             }
             if !post.text.isEmpty && verticalSizeClass != .compact {
                 Text(post.text).font(.subheadline).lineLimit(2)
@@ -258,32 +368,53 @@ struct InAppBrowser: View {
     }
 
     private func expand() {
-        if request.post != nil { showingThread = true }
-        else { minimized = false }
+        settle(request.post == nil ? .preview : .thread)
     }
 
-    private var dockDrag: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .updating($pullOffset) { value, offset, _ in
-                let t = value.translation
-                if abs(t.height) > abs(t.width) { offset = min(32, max(-16, t.height * 0.3)) }
+    private func collapse() {
+        settle(minimized ? .minimize : .preview)
+    }
+
+    private func pan(_ event: BrowserDrawerPan.Event) {
+        switch event {
+        case .moved(let distance):
+            showingOptions = false
+            pull = distance
+            if request.post != nil && distance < -(minimized ? headerHeight : 0) { mounted = true }
+        case .released(let distance, let velocity):
+            settle(BrowserDock.landing(pull: distance, velocity: velocity, expanded: showingThread,
+                                       minimized: minimized, hasPost: request.post != nil))
+        case .back:
+            if showingThread { collapse() } else { dismiss() }
+        }
+    }
+
+    private func settle(_ landing: BrowserDock.Landing) {
+        showingOptions = false
+        if landing == .thread { mounted = true }
+        // Change the destination and clear the drag in the same transaction.
+        // A gesture-state reset must never send the drawer back to its origin first.
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.26, extraBounce: 0), completionCriteria: .removed) {
+            pull = nil
+            switch landing {
+            case .stay: break
+            case .thread: showingThread = true
+            case .preview, .minimize:
+                minimized = landing == .minimize
+                showingThread = false
             }
-            .onEnded { value in
-                switch BrowserDock.pull(translation: value.translation, minimized: minimized,
-                                        hasPost: request.post != nil) {
-                case .preview: minimized = false
-                case .thread: expand()
-                case .minimize: minimized = true
-                case .close: dismiss()
-                case .none: break
-                }
-            }
+        } completion: {
+            guard !showingThread, pull == nil else { return }
+            mounted = false
+            scroll.offset = 0
+        }
     }
 
     // MARK: Floating controls (close · domain + menu · reload)
 
     private var controls: some View {
-        HStack {
+        let page = request.pageURL(model.currentURL)
+        return HStack(spacing: 4) {
             Button {
                 dismiss()
             } label: {
@@ -294,36 +425,49 @@ struct InAppBrowser: View {
             }
             .accessibilityLabel("Close browser")
 
-            Spacer(minLength: 8)
-
-            HStack(spacing: 8) {
-                if model.canGoBack {
-                    Button {
-                        model.goBack()
-                    } label: {
-                        Image(systemName: "chevron.left").font(.footnote.weight(.semibold))
-                    }
-                    .accessibilityLabel("Back")
-                }
-                Text(model.host.isEmpty ? (request.url.host() ?? "") : model.host)
-                    .font(.footnote)
-                    .lineLimit(1)
-                Menu {
-                    ShareLink(item: request.url) { Label("Share", systemImage: "square.and.arrow.up") }
-                    Button("Open in Safari", systemImage: "safari") { openURL(request.url) }
-                    Button("Copy link", systemImage: "link") { UIPasteboard.general.url = request.url }
+            if model.canGoBack {
+                Button {
+                    showingOptions = false
+                    model.goBack()
                 } label: {
-                    Image(systemName: "ellipsis").font(.footnote.weight(.semibold))
+                    Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                        .frame(width: 38, height: 38)
+                        .background(.ultraThinMaterial, in: Circle())
                 }
-                .accessibilityLabel("Page options")
+                .accessibilityLabel("Back")
             }
-            .padding(.horizontal, 14)
-            .frame(height: 38)
-            .background(.ultraThinMaterial, in: Capsule())
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
 
             Button {
+                showingOptions.toggle()
+            } label: {
+                HStack(spacing: 10) {
+                    Text(verbatim: page.host() ?? "Page")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "ellipsis")
+                        .rotationEffect(.degrees(90))
+                        .font(.footnote.weight(.semibold))
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background(.ultraThinMaterial, in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Page options")
+            .accessibilityHint(showingOptions ? "Close page options" : "Show page options")
+            .accessibilityValue(page.host() ?? "")
+
+            Spacer(minLength: 0)
+
+            if model.canGoBack {
+                Color.clear.frame(width: 38, height: 38).allowsHitTesting(false)
+            }
+            Button {
+                showingOptions = false
                 model.reload()
             } label: {
                 Image(systemName: "arrow.clockwise")
@@ -337,4 +481,51 @@ struct InAppBrowser: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("browser-controls")
     }
+
+    // An overlay leaves the domain button in place and tappable, even when
+    // WebKit has redirected or the source post is folded down to one row.
+    private func pageOptions(_ page: URL) -> some View {
+        let rows = VStack(spacing: 0) {
+            pageAction("Share", icon: "square.and.arrow.up") { sharePage = BrowserShare(url: page) }
+            pageAction("Open in browser", icon: "globe") { UIApplication.shared.open(page) }
+            pageAction("Copy link", icon: "doc.on.doc") { UIPasteboard.general.url = page }
+        }
+        .padding(.vertical, 8)
+        .fixedSize(horizontal: false, vertical: true)
+        return ViewThatFits(in: .vertical) {
+            rows
+            ScrollView { rows }
+        }
+        .frame(maxWidth: 260)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .shadow(color: .black.opacity(0.16), radius: 14, y: 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("browser-page-options")
+        .accessibilityAction(.escape) { showingOptions = false }
+    }
+
+    private func pageAction(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            showingOptions = false
+            action()
+        } label: {
+            Label(title, systemImage: icon)
+                .padding(.horizontal, 22)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct BrowserShare: Identifiable, UIViewControllerRepresentable {
+    let url: URL
+    nonisolated var id: URL { url }
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

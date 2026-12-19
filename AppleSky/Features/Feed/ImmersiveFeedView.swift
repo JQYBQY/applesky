@@ -1,13 +1,46 @@
 import UIKit
 import SwiftUI
 
-/// The right pane of `HomePager` (swipe left from the feed): Flow — one post at a time, full
-/// screen, swipe down for the next (TikTok-style paging).
-///
-/// It borrows the feed's own `FeedStore`, so the posts, filters and pagination are exactly
-/// the ones in the middle pane — swiping back lands on the same feed, and paging here keeps
-/// loading the same source.
-///
+/// Use the scroll view's projected travel, which includes flick velocity. A short
+/// intentional swipe should move one post without needing to drag half the screen.
+struct FlowPaging: ScrollTargetBehavior {
+    static func reservesVerticalSwipe(x: CGFloat, y: CGFloat) -> Bool {
+        abs(y) > 0 && abs(x) < abs(y) * 1.5
+    }
+
+    func properties(context: PropertiesContext) -> Properties {
+        PagingScrollTargetBehavior().properties(context: context)
+    }
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        let start = context.originalTarget.rect.minY
+        let proposed = target.rect.minY
+        let height = context.containerSize.height
+        PagingScrollTargetBehavior().updateTarget(&target, context: context)
+        if let y = Self.destination(start: start, proposed: proposed, height: height,
+                                    contentHeight: context.contentSize.height) {
+            target.rect.origin.y = y
+        }
+    }
+
+    static func destination(start: CGFloat, proposed: CGFloat, height: CGFloat,
+                            contentHeight: CGFloat) -> CGFloat? {
+        guard height > 0, contentHeight > height else { return nil }
+        let travel = proposed - start
+        guard abs(travel) >= min(72, height * 0.12) else { return nil }
+        let page = (start / height).rounded()
+        let next = page + (travel > 0 ? 1 : -1)
+        return min(max(0, next * height), contentHeight - height)
+    }
+
+    static func nextID<Item: Identifiable>(after source: Item.ID, in items: [Item]) -> Item.ID? {
+        guard let index = items.firstIndex(where: { $0.id == source }),
+              items.indices.contains(index + 1) else { return nil }
+        return items[index + 1].id
+    }
+}
+
+/// Flow pages vertically through full-screen posts. Swipe left from Home to enter.
 /// The pager runs edge to edge under the notch. Only the back button and the post menu are
 /// fixed to the screen corners; the caption, author row and action pills belong to each
 /// page, so they travel with the post as you swipe up and down.
@@ -21,6 +54,7 @@ struct ImmersiveFeedPane: View {
     /// True while the comments are open, so Home can hold its swiping and hide the tab bar —
     /// and set back to false by Home to close them when it moves away.
     @Binding var commentsOpen: Bool
+    @Binding var showingFeeds: Bool
     /// Swipe back to the feed pane.
     let close: () -> Void
     /// Flow's own feeds changed: the pager decides which store it reads from now.
@@ -30,20 +64,29 @@ struct ImmersiveFeedPane: View {
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
     @State private var interactions = InteractionStore.shared
+    @State private var pagerMoving = false
+    var preload = MediaPreloader()
+    @State private var pendingAdvance: String?
     @State private var commentsFor: PostView?
-    @State private var lightbox: PostMedia?
-    /// Which image the lightbox opens on — the one you were looking at.
-    @State private var lightboxStart = 0
-    @State private var showingFeeds = false
+    @State private var sheetPosition = ReelSheetPosition()
+    @State private var lightbox: LightboxSelection?
     @State private var saveToast: String?
 
     private var items: [FeedViewPost] { store.shownItems }
 
     private var current: PostView? {
-        items.first { $0.id == currentId }?.post ?? items.first?.post
+        store.shownItem(id: currentId)?.post ?? items.first?.post
+    }
+
+    private var upcomingVideo: URL? {
+        guard isActive, !settings.textOnly, commentsFor == nil, !showingFeeds,
+              NetworkMonitor.shared.canPreloadVideo,
+              let id = currentId ?? items.first?.id, let index = store.positions.byID[id] else { return nil }
+        return ReelPreload.playlist(after: index, in: items, allowSensitive: settings.nsfw == .nsfw)
     }
 
     var body: some View {
+        let next = upcomingVideo
         GeometryReader { geo in
             let screenHeight = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
             // With the comments open, the post keeps the top of the screen at this height.
@@ -58,44 +101,32 @@ struct ImmersiveFeedPane: View {
                       compactMediaHeight: compactMediaHeight)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .onChange(of: preload.trigger(index: currentId.flatMap { store.positions.byID[$0] } ?? 0,
+                                          count: items.count, width: geo.size.width, layout: .reels,
+                                          enabled: isActive && commentsFor == nil && !showingFeeds), initial: true) { _, trigger in
+                let page = items
+                guard trigger?.count == page.count else { preload.stop(); return }
+                preload.update(trigger) { page[$0].post }
+            }
+            .onDisappear { preload.stop() }
             .sheet(item: $commentsFor, onDismiss: {
                 // Binding is already nil; keep Home's tab-bar flag in sync if dismiss was a swipe.
                 commentsOpen = false
+                sheetPosition.top = nil
             }) { post in
-                PresentedThread(post: post)
-                    .presentationDetents([.height(commentsHeight), .large])
-                    .presentationDragIndicator(.visible)
-                    // List scrolls first; at the top, the system sheet takes the pull to dismiss.
-                    .presentationContentInteraction(.scrolls)
-                    // Tap the shrunken post above to close, Instagram-style.
-                    .presentationBackgroundInteraction(.enabled(upThrough: .height(commentsHeight)))
-                    .presentationCornerRadius(18)
-                    .presentationBackground {
-                        UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18)
-                            .fill(Color(white: 0.11))
-                            .ignoresSafeArea()
-                    }
-                    .environment(\.colorScheme, .dark)
+                PostCommentsSheet(post: post, initial: .height(commentsHeight), position: sheetPosition)
             }
         }
         .background(.black)
-        .overlay(alignment: .topLeading) {
-            closeButton
-                .opacity(commentsFor == nil ? 1 : 0)
-                .allowsHitTesting(commentsFor == nil)
-        }
-        .overlay(alignment: .topTrailing) {
-            topTrailingChrome
-                .opacity(commentsFor == nil ? 1 : 0)
-                .allowsHitTesting(commentsFor == nil)
-        }
-        // The same feed button as the grid, between the back button and the post's menu.
         .overlay(alignment: .top) {
-            FeedPickerButton(isOpen: $showingFeeds, channel: .onePost)
-                .frame(maxWidth: 180)
-                .padding(.top, 6)
-                .opacity(commentsFor == nil ? 1 : 0)
-                .allowsHitTesting(commentsFor == nil)
+            HStack(alignment: .top, spacing: 0) {
+                closeButton
+                Spacer(minLength: 0)
+                topTrailingChrome
+            }
+            .homeSideControls()
+            .opacity(commentsFor == nil ? 1 : 0)
+            .allowsHitTesting(commentsFor == nil)
         }
         .overlay(alignment: .top) { feedPanelLayer }
         .overlay(alignment: .bottom) { saveToastBanner }
@@ -106,49 +137,58 @@ struct ImmersiveFeedPane: View {
         .onChange(of: commentsOpen) { _, open in
             if !open, commentsFor != nil { closeComments() }
         }
-        .fullScreenCover(item: $lightbox) { MediaLightbox(media: $0, startIndex: lightboxStart) }
+        .fullScreenCover(item: $lightbox) { MediaLightbox($0) }
+        .task(id: pagerMoving ? nil : next) {
+            // Wait out a fast swipe and let the new foreground player claim
+            // its warmed item before recycling the previous reservation.
+            guard !pagerMoving else { return }
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            guard !Task.isCancelled, !pagerMoving else { return }
+            VideoWarmup.shared.prepareNextReel(next)
+        }
+        .task(id: pendingAdvance) {
+            guard let source = pendingAdvance else { return }
+            await advanceFlow(from: source)
+            if !Task.isCancelled, pendingAdvance == source { pendingAdvance = nil }
+        }
         .onChange(of: currentId) { old, new in
+            if pendingAdvance != new { pendingAdvance = nil }
+            guard isActive else { return }
             // Read means read: the post you just paged away from, never the one in front of you.
-            if let old, let left = items.first(where: { $0.id == old }) {
+            if let old, let left = store.shownItem(id: old) {
                 settings.markSeen(left.post.uri)
+                session.viewedSubscription(left.post.uri)
             }
-            guard let new, let idx = items.firstIndex(where: { $0.id == new }) else { return }
+            guard let new, let idx = store.positions.byID[new] else { return }
             if idx >= items.count - 10 { Task { await store.loadMore() } }
         }
     }
 
     @MainActor
-    private func advanceFlowAfterGestures() async {
-        // Video can hit the end while the reader is still holding 2× or scrubbing — wait
-        // those out so we don't drop the advance. Cap the wait so a stuck boost/scrub flag
-        // can't park autoscroll forever.
+    private func advanceFlow(from source: String) async {
+        // A clip can finish during a manual swipe or seek. Never advance the next clip
+        // because the previous one ended, including after waiting for another page.
+        func stillCurrent() -> Bool {
+            let video = !settings.textOnly && PostMedia.source(current?.embed)?.playlistURL != nil
+            return !Task.isCancelled && (video ? settings.videoAutoscroll : settings.flowAutoscroll)
+                && isActive && commentsFor == nil && !showingFeeds
+                && (currentId ?? items.first?.id) == source
+        }
+        func busy() -> Bool {
+            let playback = ActiveVideo.shared.playback
+            return pagerMoving || playback?.scrubbing == true || playback?.boosting == true
+        }
         let deadline = ContinuousClock.now + .seconds(2)
-        while let playback = ActiveVideo.shared.playback, playback.scrubbing || playback.boosting {
-            if Task.isCancelled || !settings.flowAutoscroll || !isActive || commentsFor != nil { return }
-            if ContinuousClock.now >= deadline { break }
-            try? await Task.sleep(for: .milliseconds(100))
+        while busy() {
+            guard stillCurrent(), ContinuousClock.now < deadline else { return }
+            try? await Task.sleep(for: .milliseconds(75))
         }
-        await advanceFlow()
-    }
-
-    @MainActor
-    private func advanceFlow() async {
-        guard settings.flowAutoscroll, isActive, commentsFor == nil else { return }
-        if let playback = ActiveVideo.shared.playback, playback.scrubbing || playback.boosting {
-            return
-        }
-        guard let id = currentId, let idx = items.firstIndex(where: { $0.id == id }) else { return }
-        let next = idx + 1
-        if next < items.count {
-            withAnimation(.easeInOut(duration: 0.35)) { currentId = items[next].id }
-            return
-        }
-        // End of what's loaded — pull more and move if anything arrived.
-        await store.loadMore()
-        guard settings.flowAutoscroll, isActive, commentsFor == nil else { return }
-        if next < store.shownItems.count {
-            withAnimation(.easeInOut(duration: 0.35)) { currentId = store.shownItems[next].id }
-        }
+        guard stillCurrent(), let index = store.positions.byID[source] else { return }
+        if index == items.count - 1 { await store.loadMore() }
+        guard stillCurrent(), !busy(), let refreshed = store.positions.byID[source],
+              items.indices.contains(refreshed + 1) else { return }
+        let next = items[refreshed + 1].id
+        withAnimation(.easeInOut(duration: 0.35)) { currentId = next }
     }
 
     /// Opening comments uses the system sheet animation.
@@ -185,46 +225,51 @@ struct ImmersiveFeedPane: View {
     /// `bottomInset` is the pane's safe area — the pager itself ignores it, so a video's
     /// control bar has to paint its own black down to the bottom of the screen.
     private func pager(bottomInset: CGFloat, topInset: CGFloat, compactMediaHeight: CGFloat) -> some View {
-        ScrollView(.vertical) {
+        let pageItems = items
+        let mixing = settings.isMixingFeeds(for: .onePost)
+        return ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
-                ForEach(items) { item in
+                ForEach(pageItems) { item in
                     ImmersivePostPage(item: item,
                                       // Only the on-screen post — not every lazy neighbor — owns
                                       // players, friend fetches, and autoscroll. Fall back to the
                                       // first item until scrollPosition has a current id.
-                                      isActive: isActive && item.id == (currentId ?? items.first?.id),
+                                      isActive: isActive && item.id == (currentId ?? pageItems.first?.id),
                                       bottomInset: bottomInset,
                                       compact: commentsFor?.uri == item.post.uri,
                                       compactMediaHeight: compactMediaHeight,
+                                      sheetPosition: sheetPosition,
                                       topInset: topInset,
-                                      feedSource: settings.isMixingFeeds(for: .onePost) ? store.source(of: item) : nil,
+                                      feedSource: mixing ? store.source(of: item) : nil,
                                       flowAutoscroll: settings.flowAutoscroll,
                                       openLightbox: { media, index in
-                                          lightboxStart = index
-                                          lightbox = media
+                                          session.viewedSubscription(item.post.uri)
+                                          lightbox = LightboxSelection(media, start: index)
                                       },
                                       openComments: { post in
+                                          sheetPosition.top = nil
                                           commentsFor = post
                                       },
-                                      onFlowAdvance: {
-                                          Task { await advanceFlowAfterGestures() }
-                                      },
+                                      closeComments: closeComments,
+                                      onFlowAdvance: { pendingAdvance = item.id },
                                       leave: leave)
                         .containerRelativeFrame([.horizontal, .vertical])
                         .id(item.id)
                 }
             }
+            .environment(\.loadedThreadRoots, store.positions.roots)
             .scrollTargetLayout()
         }
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $currentId)
+        .environment(\.profileVideos, store.videoSource)
+        .scrollTargetBehavior(FlowPaging())
+        .scrollPosition(id: $currentId, anchor: .center)
+        .onScrollPhaseChange { _, phase in pagerMoving = phase != .idle }
         // Reading comments, not paging: the post above them stays put.
-        .scrollDisabled(commentsFor != nil)
+        .scrollDisabled(commentsFor != nil || (isActive && OnePostImages.shared.zoomedURI != nil))
         .scrollIndicators(.hidden)
         .ignoresSafeArea()
-        // Pull down on the first post for a fresh feed, same as the masonry pane —
-        // and hide anything already read, matching Home.
-        .refreshable { await store.refresh(hidingRead: true) }
+        // Respect the same read filter as Home without toggling it for both panes.
+        .refreshable { await store.refresh() }
         .overlay {
             if items.isEmpty {
                 ContentUnavailableView("Nothing to show", systemImage: "rectangle.portrait")
@@ -250,36 +295,40 @@ struct ImmersiveFeedPane: View {
         .padding(.leading, 14)
         .padding(.top, 6)
         .accessibilityLabel("Close Flow")
+        .accessibilityValue(currentId.flatMap { id in
+            store.positions.byID[id].map { "Post \($0 + 1)" }
+        } ?? "Post 1")
     }
 
     /// Image counter and the post's menu, the way X keeps "···" opposite the back button.
     @ViewBuilder
     private var topTrailingChrome: some View {
         HStack(spacing: 8) {
-            if let media = current.flatMap(PostMedia.from), media.items.count > 1 {
-                Text("\(OnePostImages.shared.position(for: current?.uri) + 1)/\(media.items.count)")
+            if !settings.textOnly, let media = PostMedia.source(current?.embed), media.count > 1 {
+                Text("\(OnePostImages.shared.position(for: current?.uri) + 1)/\(media.count)")
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
                     .background(.ultraThinMaterial, in: Capsule())
             }
             if let post = current {
+                let visible = interactions.currentVersion(of: post)
                 Menu {
-                    PostContextMenu(post: post)
-                    if PostMedia.from(post)?.isVideo == true {
+                    PostContextMenu(post: visible, compact: true, showWatch: true, beforeLogin: close)
+                    if PostMedia.source(visible.embed)?.isVideo == true {
                         Divider()
-                        VideoSaveMenu(post: post, toast: $saveToast)
+                        VideoSaveMenu(post: visible, toast: $saveToast)
                     }
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
+                    Image(systemName: "ellipsis").rotationEffect(.degrees(90))
+                        .font(.body.weight(.semibold)).foregroundStyle(.white)
                         .frame(width: 40, height: 40)
-                        .contentShape(Circle())
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .menuOrder(.fixed)
                 .accessibilityLabel("More")
+                .accessibilityIdentifier("flow-more")
             }
         }
         .padding(.trailing, 14)
@@ -308,8 +357,115 @@ struct ImmersiveFeedPane: View {
     }
 }
 
+/// Shared by Timeline, Photos and Reels. Only Reels needs live sheet tracking
+/// and an interactive picture above the first detent.
+struct PostCommentsSheet: View {
+    let post: PostView
+    var initial: PresentationDetent = .fraction(0.6)
+    var position: ReelSheetPosition? = nil
+
+    var body: some View {
+        PresentedThread(post: post)
+            .presentationDetents([initial, .large])
+            .presentationDragIndicator(.visible)
+            .presentationContentInteraction(.scrolls)
+            .presentationBackgroundInteraction(position == nil ? .disabled : .enabled(upThrough: initial))
+            .presentationCornerRadius(18)
+            .presentationBackground {
+                UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18)
+                    .fill(Color(white: 0.11))
+                    .background {
+                        if let position { ReelSheetProbe(position: position).allowsHitTesting(false) }
+                    }
+                    .ignoresSafeArea()
+            }
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+@MainActor @Observable
+final class ReelSheetPosition {
+    var top: CGFloat?
+}
+
+/// Keep per-frame measurements local to the one media viewport, outside the pager.
+private struct ReelMediaFrame: ViewModifier {
+    let compact: Bool
+    let position: ReelSheetPosition
+    let topInset: CGFloat
+    let initial: CGFloat
+    let height: CGFloat
+
+    func body(content: Content) -> some View {
+        let available = compact ? ReelLayout.mediaHeight(sheetTop: position.top, topInset: topInset,
+                                                          initial: initial, height: height) : height
+        content.frame(height: available).clipped().padding(.top, compact ? topInset : 0)
+    }
+}
+
+/// A native sheet changes position without changing its SwiftUI layout size.
+/// Read its presentation layer during the drag and until the spring settles.
+private struct ReelSheetProbe: UIViewRepresentable {
+    let position: ReelSheetPosition
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) { view.position = position }
+    static func dismantleUIView(_ view: Probe, coordinator: ()) { view.stop() }
+
+    final class Probe: UIView {
+        weak var position: ReelSheetPosition?
+        private var link: CADisplayLink?
+        private var lastMove: CFTimeInterval = 0
+        private var followingSpring = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(measure))
+            self.link = link
+            // Native grabber drags can run outside the scroll view's tracking mode.
+            link.add(to: .main, forMode: .common)
+            followSpring(link)
+        }
+
+        func stop() {
+            link?.invalidate()
+            link = nil
+            followingSpring = false
+        }
+
+        private func followSpring(_ link: CADisplayLink) {
+            lastMove = CACurrentMediaTime()
+            if !followingSpring {
+                link.preferredFrameRateRange = .default
+                followingSpring = true
+            }
+        }
+
+        @objc private func measure() {
+            guard let window, let position, let link, bounds.height > 0 else { return }
+            let y: CGFloat
+            if let layer = layer.presentation(), let root = window.layer.presentation() {
+                y = layer.convert(.zero as CGPoint, to: root).y
+            } else {
+                y = convert(.zero as CGPoint, to: window).y
+            }
+            guard y.isFinite else { return }
+            if position.top.map({ abs($0 - y) >= 0.25 }) ?? true {
+                position.top = y
+                followSpring(link)
+            } else if followingSpring && CACurrentMediaTime() - lastMove > 0.35 {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
+                followingSpring = false
+            }
+        }
+    }
+}
+
 /// A single full-screen post: media centred on a blurred backdrop, or the text on its own.
 private struct ImmersivePostPage: View {
+    @Environment(\.loadedThreadRoots) private var threadRoots
     let item: FeedViewPost
     /// True only for the post currently on screen *and* while Flow is the visible pane —
     /// neighbors in the lazy pager must not spin up players, network, or autoscroll timers.
@@ -321,13 +477,15 @@ private struct ImmersivePostPage: View {
     var compact = false
     /// The post's height while compact, and the notch it sits below.
     var compactMediaHeight: CGFloat = 0
+    let sheetPosition: ReelSheetPosition
     var topInset: CGFloat = 0
     /// Which feed in Home's mix this post came from; nil outside a mix.
     var feedSource: FeedSource? = nil
-    /// Flow autoscroll is on: videos play once then advance; stills dwell then advance.
+    /// Autoscroll for photos and text is independent of video autoplay.
     var flowAutoscroll = false
     let openLightbox: (PostMedia, Int) -> Void
     let openComments: (PostView) -> Void
+    let closeComments: () -> Void
     var onFlowAdvance: () -> Void = {}
     /// Leaves the pane, optionally pushing a destination on the Home stack.
     let leave: (Destination?) -> Void
@@ -345,7 +503,12 @@ private struct ImmersivePostPage: View {
     @State private var replyToFriend: FriendEngagement?
     /// Profile to open after the bubble reply bar closes.
     @State private var pendingBubbleProfile: String?
-    @State private var keyboard = KeyboardBackdrop()
+
+    private struct EngagementRequest: Equatable {
+        let uri: String
+        let viewer: String?
+        let generation: Int
+    }
 
     /// How long Flow holds on an image or text post before autoscroll moves on.
     private static let stillDwell: Duration = .seconds(4)
@@ -355,23 +518,23 @@ private struct ImmersivePostPage: View {
     private static let gap: CGFloat = 8
     /// The player paints its black backing down to the top of the bottom bar.
     private var playerInset: CGFloat { bottomInset }
-    /// Where the caption block starts from — clear of the video's control bar when there is one.
-    private var overlayBottom: CGFloat {
-        playerInset + Self.gap + (showingPlayer ? MinimalVideoPlayer.barHeight : 0)
-    }
 
-    private var post: PostView { item.post }
-    private var media: PostMedia? { PostMedia.from(post) }
+    private var post: PostView { InteractionStore.shared.currentVersion(of: item.post) }
+    @State private var mediaCache = PostMediaCache()
+    private var media: PostMedia? { settings.textOnly ? nil : mediaCache.media(for: post) }
+    private var displayedText: String { post.displayText(textOnly: settings.textOnly) }
     private var blurred: Bool { settings.nsfw == .blurred && ContentLabels.isNsfw(post) && !revealed }
-    /// A live player owns this page's taps: the controls have to answer immediately, and a
-    /// pending double tap would hold the first one back.
-    private var showingPlayer: Bool {
-        isActive && !blurred && media?.items.first?.isVideo == true
-            && media?.items.first?.playlistURL != nil
-    }
 
     var body: some View {
-        GeometryReader { geo in
+        // Build the gallery once for the picture, caption and player controls.
+        // Selection only controls playback, never layout.
+        let media = self.media
+        let hasVideoControls = !blurred && media?.items.first?.playlistURL != nil
+        let zoomed = isActive && OnePostImages.shared.zoomedURI == post.uri
+        let runTimer = isActive && flowAutoscroll && !hasVideoControls && !blurred
+            && !compact && !zoomed && replyToFriend == nil
+        let overlayBottom = playerInset + Self.gap + (hasVideoControls ? MinimalVideoPlayer.barHeight : 0)
+        return GeometryReader { geo in
             ZStack(alignment: .bottom) {
                 Color.black
                 Group {
@@ -383,8 +546,8 @@ private struct ImmersivePostPage: View {
                 }
                 // With the comments open the post shrinks into the top of the screen — the whole
                 // picture, still playing — so you can keep watching while you read.
-                .frame(height: compact ? compactMediaHeight : geo.size.height)
-                .padding(.top, compact ? topInset : 0)
+                .modifier(ReelMediaFrame(compact: compact, position: sheetPosition, topInset: topInset,
+                                         initial: compactMediaHeight, height: geo.size.height))
                 .frame(maxHeight: .infinity, alignment: .top)
 
                 Group {
@@ -402,28 +565,47 @@ private struct ImmersivePostPage: View {
                             .padding(.bottom, 2)
                         }
                         if let feedSource { feedTag(feedSource) }
+                        if let context = item.threadContext(roots: threadRoots) {
+                            Button {
+                                leave(.post(uri: context.parentURI ?? post.uri))
+                            } label: {
+                                FeedThreadLabel(context: context, overMedia: true)
+                                    .shadow(color: .black, radius: 2)
+                            }
+                            .buttonStyle(.plain)
+                        }
                         authorRow
-                        caption
+                        caption(hasMedia: media != nil)
                         actionBar
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, overlayBottom)
                 }
-                .opacity(compact ? 0 : 1)
-                .allowsHitTesting(!compact)
+                .opacity(compact || zoomed ? 0 : 1)
+                .allowsHitTesting(!compact && !zoomed)
             }
+            .modifier(ReelZoomGesture(uri: post.uri, media: media, video: hasVideoControls,
+                                      active: isActive && !blurred, compact: compact,
+                                      size: geo.size, topInset: topInset, bottomInset: playerInset,
+                                      sheet: sheetPosition, initial: compactMediaHeight))
         }
         .clipped()
-        .doubleTapToLike(post, heartSize: 96, enabled: !blurred && !showingPlayer)
-        .task(id: "\(post.uri)-\(isActive)-\(session.activeDid ?? "")") {
+        .doubleTapToLike(post, heartSize: 96, enabled: !blurred && !hasVideoControls && !zoomed)
+        .task(id: isActive ? EngagementRequest(uri: post.uri, viewer: session.activeDid, generation: session.generation) : nil) {
             guard isActive, session.isLoggedIn else {
                 friendBubbles = []
                 return
             }
-            friendBubbles = await FriendEngagements.load(for: post, session: session)
+            // Let the video start first. Fast swipes cancel this page's task
+            // before it fetches up to 200 profiles for the friend bubbles.
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            guard !Task.isCancelled, isActive else { return }
+            let friends = await FriendEngagements.load(for: post, session: session)
+            guard !Task.isCancelled, isActive else { return }
+            friendBubbles = friends
         }
-        .task(id: "\(post.uri)-\(isActive)-\(flowAutoscroll)-\(compact)-\(revealed)-\(replyToFriend?.id ?? "")") {
-            await runStillsAutoscroll()
+        .task(id: runTimer ? post.uri : nil) {
+            if runTimer { await runStillsAutoscroll() }
         }
         .onChange(of: isActive) { _, active in
             // Leaving the post and coming back should bring the bubbles back.
@@ -442,14 +624,13 @@ private struct ImmersivePostPage: View {
         }
         .overlay(alignment: .bottom) {
             if let friend = replyToFriend {
-                FriendBubbleReplyBar(friend: friend, post: post,
+                FriendBubbleReplyBar(friend: friend, post: post, bottomInset: bottomInset,
                                      onOpenProfile: {
                                          pendingBubbleProfile = friend.profile.did
                                          closeBubbleReply()
                                      },
                                      onClose: closeBubbleReply,
                                      onSent: {})
-                    .padding(.bottom, keyboard.height > 0 ? keyboard.height : bottomInset)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -467,10 +648,6 @@ private struct ImmersivePostPage: View {
 
     /// Images and text: wait a beat, then ask Flow to move on. Videos use `onEnded` instead.
     private func runStillsAutoscroll() async {
-        guard flowAutoscroll, isActive, !compact, replyToFriend == nil, !blurred else { return }
-        let isVideo = media?.items.first?.isVideo == true && media?.items.first?.playlistURL != nil
-        if isVideo { return }
-
         var waited: Duration = .zero
         while waited < Self.stillDwell {
             if Task.isCancelled || !flowAutoscroll || !isActive || compact || replyToFriend != nil { return }
@@ -495,8 +672,8 @@ private struct ImmersivePostPage: View {
 
 
     @ViewBuilder
-    private var caption: some View {
-        if !post.text.isEmpty, PostMedia.from(post) != nil {
+    private func caption(hasMedia: Bool) -> some View {
+        if hasMedia, !post.text.isEmpty {
             // Rich text, so mentions, links and tags in a caption are tappable like anywhere else.
             PostTextView(text: post.text, facets: post.record?.facets,
                          lineLimit: expandedCaption ? 12 : 3, font: .footnote, sourcePost: post,
@@ -519,6 +696,7 @@ private struct ImmersivePostPage: View {
                     AvatarView(url: post.author.avatar, size: 32)
                     VStack(alignment: .leading, spacing: 0) {
                         AuthorNameView(author: post.author, font: .subheadline.weight(.semibold))
+                        if post.editedAt != nil { Text("Edited").font(.caption) }
                         Text("@\(post.author.handle) · \(relativeTime(post.record?.createdAt ?? post.indexedAt))")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.7))
@@ -559,11 +737,10 @@ private struct ImmersivePostPage: View {
         .accessibilityLabel("Follow \(author.handle)")
     }
 
-    /// Comment · repost · quotes · like left-aligned; bookmark · share on the trailing edge.
     /// Comment opens the sheet with the full text and replies — no inline reply field here.
     private var actionBar: some View {
         PostActionCluster(post: post, onReply: { openComments(post) },
-                          beforeLogin: { leave(nil) }, pills: true)
+                          beforeLogin: { leave(nil) }, pills: true, showsMore: false)
     }
 
     @ViewBuilder
@@ -583,46 +760,42 @@ private struct ImmersivePostPage: View {
                         .opacity(0.5)
                 }
 
-                if first.isVideo, isActive, !blurred, let playlist = first.playlistURL {
+                if first.isVideo, !blurred, let playlist = first.playlistURL {
                     // Videos are the thing you came to watch here, so they get the full
                     // player: scrub, speed, mute, full screen. It takes the whole page
                     // and pins its control bar along the bottom of the screen, with the
                     // caption and pills lifted clear of it. No tap-to-lightbox over the
                     // picture — that tap belongs to the controls.
-                    MinimalVideoPlayer(url: playlist, aspect: first.aspect,
+                    MinimalVideoPlayer(url: playlist, aspect: first.aspect, playbackEnabled: isActive,
                                        post: post, posterURL: first.thumbURL,
                                        bottomInset: compact ? 0 : playerInset, fillsHeight: true,
                                        // Safe area + feed-picker pad (6) + height (40) + gap.
                                        boostTopInset: topInset + 56,
-                                       showsStageControls: false,
-                                       loops: !flowAutoscroll,
-                                       onEnded: flowAutoscroll ? onFlowAdvance : nil,
-                                       exitFlow: { leave(nil) })
+                                       onEnded: onFlowAdvance, collapseCaption: (compact || expandedCaption) ? {
+                                           if compact { closeComments() }
+                                           withAnimation(.snappy) { expandedCaption = false }
+                                       } : nil)
                         .frame(width: geo.size.width, height: geo.size.height)
                 } else if media.items.count > 1, !first.isVideo {
                     OnePostCarousel(postUri: post.uri, items: media.items, size: geo.size,
-                                    blurred: blurred) { index in
-                        if !blurred { openLightbox(media, index) }
+                                    blurred: blurred, active: isActive) { index in
+                        if !blurred && OnePostImages.shared.zoomedURI == nil { openLightbox(media, index) }
                     }
+                    .modifier(ReelPictureTransform())
                 } else {
                     Group {
                         if first.isVideo {
                             CachedImage(url: first.thumbURL, targetWidth: geo.size.width)
                         } else {
-                            ZStack {
-                                // The feed already decoded this thumbnail, so the post is on
-                                // screen the instant you arrive; the full size fades in over it.
-                                CachedImage(url: first.thumbURL, targetWidth: geo.size.width,
-                                            contentMode: .fit)
-                                CachedImage(url: first.fullURL ?? first.thumbURL,
-                                            targetWidth: geo.size.width * 2, contentMode: .fit,
-                                            showsPlaceholder: false)
-                            }
+                            ReelPhoto(item: first, width: geo.size.width, active: isActive && !blurred)
                         }
                     }
                     .frame(width: min(geo.size.width, height * aspect), height: height)
                     .blur(radius: blurred ? 40 : 0)
-                    .onTapGesture { if !blurred { openLightbox(media, 0) } }
+                    .onTapGesture {
+                        if !blurred && OnePostImages.shared.zoomedURI == nil { openLightbox(media, 0) }
+                    }
+                    .modifier(ReelPictureTransform())
                 }
 
                 if blurred {
@@ -649,8 +822,8 @@ private struct ImmersivePostPage: View {
     /// post screen has all of it.
     private var textOnlyLayer: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if !post.text.isEmpty {
-                PostTextView(text: post.text, facets: post.record?.facets,
+            if !displayedText.isEmpty {
+                PostTextView(text: displayedText, facets: post.record?.facets,
                              lineLimit: post.embed?.quotedRecord == nil ? 14 : 6,
                              font: .title3, sourcePost: post,
                              translationID: post.uri, translationLangs: post.record?.langs)
@@ -659,7 +832,7 @@ private struct ImmersivePostPage: View {
             }
             if let quoted = post.embed?.quotedRecord {
                 QuotedPostCard(record: quoted)
-            } else if let external = post.embed?.external {
+            } else if let external = post.embed?.external, !PostMedia.isGifExternal(external.uri) {
                 ExternalLinkCard(external: external, sourcePost: post)
             }
         }
@@ -693,6 +866,7 @@ private struct ImmersivePostPage: View {
 final class OnePostImages {
     static let shared = OnePostImages()
 
+    var zoomedURI: String?
     private var positions: [String: Int] = [:]
 
     func position(for uri: String?) -> Int {
@@ -704,6 +878,107 @@ final class OnePostImages {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var reelTransform = VideoZoom()
+}
+
+/// The image or video scales independently of the control bar and captions.
+struct ReelPictureTransform: ViewModifier {
+    @Environment(\.reelTransform) private var transform
+
+    func body(content: Content) -> some View {
+        content.scaleEffect(transform.scale).offset(transform.offset)
+    }
+}
+
+private struct ReelZoomGesture: ViewModifier {
+    let uri: String
+    let media: PostMedia?
+    let video: Bool
+    let active: Bool
+    let compact: Bool
+    let size: CGSize
+    let topInset: CGFloat
+    let bottomInset: CGFloat
+    let sheet: ReelSheetPosition
+    let initial: CGFloat
+    @State private var zoom = VideoZoom()
+    @State private var pinching = false
+    @GestureState private var translation: CGSize = .zero
+
+    func body(content: Content) -> some View {
+        let h = compact ? ReelLayout.mediaHeight(sheetTop: sheet.top, topInset: topInset,
+                                                  initial: initial, height: size.height) : size.height
+        let controls = video ? MinimalVideoPlayer.barHeight + (compact ? 0 : bottomInset) : 0
+        let viewport = CGSize(width: size.width, height: max(0, h - controls))
+        let index = (media?.items.count ?? 0) > 1 ? OnePostImages.shared.position(for: uri) : 0
+        let aspect = media.flatMap { $0.items.indices.contains(index) ? $0.items[index].aspect : nil } ?? 1
+        let visible = zoom.panned(by: pinching ? .zero : translation, in: viewport, aspect: aspect)
+        let enabled = active && media != nil && viewport.height > 0
+        let engaged = enabled && (pinching || zoom.scale > 1)
+        content
+            .environment(\.reelTransform, visible)
+            .gesture(VideoPinch(zoom: $zoom, pinching: $pinching, size: viewport,
+                                aspect: aspect, topInset: compact ? topInset : 0, enabled: enabled))
+            .simultaneousGesture(DragGesture(minimumDistance: 6)
+                .updating($translation) { value, delta, _ in delta = value.translation }
+                .onEnded { value in
+                    if !pinching { zoom = zoom.panned(by: value.translation, in: viewport, aspect: aspect) }
+                }, isEnabled: engaged && !pinching)
+            .overlay(alignment: .top) {
+                if engaged && !pinching {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { zoom = VideoZoom() }
+                    } label: {
+                        Text(String(format: "%.1f×", Double(zoom.scale)))
+                            .font(.caption.bold().monospacedDigit()).foregroundStyle(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(.black.opacity(0.65), in: Capsule())
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(video ? "Reset video zoom" : "Reset image zoom")
+                    .padding(.top, topInset + (compact ? 4 : 56))
+                }
+            }
+            .onChange(of: engaged) { _, on in setZoomed(on) }
+            .onChange(of: viewport) { if zoom.scale != 1 { zoom = VideoZoom() } }
+            .onChange(of: enabled) { if !enabled { reset() } }
+            .onChange(of: index) { reset() }
+            .onDisappear { reset() }
+    }
+
+    private func setZoomed(_ value: Bool) {
+        let images = OnePostImages.shared
+        guard value || images.zoomedURI == uri else { return }
+        images.zoomedURI = value ? uri : nil
+        if video, ActiveVideo.shared.post?.uri == uri { ActiveVideo.shared.playback?.zoomed = value }
+    }
+
+    private func reset() {
+        zoom = VideoZoom()
+        pinching = false
+        setZoomed(false)
+    }
+}
+
+/// Home keeps Reels mounted. Parked pages and neighboring slides need
+/// just a poster, even when several galleries are in the lazy stack.
+private struct ReelPhoto: View {
+    let item: PostMedia.Item
+    let width: CGFloat
+    let active: Bool
+
+    var body: some View {
+        ZStack {
+            CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: width, contentMode: .fit)
+            if active, let full = item.fullURL ?? item.thumbURL {
+                CachedImage(url: full, targetWidth: width * 2, contentMode: .fit, showsPlaceholder: false)
+            }
+        }
+    }
+}
+
 /// Every image in a multi-image post, a screen each, paged natively. Past the first image a
 /// right swipe goes back to the feed, and past the last a left swipe opens the author — the
 /// carousel hands those swipes on rather than keeping them and going nowhere.
@@ -712,6 +987,7 @@ private struct OnePostCarousel: View {
     let items: [PostMedia.Item]
     let size: CGSize
     let blurred: Bool
+    let active: Bool
     let openLightbox: (Int) -> Void
 
     @State private var position: Int?
@@ -720,14 +996,11 @@ private struct OnePostCarousel: View {
     var body: some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                ForEach(items.enumerated(), id: \.offset) { index, item in
                     let aspect = max(0.35, min(item.aspect, 3))
                     let height = min(size.width / aspect, size.height)
-                    ZStack {
-                        CachedImage(url: item.thumbURL, targetWidth: size.width, contentMode: .fit)
-                        CachedImage(url: item.fullURL ?? item.thumbURL, targetWidth: size.width * 2,
-                                    contentMode: .fit, showsPlaceholder: false)
-                    }
+                    ReelPhoto(item: item, width: size.width,
+                              active: active && !blurred && index == (position ?? images.position(for: postUri)))
                     .frame(width: min(size.width, height * aspect), height: height)
                     .frame(width: size.width, height: size.height)
                     .contentShape(Rectangle())
@@ -775,13 +1048,16 @@ private struct OnePostCarousel: View {
     }
 }
 
-/// Lets a swipe heading out past the carousel's first or last image leave the carousel.
-///
-/// A nested scroll view keeps every swipe it could scroll, even at its own end, so the Home
-/// pager behind it never hears about one. The old watcher *began* at the edges and ate the
-/// gesture; this instead stops the carousel's own pan from beginning, so UIKit hands the
-/// swipe to the pager (back to the feed) or to the profile push.
-private struct CarouselEdgeHandoff: UIViewRepresentable {
+/// Never replace UIKit's scroll pan delegate. Our own recognizer wins only
+/// outward drags and can run alongside the containing pager or profile swipe.
+enum AlbumBoundary {
+    static func outward(index: Int, count: Int, x: CGFloat, y: CGFloat) -> Bool {
+        guard count > 0, abs(x) > abs(y) else { return false }
+        return x > 0 ? index <= 0 : index >= count - 1
+    }
+}
+
+struct CarouselEdgeHandoff: UIViewRepresentable {
     let index: Int
     let count: Int
 
@@ -817,94 +1093,59 @@ private struct CarouselEdgeHandoff: UIViewRepresentable {
 }
 
 @MainActor
-final class CarouselEdgeCoordinator: NSObject {
-    var index = 0 {
-        didSet { chain?.index = index }
-    }
-    var count = 1 {
-        didSet { chain?.count = count }
-    }
-
-    /// Held strongly: a gesture recognizer's delegate is weak.
-    private var chain: CarouselPanGate?
+final class CarouselEdgeCoordinator: NSObject, UIGestureRecognizerDelegate {
+    var index = 0
+    var count = 1
     private weak var scroll: UIScrollView?
+    private weak var boundary: UIPanGestureRecognizer?
 
     func install(from probe: UIView) {
-        if let chain {
-            chain.index = index
-            chain.count = count
-            return
-        }
         var ancestor = probe.superview
         while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
-        guard let scroll = ancestor as? UIScrollView else { return }
-        scroll.bounces = false
-        scroll.alwaysBounceHorizontal = false
-        let gate = CarouselPanGate()
-        gate.original = scroll.panGestureRecognizer.delegate
-        gate.index = index
-        gate.count = count
-        scroll.panGestureRecognizer.delegate = gate
-        chain = gate
+        guard let scroll = ancestor as? UIScrollView, scroll !== self.scroll else { return }
+        remove()
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(observe(_:)))
+        pan.delegate = self
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
         self.scroll = scroll
+        scroll.addGestureRecognizer(pan)
+        boundary = pan
     }
 
     func remove() {
-        if let scroll, let chain, scroll.panGestureRecognizer.delegate === chain {
-            scroll.panGestureRecognizer.delegate = chain.original
-        }
-        chain = nil
+        if let boundary { boundary.view?.removeGestureRecognizer(boundary) }
+        boundary = nil
         scroll = nil
     }
-}
 
-/// Forwards SwiftUI's pan delegate, except at an outward edge — then the pan never
-/// begins, and the swipe belongs to whatever is behind the carousel.
-final class CarouselPanGate: NSObject, UIGestureRecognizerDelegate {
-    weak var original: UIGestureRecognizerDelegate?
-    var index = 0
-    var count = 1
+    @objc private func observe(_ pan: UIPanGestureRecognizer) {
+        // The outer pager drives the motion; never change its offset here.
+    }
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-        if let pan = gesture as? UIPanGestureRecognizer, let view = pan.view {
-            let velocity = pan.velocity(in: view)
-            if abs(velocity.x) > abs(velocity.y) {
-                let scroll = view as? UIScrollView
-                let offset = scroll?.contentOffset.x ?? 0
-                let width = view.bounds.width
-                let content = scroll?.contentSize.width ?? 0
-                let atStart = index <= 0 || offset <= 8
-                let atEnd = index >= count - 1 || offset >= max(0, content - width - 8)
-                if velocity.x > 0 && atStart { return false }
-                if velocity.x < 0 && atEnd { return false }
-            }
-        }
-        return original?.gestureRecognizerShouldBegin?(gesture) ?? true
+        guard let pan = gesture as? UIPanGestureRecognizer, let scroll,
+              !scroll.isDecelerating, scroll.bounds.width > 0 else { return false }
+        let v = pan.velocity(in: scroll)
+        guard AlbumBoundary.outward(index: index, count: count, x: v.x, y: v.y) else { return false }
+        let minX = -scroll.adjustedContentInset.left
+        let maxX = max(minX, scroll.contentSize.width - scroll.bounds.width + scroll.adjustedContentInset.right)
+        return v.x > 0 ? scroll.contentOffset.x <= minX + 2 : scroll.contentOffset.x >= maxX - 2
     }
 
-    func gestureRecognizer(_ g: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        original?.gestureRecognizer?(g, shouldRecognizeSimultaneouslyWith: other) ?? false
-    }
-
-    func gestureRecognizer(_ g: UIGestureRecognizer,
-                           shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
-        original?.gestureRecognizer?(g, shouldRequireFailureOf: other) ?? false
-    }
-
-    func gestureRecognizer(_ g: UIGestureRecognizer,
+    func gestureRecognizer(_ gesture: UIGestureRecognizer,
                            shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        original?.gestureRecognizer?(g, shouldBeRequiredToFailBy: other) ?? false
+        other === scroll?.panGestureRecognizer
     }
 
-    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        original?.gestureRecognizer?(g, shouldReceive: touch) ?? true
+    func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        other !== scroll?.panGestureRecognizer && other.view !== scroll
     }
 }
 
-/// One-post mode's extra save actions: the current frame, the whole video, each with or
-/// without the author's @ burned in. Pause first if you want a specific frame.
-private struct VideoSaveMenu: View {
+/// Capture a frame or download the full video with the posting account’s handle.
+struct VideoSaveMenu: View {
     let post: PostView
     @Binding var toast: String?
 
@@ -919,23 +1160,17 @@ private struct VideoSaveMenu: View {
         } label: {
             Label("Save frame with @\(post.author.handle)", systemImage: "person.crop.rectangle")
         }
-        Button {
-            Task { await saveVideo(withHandle: false) }
-        } label: {
-            Label("Download video", systemImage: "square.and.arrow.down")
-        }
-        Button {
-            Task { await saveVideo(withHandle: true) }
-        } label: {
-            Label("Download video with @\(post.author.handle)", systemImage: "square.and.arrow.down.on.square")
+        if let media = PostDownload(post), case .video = media {
+            Button {
+                Task { await saveVideo(media) }
+            } label: {
+                Label("Download video with @\(post.author.handle)", systemImage: "square.and.arrow.down")
+            }
         }
     }
 
     private func saveFrame(withHandle: Bool) async {
-        // Pause so the playhead (and pixel buffer) settle on the frame the reader wanted.
-        ActiveVideo.shared.playback?.pause()
-        try? await Task.sleep(for: .milliseconds(50))
-        guard let image = await ActiveVideo.shared.playback?.currentFrame() else {
+        guard let image = await ActiveVideo.shared.playback?.currentFrame(pausing: true) else {
             show("Couldn't capture that frame.")
             return
         }
@@ -948,14 +1183,10 @@ private struct VideoSaveMenu: View {
         }
     }
 
-    private func saveVideo(withHandle: Bool) async {
-        guard let url = ActiveVideo.shared.url ?? PostMedia.from(post)?.items.first?.playlistURL else {
-            show("Couldn't download that video.")
-            return
-        }
+    private func saveVideo(_ media: PostDownload) async {
         show("Saving video…")
         do {
-            try await MediaSave.saveVideo(url: url, handle: withHandle ? post.author.handle : nil)
+            try await MediaSave.download(media, handle: post.author.handle)
             show("Saved to Photos")
         } catch {
             show("Couldn't save this video.")

@@ -13,7 +13,7 @@ enum MatchKey: Hashable {
         }
     }
 
-    static func keys(_ post: PostView) -> [Self] {
+    static func mediaKeys(_ post: PostView) -> [Self] {
         var keys: [Self] = []
         if let media = post.record?.embed?.media {
             // SHA-256 raw blob CIDs. Don't let legacy placeholders match each other.
@@ -26,10 +26,47 @@ enum MatchKey: Hashable {
             }
             if let cid = media.video?.ref?.link, valid(cid) { keys.append(.video(cid)) }
         }
+        return keys
+    }
+
+    /// A plain ASCII caption with single spaces is already normalized.
+    /// Keep the full word and grapheme rules for links, tags and Unicode.
+    private static func plainCaptionQualifies(_ text: String) -> Bool? {
+        var letters = 0
+        var space = true
+        for byte in text.utf8 {
+            switch byte {
+            case 65...90, 97...122: letters += 1
+            case 32:
+                if space { return nil }
+                space = true
+                continue
+            case 0...31, 35, 58, 64, 127...255: return nil
+            default: break
+            }
+            space = false
+        }
+        return space ? nil : letters >= 32
+    }
+
+    static func keys(_ post: PostView) -> [Self] {
+        var keys = mediaKeys(post)
+        // A shorter string cannot contain 32 letters, even in UTF-8.
+        guard post.text.utf8.count >= 32 else { return keys }
+        if let qualifies = plainCaptionQualifies(post.text) {
+            if qualifies { keys.append(.text(post.text)) }
+            return keys
+        }
         let words = post.text.split(whereSeparator: \.isWhitespace)
-        let prose = words.filter { !$0.contains("://") && !$0.hasPrefix("#") && !$0.hasPrefix("@") }
-        if prose.reduce(0, { $0 + $1.filter(\.isLetter).count }) >= 32 {
-            keys.append(.text(words.joined(separator: " ")))
+        var letters = 0
+        prose: for word in words where !word.hasPrefix("#") && !word.hasPrefix("@") && !word.contains("://") {
+            for ch in word where ch.isLetter {
+                letters += 1
+                if letters == 32 {
+                    keys.append(.text(words.joined(separator: " ")))
+                    break prose
+                }
+            }
         }
         return keys
     }
@@ -66,17 +103,48 @@ struct EarlierMatch {
     }
 }
 
+/// Observe one lookup at a time. A translation or a match for one post
+/// should not invalidate every other card that read the same dictionary.
+@Observable
+final class PostLookup<Key: Hashable, Value> {
+    @ObservationIgnored private(set) var storage: [Key: Value]
+
+    init(_ values: [Key: Value] = [:]) { storage = values }
+
+    func update(_ key: Key, _ body: (inout Value?) -> Void) {
+        withMutation(keyPath: \.[key]) { body(&storage[key]) }
+    }
+
+    subscript(key: Key) -> Value? {
+        get {
+            access(keyPath: \.[key])
+            return storage[key]
+        }
+        set {
+            withMutation(keyPath: \.[key]) { storage[key] = newValue }
+        }
+    }
+}
+
 /// A bounded, in-memory index for one account. No uploads or per-card lookups.
 @MainActor @Observable
 final class PostMatchIndex {
-    private struct Entry {
+    private final class Entry {
         let post: PostView
         let time: Date
         let keys: [MatchKey]
+
+        init(post: PostView, time: Date, keys: [MatchKey]) {
+            self.post = post
+            self.time = time
+            self.keys = keys
+        }
     }
     private let limit: Int
-    private var byKey: [MatchKey: Set<String>] = [:]
-    private var entries: [String: Entry] = [:]
+    // Hold references to the same immutable entries in each bucket. A card
+    // observes one bucket, without registering every matching URI separately.
+    private let byKey = PostLookup<MatchKey, [String: Entry]>()
+    private let entries = PostLookup<String, Entry>()
     private var order: [String] = []
 
     init(limit: Int = 500) { self.limit = max(1, limit) }
@@ -84,13 +152,17 @@ final class PostMatchIndex {
     private var excludedAuthors: Set<String> = []
 
     func exclude(author: String) {
-        excludedAuthors.insert(author)
+        guard excludedAuthors.insert(author).inserted else { return }
         for uri in order where entries[uri]?.post.author.did == author { remove(uri) }
     }
 
     func eligible(_ post: PostView) -> Bool {
         !excludedAuthors.contains(post.author.did) && PostImagePolicy.allows(post) && !ContentLabels.isNsfw(post)
             && !InteractionStore.shared.isHidden(post.uri)
+    }
+
+    func canFindRelated(_ post: PostView) -> Bool {
+        eligible(post) && (PostMedia.source(post.embed) != nil || !MatchKey.keys(post).isEmpty)
     }
 
     func remember(_ post: PostView) {
@@ -102,24 +174,36 @@ final class PostMatchIndex {
             remove(post.uri)
             return
         }
+        let old = entries[post.uri]
+        let unchanged = old?.post.cid == post.cid && old?.post.author.handle == post.author.handle
+        if unchanged && old?.post.indexedAt == post.indexedAt { return }
         guard let date = post.indexedAt.flatMap(parseISODate) else { remove(post.uri); return }
-        if let old = entries[post.uri], old.post.cid == post.cid, old.post.author.handle == post.author.handle,
-           old.time == date { return }
+        if unchanged && old?.time == date { return }
         remove(post.uri)
         let keys = MatchKey.keys(post)
         guard !keys.isEmpty else { return }
-        entries[post.uri] = Entry(post: post, time: date, keys: keys)
+        let entry = Entry(post: post, time: date, keys: keys)
+        entries[post.uri] = entry
         order.append(post.uri)
-        for key in keys { byKey[key, default: []].insert(post.uri) }
+        for key in keys {
+            byKey.update(key) { members in
+                if members == nil { members = [:] }
+                members?[post.uri] = entry
+            }
+        }
         if order.count > limit, let oldest = order.first { remove(oldest) }
     }
 
     func remove(_ uri: String) {
-        guard let old = entries.removeValue(forKey: uri) else { return }
-        order.removeAll { $0 == uri }
+        guard let old = entries[uri] else { return }
+        entries[uri] = nil
+        if order.first == uri { order.removeFirst() }
+        else { order.removeAll { $0 == uri } }
         for key in old.keys {
-            byKey[key]?.remove(uri)
-            if byKey[key]?.isEmpty == true { byKey[key] = nil }
+            byKey.update(key) { members in
+                members?[uri] = nil
+                if members?.isEmpty == true { members = nil }
+            }
         }
     }
 
@@ -129,14 +213,21 @@ final class PostMatchIndex {
         guard let date = cached?.time ?? post.indexedAt.flatMap(parseISODate) else { return [] }
         var seen = Set<String>()
         return (cached?.keys ?? MatchKey.keys(post)).compactMap { key in
-            guard let candidates = byKey[key],
-                  let earliest = candidates.compactMap({ entries[$0] })
-                    .filter({ $0.time < date && $0.post.uri != post.uri && eligible($0.post) })
-                    .min(by: { ($0.time, $0.post.uri) < ($1.time, $1.post.uri) }),
-                  seen.insert(earliest.post.uri).inserted else { return nil }
+            guard let candidates = byKey[key] else { return nil }
+            var earliest: Entry?
+            for (uri, candidate) in candidates where uri != post.uri && candidate.time < date {
+                if let earliest, (candidate.time, uri) >= (earliest.time, earliest.post.uri) { continue }
+                if eligible(candidate.post) { earliest = candidate }
+            }
+            guard let earliest, seen.insert(earliest.post.uri).inserted else { return nil }
             return EarlierMatch(key: key, earlier: earliest.post)
         }
     }
 
-    var recent: [PostView] { order.reversed().compactMap { entries[$0]?.post }.filter { eligible($0) } }
+    var recent: [PostView] {
+        order.reversed().compactMap { uri in
+            guard let entry = entries[uri], eligible(entry.post) else { return nil }
+            return entry.post
+        }
+    }
 }

@@ -1,6 +1,13 @@
 import Foundation
 
 extension NotificationView {
+    var isPostReaction: Bool {
+        switch reason {
+        case "like", "repost", "like-via-repost", "repost-via-repost": true
+        default: false
+        }
+    }
+
     /// Reactions point at another record. Replies, quotes and subscriptions
     /// describe the post itself. Never send a like or follow record to getPosts.
     var postURI: String? {
@@ -17,28 +24,126 @@ extension NotificationView {
     }
 }
 
+/// Fill a short viewport first. Once it scrolls, only a forward gesture
+/// near the bottom requests another page.
+struct NotificationPaging {
+    struct Viewport: Equatable {
+        let position: Int
+        let needsMore: Bool
+
+        init(offset: CGFloat, remaining: CGFloat, content: CGFloat, available: CGFloat) {
+            position = NotificationPaging.position(offset: offset, remaining: remaining)
+            needsMore = available > 0 && content > 0 && content <= available + 1
+        }
+    }
+
+    private var armed = false
+    private var requested = Set<String>()
+
+    mutating func nextCursor(after current: String?, returned: String?) -> String? {
+        if let current { requested.insert(current) }
+        else { requested.removeAll(); armed = false }
+        guard let returned, !returned.isEmpty, !requested.contains(returned) else { return nil }
+        return returned
+    }
+
+    mutating func beginScroll() { armed = true }
+    mutating func endScroll() { armed = false }
+
+    static func position(offset: CGFloat, remaining: CGFloat) -> Int {
+        guard offset > 0, remaining < 200 else { return 0 }
+        return Int(offset / 8)
+    }
+
+    mutating func advance(from previous: Int, to next: Int) -> Bool {
+        guard armed, next > previous else { return false }
+        armed = false
+        return true
+    }
+}
+
 /// Preserve the newest-first server order, including across overlapping pages.
 struct NotificationGroup: Identifiable {
     var id: String { first.id }
     let first: NotificationView
     private(set) var items: [NotificationView]
+    // Only multi-event reactions need a persistent author list. Subscription
+    // bundles must still select authors dynamically as posts are read.
+    private var reactionAuthors: [ProfileViewBasic]? = nil
+    private var reactionDIDs: Set<String>? = nil
 
-    static func group(_ notifications: [NotificationView]) -> [Self] {
-        var result: [Self] = []
-        var seen: Set<String> = []
-        for n in notifications where seen.insert(n.id).inserted {
-            if let previous = result.last?.first,
-               previous.author.did == n.author.did, previous.reason == n.reason {
-                result[result.count - 1].items.append(n)
-            } else {
-                result.append(Self(first: n, items: [n]))
-            }
+    private mutating func appendReaction(_ event: NotificationView) {
+        if reactionDIDs == nil {
+            reactionDIDs = [first.author.did]
+            reactionAuthors = [first.author]
         }
-        return result
+        if reactionDIDs?.insert(event.author.did).inserted == true {
+            reactionAuthors?.append(event.author)
+        }
+        items.append(event)
     }
 
+    static func group(_ notifications: [NotificationView], bundlePosts: Bool = false) -> [Self] {
+        var index = Index()
+        index.append(notifications, bundlePosts: bundlePosts)
+        return index.groups
+    }
+
+    /// Hold only grouped events and their insertion points. Loading another page
+    /// may extend an earlier row, but never changes where that row started.
+    struct Index {
+        private var reactions: [String: Int] = [:]
+        private var bundleIndex: Int?
+        private(set) var groups: [NotificationGroup] = []
+        private var seen = Set<String>()
+
+        func contains(_ item: NotificationView) -> Bool { seen.contains(item.id) }
+
+        mutating func append(_ notifications: [NotificationView], bundlePosts: Bool) {
+            for n in notifications where seen.insert(n.id).inserted {
+                if bundlePosts, n.reason == "subscribed-post" {
+                    // Keep the bundle where its newest event landed, even across pages.
+                    if let bundleIndex {
+                        groups[bundleIndex].items.append(n)
+                    } else {
+                        bundleIndex = groups.count
+                        groups.append(NotificationGroup(first: n, items: [n]))
+                    }
+                } else if n.isPostReaction, let uri = n.postURI {
+                    // Different people reacting to the same post share one row.
+                    // Keep its newest position even if another event intervened.
+                    let key = n.reason + "|" + uri
+                    if let index = reactions[key] {
+                        groups[index].appendReaction(n)
+                    } else {
+                        reactions[key] = groups.count
+                        groups.append(NotificationGroup(first: n, items: [n]))
+                    }
+                } else if !n.isPostReaction, let previous = groups.last?.first,
+                   previous.author.did == n.author.did, previous.reason == n.reason {
+                    groups[groups.count - 1].items.append(n)
+                } else {
+                    groups.append(NotificationGroup(first: n, items: [n]))
+                }
+            }
+        }
+    }
+
+    var authors: [ProfileViewBasic] {
+        if let reactionAuthors { return reactionAuthors }
+        if items.count == 1 { return [first.author] }
+        return authors(where: { _ in true })
+    }
+
+    func authors(where include: (NotificationView) -> Bool) -> [ProfileViewBasic] {
+        var seen = Set<String>()
+        return items.compactMap { include($0) && seen.insert($0.author.did).inserted ? $0.author : nil }
+    }
+
+    var hasUnread: Bool { items.contains { $0.isRead == false } }
+
     var summary: String {
-        let count = items.count
+        let count = first.isPostReaction ? 1 : items.count
         switch first.reason {
         case "subscribed-post": return count == 1 ? "posted" : "posted \(count) times"
         case "like": return count == 1 ? "liked your post" : "liked \(count) posts"
@@ -54,5 +159,96 @@ struct NotificationGroup: Identifiable {
         case "unverified": return "removed your verification"
         default: return first.reason.replacingOccurrences(of: "-", with: " ")
         }
+    }
+}
+
+enum NotificationPage: String, CaseIterable {
+    case all, mentions
+
+    static func restored(_ value: String?) -> Self {
+        if value == "replies" { return .mentions }
+        return value.flatMap(Self.init(rawValue:)) ?? .all
+    }
+
+    var title: String {
+        switch self {
+        case .all: "All"
+        case .mentions: "Mentions"
+        }
+    }
+}
+
+enum NotificationStream {
+    case all, mentions, newPosts
+
+    var reasons: [String] {
+        switch self {
+        case .all: []
+        case .mentions: ["mention", "reply", "quote"]
+        case .newPosts: ["subscribed-post"]
+        }
+    }
+}
+
+/// Rank only the signed-in Following timeline. A repost brings the original into
+/// consideration without resetting its age or counting the same post twice.
+enum OrbitTrending {
+    @MainActor
+    static func visible(_ items: [FeedViewPost], settings: AppSettings) -> [FeedViewPost] {
+        let hiddenReposts = Set(settings.hideRepostsFromDids)
+        let hidden = InteractionStore.shared.hiddenURIs
+        let preference = settings.nsfw
+        return items.filter { item in
+            if let by = item.reason?.by, hiddenReposts.contains(by.did) { return false }
+            let post = item.post
+            guard !hidden.contains(post.uri) else { return false }
+            guard preference != .nsfw, ContentLabels.isNsfw(post) else { return true }
+            return NotificationPreviewPolicy.decide(
+                restricted: false, sensitive: true, preference: preference,
+                hasMedia: PostMedia.source(post.embed) != nil) != .hidden
+        }
+    }
+
+    @MainActor
+    static func load(session: SessionStore, settings: AppSettings) async throws -> [FeedViewPost] {
+        guard let viewer = session.activeDid else { throw CancellationError() }
+        let sample = try await session.trendingSample()
+        try Task.checkCancellation()
+        guard session.activeDid == viewer else { throw CancellationError() }
+        return ranked(sample, viewer: viewer, hiddenReposts: Set(settings.hideRepostsFromDids))
+    }
+
+    static func ranked(_ feed: [FeedViewPost], viewer: String, now: Date = .now,
+                       hiddenReposts: Set<String> = []) -> [FeedViewPost] {
+        var seen = Set<String>()
+        var scored: [(item: FeedViewPost, score: Double, date: Date)] = []
+        for item in feed {
+            let post = item.post
+            guard post.author.did != viewer, allowed(post.author),
+                  post.viewer?.threadMuted != true else { continue }
+            if let by = item.reason?.by, item.reason?.isRepost == true {
+                guard by.did != viewer, allowed(by), !hiddenReposts.contains(by.did) else { continue }
+            }
+            guard let date = post.record?.createdAt.flatMap(parseISODate) ?? post.indexedAt.flatMap(parseISODate)
+            else { continue }
+            let hours = now.timeIntervalSince(date) / 3600
+            guard hours >= 0, hours <= 48 else { continue }
+            let likes = Double(max(0, post.likeCount ?? 0))
+            let replies = Double(max(0, post.replyCount ?? 0))
+            let shares = Double(max(0, post.repostCount ?? 0)) + Double(max(0, post.quoteCount ?? 0))
+            let engagement = likes + 2 * replies + 3 * shares
+            guard engagement > 0, seen.insert(post.uri).inserted else { continue }
+            // A six-hour buffer stops a single immediate like from dominating.
+            scored.append((item, engagement / pow(6 + hours, 1.25), date))
+        }
+        return scored.sorted {
+            if $0.score != $1.score { return $0.score > $1.score }
+            if $0.date != $1.date { return $0.date > $1.date }
+            return $0.item.post.uri < $1.item.post.uri
+        }.map(\.item)
+    }
+
+    private static func allowed(_ author: ProfileViewBasic) -> Bool {
+        author.viewer?.muted != true && author.viewer?.blockedBy != true && author.viewer?.blocking == nil
     }
 }

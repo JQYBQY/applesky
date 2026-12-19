@@ -81,7 +81,7 @@ enum ATOAuth {
     // MARK: Discovery
 
     /// Discovery must answer directly. Never forward PAR or token form bodies to a redirect.
-    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    final class NoRedirects: NSObject, URLSessionTaskDelegate {
         static let shared = NoRedirects()
 
         func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -169,7 +169,9 @@ enum ATOAuth {
     /// Start the flow: resolve identity (optional), discover the AS, push the authorization
     /// request (PAR, DPoP-signed), and return the browser URL + state to finish later.
     static func begin(config: Config, identifier: String?) async throws -> PendingAuth {
-        let identifier = LoginIdentifier(identifier).value
+        let login = LoginIdentifier(identifier)
+        guard !login.isEmail else { throw HostedEmailLogin.Failure.invalidEmail }
+        let identifier = login.value
         let (did, pds): (String?, URL)
         if !identifier.isEmpty {
             let r = try await resolveIdentity(identifier)
@@ -184,6 +186,23 @@ enum ATOAuth {
             server = try await discoverAuthServer(forPDS: pds)
         }
 
+        return try await pushAuthorization(config: config, server: server, pds: pds, did: did,
+                                           identifier: identifier, creatingGroup: false)
+    }
+
+    /// Request only identity for the separate group account. The host itself
+    /// collects the handle, profile and policy and checks who may create one.
+    static func createGroup(at host: URL) async throws -> PendingAuth {
+        let server = try await discoverAuthServer(forPDS: host)
+        guard HTTPOrigin(server.issuer) == HTTPOrigin(host) else { throw OAuthError.identityMismatch }
+        var config = Config.production
+        config.scope = "atproto"
+        return try await pushAuthorization(config: config, server: server, pds: host, did: nil,
+                                           identifier: "", creatingGroup: true)
+    }
+
+    private static func pushAuthorization(config: Config, server: AuthServer, pds: URL, did: String?,
+                                          identifier: String, creatingGroup: Bool) async throws -> PendingAuth {
         let key = P256.Signing.PrivateKey()
         let verifier = DPoP.pkceVerifier()
         let state = DPoP.randomState()
@@ -197,7 +216,10 @@ enum ATOAuth {
             "code_challenge": DPoP.pkceChallenge(for: verifier),
             "code_challenge_method": "S256",
         ]
-        if !identifier.isEmpty { form["login_hint"] = identifier }
+        if creatingGroup { form["prompt"] = "create" }
+        if !identifier.isEmpty {
+            form["login_hint"] = identifier
+        }
 
         struct PARResponse: Decodable { var request_uri: String }
         let par: PARResponse = try await postForm(url: server.parEndpoint, form: form, dpopKey: key)

@@ -11,9 +11,6 @@ struct PostTextView: View {
     var lineLimit: Int? = nil
     var font: Font = .callout
     var sourcePost: PostView? = nil
-    /// When set, long posts collapse to this many lines with a "more" control that
-    /// expands them in place instead of clipping silently.
-    var collapsedLineLimit: Int? = nil
     /// Set to have this text auto-translated into the reader's language. Anything without an
     /// identity — a profile bio, a composer preview — is left exactly as written.
     var translationID: String? = nil
@@ -21,18 +18,10 @@ struct PostTextView: View {
     var translationLangs: [String]? = nil
 
     @Environment(Router.self) private var router
+    @State private var rendered = PostTextRenderCache()
     @State private var revealed = false
     @State private var prompt = TranslationPrompt()
-    @State private var expanded = false
-    @State private var truncated = false
-
     private var store: TranslationStore { TranslationStore.shared }
-
-    /// Hard limit from the caller, or the collapsed cap until the reader taps more.
-    private var shownLineLimit: Int? {
-        if let collapsedLineLimit, !expanded { return collapsedLineLimit }
-        return lineLimit
-    }
 
     var body: some View {
         if RichText.hasSpoilers(text) {
@@ -44,55 +33,41 @@ struct PostTextView: View {
         }
     }
 
-    private func plain(text: String, facets: [Facet]?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(RichText.attributed(text: text, facets: facets))
-                .font(font)
-                .lineLimit(shownLineLimit)
-                .textSelection(.enabled)
-                .environment(\.openURL, linkAction)
-            if collapsedLineLimit != nil, truncated, !expanded {
-                Button("more") {
-                    withAnimation(.snappy(duration: 0.2)) { expanded = true }
-                }
-                .font(font.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .buttonStyle(.plain)
-                .accessibilityLabel("Show more")
-            }
-        }
-        .onAppear { updateTruncated() }
-        .onChange(of: text) { updateTruncated() }
-        .onChange(of: expanded) { updateTruncated() }
-        .onChange(of: collapsedLineLimit) { updateTruncated() }
-    }
-
-    /// Cheap heuristic — a second full-height `Text` probe used to double layout cost on
-    /// every masonry card during scroll.
-    private func updateTruncated() {
-        guard let cap = collapsedLineLimit, !expanded else {
-            truncated = false
-            return
-        }
-        truncated = text.count > cap * 40 || text.filter(\.isNewline).count >= cap
+    private func plain(text: String, facets: [Facet]?, translated: Bool = false) -> some View {
+        // Literal text needs neither attributed runs nor facet resolution.
+        // Translations still need local detection even with no server facets.
+        let literal = !translated && facets?.isEmpty != false && !text.contains("@")
+        let label = literal ? Text(verbatim: text)
+            : Text(rendered.value(text: text, facets: facets, translated: translated))
+        return label
+            .font(font)
+            .lineLimit(lineLimit)
+            .fixedSize(horizontal: false, vertical: lineLimit == nil)
+            .textSelection(.enabled)
+            .environment(\.openURL, linkAction)
     }
 
     // MARK: Translation
 
     @ViewBuilder
     private func translatableBody(id: String) -> some View {
-        let shown = store.display(id: id, original: text)
+        let state = store.state(for: id)
+        let translated: TranslatedText? = if case .translated(let result) = state, !store.isShowingOriginal(id) {
+            result
+        } else { nil }
         VStack(alignment: .leading, spacing: 4) {
             // A translation has no facets of its own — the original's byte offsets mean nothing
             // once the words change — so its links and tags are found in the new text.
-            plain(text: shown.text,
-                  facets: shown.translation == nil ? facets : RichText.localFacets(in: shown.text))
-            translationFooter(id: id, state: store.state(for: id), isTranslated: shown.translation != nil)
+            plain(text: translated?.text ?? text, facets: translated == nil ? facets : nil,
+                  translated: translated != nil)
+            translationFooter(id: id, state: state, isTranslated: translated != nil)
         }
-        .onAppear { store.translateIfNeeded(id: id, text: text, langs: translationLangs) }
+        .onChange(of: store.target, initial: true) {
+            store.translateIfNeeded(id: id, text: text, langs: translationLangs)
+        }
         .background {
             if let request = prompt.request, request.postID == id,
-               store.state(for: id) == .needsDownload(source: request.source) {
+               state == .needsDownload(source: request.source) {
                 // Mount a fresh task for each explicit tap, even for the same language.
                 Color.clear
                     .allowsHitTesting(false)
@@ -115,38 +90,37 @@ struct PostTextView: View {
     private func translationFooter(id: String, state: TranslationState, isTranslated: Bool) -> some View {
         switch state {
         case .translated(let t):
-            Button {
-                store.toggleOriginal(id)
-            } label: {
-                Label(isTranslated
-                      ? "Translated from \(TranslationPolicy.name(for: t.source)) · Show original"
-                      : "Show translation",
-                      systemImage: "translate")
-            }
-            .buttonStyle(.plain)
-            .font(.caption2)
-            .foregroundStyle(.secondary)
+            let title = isTranslated
+                ? "Translated from \(TranslationPolicy.name(for: t.source)) · Show original"
+                : "Show translation"
+            translationButton(title) { store.toggleOriginal(id) }
 
         case .needsDownload(let source):
             // Only Apple's engine gets here: a DeepL key means nothing is ever downloaded.
-            Button {
+            translationButton("Translate from \(TranslationPolicy.name(for: source))") {
                 prompt.begin(postID: id, source: source)
-            } label: {
-                Label("Translate from \(TranslationPolicy.name(for: source))", systemImage: "translate")
             }
-            .buttonStyle(.plain)
-            .font(.caption2)
-            .foregroundStyle(.tint)
 
         case .pending, .notNeeded, .unavailable, .failed:
             EmptyView()
         }
     }
 
-    /// Bluesky links open natively; other http(s) links go to the in-app browser;
-    /// mention/tag schemes stay with the router.
+    private func translationButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: "translate")
+                .font(.caption)
+                .foregroundStyle(.blue)
+                .padding(.bottom, 10)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var linkAction: OpenURLAction {
         OpenURLAction { url in
+            // Inline Bluesky links navigate natively. The post menu's
+            // explicit “Open in Bluesky” action opens the docked web view.
             if BskyLink.handles(url) {
                 router.open(url: url)
                 return .handled
@@ -173,7 +147,8 @@ struct PostTextView: View {
         }
         return Text(combined)
             .font(font)
-            .lineLimit(shownLineLimit)
+            .lineLimit(lineLimit)
+            .fixedSize(horizontal: false, vertical: lineLimit == nil)
             .onTapGesture { withAnimation(.snappy) { revealed.toggle() } }
             .accessibilityHint(revealed ? "Tap to hide spoiler" : "Tap to reveal spoiler")
     }

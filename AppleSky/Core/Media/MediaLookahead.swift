@@ -1,0 +1,198 @@
+import SwiftUI
+
+/// Plan only the next few rows in the actual display order. No player or
+/// image view is mounted offscreen, and every request uses the view's width.
+struct MediaWindow {
+    enum Layout: Equatable {
+        case cards, photos, profile, forum, reels
+    }
+
+    struct Picture: Hashable {
+        let url: URL
+        let width: CGFloat
+    }
+
+    struct Clip: Equatable {
+        let url: URL
+        let width: CGFloat
+        let aspect: Double
+    }
+
+    var pictures: [Picture] = []
+    var clip: Clip?
+
+    static func eligible(_ post: PostView, allowSensitive: Bool) -> Bool {
+        let viewer = post.author.viewer
+        return viewer?.muted != true && viewer?.blockedBy != true && viewer?.blocking == nil
+            && (allowSensitive || !ContentLabels.isNsfw(post))
+    }
+
+    static func plan(after index: Int, count: Int, backward: Bool, width: CGFloat,
+                     layout: Layout, wifi: Bool, allowSensitive: Bool,
+                     post: (Int) -> PostView) -> Self {
+        var result = Self()
+        guard width > 0, (0..<count).contains(index) else { return result }
+        let limit = wifi ? (layout == .reels ? 2 : 6) : 3
+        let budget = wifi ? 10 : 4
+        for step in 1...limit {
+            let i = backward ? index - step : index + step
+            guard i >= 0, i < count, result.pictures.count < budget else { break }
+            let row = post(i)
+            guard let source = PostMedia.source(row.embed), eligible(row, allowSensitive: allowSensitive) else { continue }
+            if case let .video(_, _, _, aspect) = source {
+                if let poster = source.previewURL {
+                    result.pictures.append(Picture(url: poster, width: layout == .reels ? 600 : width))
+                }
+                if wifi, layout != .profile, layout != .reels, step <= 3, result.clip == nil,
+                   let url = source.playlistURL, url.scheme?.lowercased() == "https", url.host != nil {
+                    result.clip = Clip(url: url, width: width, aspect: aspect)
+                }
+                continue
+            }
+
+            let carousel = layout == .photos || layout == .reels
+            let shown = min(source.count, carousel ? 2 : 4, budget - result.pictures.count)
+            for slide in 0..<shown {
+                guard let url = source.preview(at: slide) else { continue }
+                let paired = layout == .forum && (slide % 2 == 1 || slide + 1 < source.count)
+                result.pictures.append(Picture(url: url, width: paired ? (width - 2) / 2 : width))
+            }
+            // Only the nearest carousel's first slide gets a full decode.
+            if carousel, wifi, step == 1, width <= 500, let first = source.first,
+               let full = first.fullURL, full != first.thumbURL || layout == .reels {
+                result.pictures.append(Picture(url: full, width: width * 2))
+            }
+        }
+        return result
+    }
+}
+
+/// A small queue shared by the columns of a single scroll surface. Keep
+/// overlapping requests alive. The foreground view can join the same decode.
+@MainActor
+final class MediaLookahead {
+    private typealias Picture = MediaWindow.Picture
+    private var anchors: [Int: Int] = [:]
+    private var windows: [Int: MediaWindow] = [:]
+    private var pending: [Picture] = []
+    private var handoff: [Int: [Picture]] = [:]
+    private var running: [Picture: Task<Void, Never>] = [:]
+    private var completed = Set<Picture>()
+    private var clip: MediaWindow.Clip?
+    private var preparation: Task<Void, Never>?
+
+    func move(to index: Int, count: Int, lane: Int = 0, width: CGFloat, layout: MediaWindow.Layout,
+              allowSensitive: Bool, scale: CGFloat, post: (Int) -> PostView) {
+        let network = NetworkMonitor.shared
+        let power = ProcessInfo.processInfo
+        guard network.canPreloadImages, !power.isLowPowerModeEnabled,
+              power.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { stop(); return }
+        let previous = anchors.updateValue(index, forKey: lane)
+        let plan = MediaWindow.plan(after: index, count: count, backward: index < (previous ?? index),
+                                    width: width, layout: layout, wifi: network.canPreloadVideo,
+                                    allowSensitive: allowSensitive, post: post)
+        // Allow a newly visible row one step to join the pending decode.
+        // If the user flings past it, release our interest in the request.
+        let old = windows.updateValue(plan, forKey: lane)
+        handoff[lane] = previous.map { abs($0 - index) == 1 } == true ? old?.pictures : nil
+        // Interleave columns so a tall gallery never blocks the other side.
+        let lists = windows.values.map(\.pictures)
+        pending.removeAll(keepingCapacity: true)
+        var needed = Set<Picture>()
+        for position in 0..<(lists.map(\.count).max() ?? 0) {
+            for list in lists where position < list.count {
+                let picture = list[position]
+                if needed.insert(picture).inserted && !completed.contains(picture) && running[picture] == nil {
+                    pending.append(picture)
+                }
+            }
+        }
+        completed.formIntersection(needed)
+        for (picture, task) in running where !needed.contains(picture) {
+            if handoff.values.contains(where: { $0.contains(picture) }) { continue }
+            task.cancel()
+            running[picture] = nil
+        }
+        pump()
+        prepare(plan.clip ?? windows.values.lazy.compactMap(\.clip).first, scale: scale)
+    }
+
+    private func pump() {
+        while running.count < 3, !pending.isEmpty {
+            let picture = pending.removeFirst()
+            if ImageLoader.shared.cached(picture.url, targetWidth: picture.width)?.exact == true {
+                completed.insert(picture)
+                continue
+            }
+            running[picture] = Task(priority: .utility) { [weak self] in
+                guard !Task.isCancelled else { return }
+                let image = await ImageLoader.shared.image(for: picture.url, targetWidth: picture.width)
+                guard !Task.isCancelled, let self else { return }
+                running[picture] = nil
+                if image != nil { completed.insert(picture) }
+                pump()
+            }
+        }
+    }
+
+    private func prepare(_ next: MediaWindow.Clip?, scale: CGFloat) {
+        guard next != clip else { return }
+        preparation?.cancel()
+        clip = next
+        guard let next else { return }
+        preparation = Task {
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            guard !Task.isCancelled, NetworkMonitor.shared.canPreloadVideo else { return }
+            let limit = PreviewResolution.maximum(width: next.width, scale: scale, aspect: next.aspect)
+            VideoWarmup.shared.preparePreview(next.url, resolution: limit)
+        }
+    }
+
+    func stop() {
+        preparation?.cancel()
+        clip = nil
+        anchors.removeAll()
+        windows.removeAll()
+        handoff.removeAll()
+        pending.removeAll()
+        completed.removeAll()
+        for task in running.values { task.cancel() }
+        running.removeAll()
+    }
+}
+
+/// One instance per list. The trigger changes for a newly mounted row,
+/// appended page, reactivated tab, or a change to the actual decode size.
+@MainActor
+struct MediaPreloader: DynamicProperty {
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.displayScale) private var scale
+    @Environment(\.feedPlaybackActive) private var active
+    @Environment(AppSettings.self) private var settings
+    @State private var queue = MediaLookahead()
+
+    struct Trigger: Equatable {
+        let index: Int
+        let count: Int
+        let width: CGFloat
+        let layout: MediaWindow.Layout
+        let sensitive: Bool
+        let wifi: Bool
+    }
+
+    func trigger(index: Int, count: Int, width: CGFloat, layout: MediaWindow.Layout,
+                 enabled: Bool = true) -> Trigger? {
+        guard enabled, active, phase == .active, !settings.textOnly, width > 0,
+              NetworkMonitor.shared.canPreloadImages else { return nil }
+        return Trigger(index: index, count: count, width: width, layout: layout,
+                       sensitive: settings.nsfw == .nsfw, wifi: NetworkMonitor.shared.canPreloadVideo)
+    }
+
+    func update(_ trigger: Trigger?, lane: Int = 0, post: (Int) -> PostView) {
+        guard let trigger else { stop(); return }
+        queue.move(to: trigger.index, count: trigger.count, lane: lane, width: trigger.width,
+                   layout: trigger.layout, allowSensitive: trigger.sensitive, scale: scale, post: post)
+    }
+
+    func stop() { queue.stop() }
+}

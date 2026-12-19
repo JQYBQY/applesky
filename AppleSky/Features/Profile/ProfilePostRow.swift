@@ -5,32 +5,60 @@ import SwiftUI
 /// quotes), and the actions underneath.
 struct ProfilePostRow: View {
     let item: FeedViewPost
+    var notification: NotificationView? = nil
 
     @Environment(\.profileVideos) private var profileVideos
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
     @Environment(SessionStore.self) private var session
     @State private var revealed = false
-    @State private var lightbox: PostMedia?
-    @State private var lightboxStart = 0
+    @State private var lightbox: LightboxSelection?
+    @State private var zoomFrame = PostZoomFrame()
+    @Namespace private var videoZoom
     @State private var replying = false
 
-    private var post: PostView { item.post }
-    private var media: PostMedia? { PostMedia.from(post) }
+    private var post: PostView { InteractionStore.shared.currentVersion(of: item.post) }
+    @State private var mediaCache = PostMediaCache()
+    private var media: PostMedia? { settings.textOnly ? nil : mediaCache.media(for: post) }
+    private var displayedText: String { post.displayText(textOnly: settings.textOnly) }
     private var blurred: Bool { settings.nsfw == .blurred && ContentLabels.isNsfw(post) && !revealed }
+    @Environment(\.loadedThreadRoots) private var threadRoots
     private var isReply: Bool { item.reply?.parent != nil || post.record?.reply != nil }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if notification == nil, item.reason?.isPin == true || item.reason?.isRepost == true {
+                context.padding(.leading, 54)
+            }
+            row
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, notification == nil ? 2 : 12)
+        .contentShape(Rectangle())
+        .onTapGesture { openPost() }
+        .postZoomSource(zoomFrame)
+        .contextMenu { PostContextMenu(post: post, compact: true) }
+        .fullScreenCover(item: $lightbox) { selection in
+            MediaLightbox(selection, post: post)
+                .postVideoZoom(selection.media.isVideo, index: selection.index, in: videoZoom)
+        }
+        .accessibilityElement(children: .contain)
+        .onAppear { InteractionStore.shared.matches.remember(post) }
+        .accessibilityIdentifier("profile-post-row")
+    }
+
+    private var row: some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(spacing: 4) {
-                Button {
+                FollowableAvatar(author: post.author, size: 44) {
                     router.push(.profile(actor: post.author.did))
-                } label: {
-                    FollowableAvatar(author: post.author, size: 40)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(post.author.name)
-                if isReply {
+                if let notification {
+                    Text(notification.compactTime).lineLimit(1).minimumScaleFactor(0.7)
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                } else if isReply {
                     Capsule()
                         .fill(.separator)
                         .frame(width: 2)
@@ -39,53 +67,47 @@ struct ProfilePostRow: View {
                         .accessibilityHidden(true)
                 }
             }
-            .frame(width: 40)
+            .frame(width: 44)
 
-            VStack(alignment: .leading, spacing: 6) {
-                context
+            VStack(alignment: .leading, spacing: notification == nil ? 4 : 1) {
                 header
-                if let handle = item.reply?.parent?.author?.handle {
-                    Text("Replying to @\(handle)")
+                if notification?.reason == "reply" {
+                    Text("Replied to you")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .padding(.bottom, 2)
+                } else if let context = item.threadContext(roots: threadRoots) {
+                    FeedThreadLabel(context: context)
                 }
-                if !post.text.isEmpty {
-                    PostTextView(text: post.text, facets: post.record?.facets, font: .subheadline,
+                if !displayedText.isEmpty {
+                    PostTextView(text: displayedText, facets: post.record?.facets, font: .body,
                                  sourcePost: post,
-                                 collapsedLineLimit: 8,
                                  translationID: post.uri, translationLangs: post.record?.langs)
                 }
                 if let media {
                     mediaGrid(media)
                 }
                 if let quoted = post.embed?.quotedRecord {
-                    QuotedPostCard(record: quoted)
-                } else if let external = post.embed?.external, media == nil {
+                    QuotedPostCard(record: quoted, showFullText: true)
+                } else if let external = post.embed?.external, media == nil, !PostMedia.isGifExternal(external.uri) {
                     ExternalLinkCard(external: external, sourcePost: post)
                 }
                 if item.reason?.isRepost != true { EarlierPostLink(post: post, compact: true) }
-                PostActionCluster(post: post, onReply: toggleReply, compact: true)
-                if replying {
+                if notification == nil {
+                    PostActionCluster(post: post, onReply: toggleReply, compact: true)
+                }
+                if notification == nil, replying {
                     QuickReplyBar(post: post) {
                         withAnimation(.snappy(duration: 0.2)) { replying = false }
                     }
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, 2)
-        .contentShape(Rectangle())
-        .onTapGesture { router.open(post, videos: profileVideos) }
-        .postZoomSource(post.uri)
-        .contextMenu { PostContextMenu(post: post) }
-        .fullScreenCover(item: $lightbox) { media in
-            MediaLightbox(media: media, startIndex: lightboxStart, post: post)
-        }
-        .accessibilityElement(children: .contain)
-        .onAppear { InteractionStore.shared.matches.remember(post) }
-        .accessibilityIdentifier("profile-post-row")
+    }
+
+    private func openPost() {
+        zoomFrame.capture(post.uri)
+        router.open(post, videos: profileVideos)
     }
 
     private func toggleReply() {
@@ -110,34 +132,38 @@ struct ProfilePostRow: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            AuthorNameView(author: post.author, font: .subheadline.weight(.semibold), badgeSize: 12)
-                .layoutPriority(1)
+            Button { router.push(.profile(actor: post.author.did)) } label: {
+                AuthorNameView(author: post.author, font: .subheadline.weight(.semibold), badgeSize: 12)
+            }
+            .buttonStyle(.plain)
+            .layoutPriority(1)
             Text("@\(post.author.handle)")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            Text("· \(relativeTime(post.record?.createdAt ?? post.indexedAt))")
-                .layoutPriority(2)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 0)
-            Menu {
-                PostContextMenu(post: post)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.footnote)
+            if let notification {
+                if notification.reason != "reply" {
+                    Text(notification.shortActivity)
+                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        .lineLimit(1).layoutPriority(2)
+                        .accessibilityLabel(notification.activityLabel)
+                }
+            } else {
+                Text("· \(relativeTime(post.record?.createdAt ?? post.indexedAt))")
+                    .layoutPriority(2)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .frame(width: 30, height: 22)
-                    .contentShape(Rectangle())
+                    .lineLimit(1)
             }
-            .accessibilityLabel("More")
+            EditedIndicator(post: post)
+            Spacer(minLength: 0)
+            if notification == nil { WatchButton(post: post, timeline: true) }
         }
     }
 
     /// One picture at its own shape (within reason), or up to four in a two-column grid.
     private func mediaGrid(_ media: PostMedia) -> some View {
-        let shown = Array(media.items.prefix(4))
+        let shown = media.items.prefix(4)
         return Group {
             if shown.count == 1, let only = shown.first {
                 thumb(only, index: 0, of: 1)
@@ -145,7 +171,7 @@ struct ProfilePostRow: View {
             } else {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 3), GridItem(.flexible(), spacing: 3)],
                           spacing: 3) {
-                    ForEach(Array(shown.enumerated()), id: \.offset) { i, m in
+                    ForEach(shown.enumerated(), id: \.offset) { i, m in
                         thumb(m, index: i, of: media.items.count)
                             .aspectRatio(shown.count == 2 ? 0.8 : 1.3, contentMode: .fit)
                     }
@@ -192,13 +218,19 @@ struct ProfilePostRow: View {
                         .shadow(radius: 4)
                 }
             }
+            .contentShape(Rectangle())
+            .postVideoSource(m.isVideo, index: index, in: videoZoom)
             .onTapGesture {
                 if blurred { revealed = true; return }
-                lightboxStart = index
-                lightbox = PostMedia.from(post)
+                if m.isVideo { openPost(); return }
+                if let media {
+                    session.viewedSubscription(post.uri)
+                    lightbox = LightboxSelection(media, start: index)
+                }
             }
             .accessibilityAddTraits(.isButton)
             .accessibilityElement()
-            .accessibilityLabel(m.isVideo ? "Video" : PostCardView.imageLabel(m.alt, index: index, of: count))
+            .accessibilityLabel(blurred ? "Media blurred" : m.isVideo ? "Video" : PostCardView.imageLabel(m.alt, index: index, of: count))
+            .accessibilityHint(blurred ? "Double tap to reveal" : "")
     }
 }

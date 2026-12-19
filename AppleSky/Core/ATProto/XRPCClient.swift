@@ -70,8 +70,11 @@ actor XRPCBackoff {
     func check(_ service: URL, now: ContinuousClock.Instant = .now) throws {
         try Task.checkCancellation()
         guard let entry = deadlines[HTTPOrigin(service)], now < entry.until else { return }
+        let seconds = max(1, now.duration(to: entry.until).components.seconds + 1)
+        let reason = entry.status == 429 ? "Too many requests." : "The service is temporarily unavailable."
+        let wait = seconds == 1 ? "1 second" : "\(seconds) seconds"
         throw XRPCError(status: entry.status, code: "ServiceCooldown",
-                        message: "The service asked us to pause. Please try again later.")
+                        message: "\(reason) Try again in \(wait).")
     }
 
     func record(_ error: XRPCError, for service: URL, now: ContinuousClock.Instant = .now) {
@@ -294,7 +297,8 @@ struct XRPCTransport: Sendable {
             do {
                 return try await attempt(base)
             } catch let error as XRPCError {
-                guard idempotent, attemptIndex < XRPCRetryPolicy.maxRetries,
+                let limit = error.status == 429 || error.status == 503 ? 1 : XRPCRetryPolicy.maxRetries
+                guard idempotent, attemptIndex < limit,
                       XRPCRetryPolicy.isRetryableStatus(error) else { throw error }
                 lastError = error
                 try await Task.sleep(for: .milliseconds(XRPCRetryPolicy.delay(for: error, attempt: attemptIndex)))

@@ -16,6 +16,7 @@ struct FeedMixPanel: View {
     var onFeedAdded: () -> Void = {}
     /// Opened from Flow: the feeds it switches on are Flow's own, not Home's.
     var onePostMode = false
+    var openPane: ((HomePane) -> Void)? = nil
 
     private var channel: FeedChannel { onePostMode ? .onePost : .home }
 
@@ -35,11 +36,12 @@ struct FeedMixPanel: View {
     }
 
     var body: some View {
+        let shares = FeedShares(settings.activeFeeds(for: channel))
         VStack(spacing: 6) {
             ScrollView {
                 VStack(spacing: Self.rowSpacing) {
                     ForEach(feeds) { feed in
-                        row(feed)
+                        row(feed, shares: shares)
                     }
                 }
             }
@@ -65,13 +67,13 @@ struct FeedMixPanel: View {
         }
     }
 
-    private func row(_ feed: FeedSource) -> some View {
-        let share = settings.share(of: feed, in: channel)
-        let percent = settings.percent(of: feed, in: channel)
+    private func row(_ feed: FeedSource, shares: FeedShares) -> some View {
+        let share = shares.share(feed)
+        let percent = shares.percent(feed)
         let on = share > 0
         // The last feed on can't be switched off, but it can still be brought back down
         // toward the others.
-        let canLower = on && (share > 1 || settings.activeFeeds(for: channel).count > 1)
+        let canLower = on && (share > 1 || shares.hasMultiple)
         return HStack(spacing: 0) {
             stepper(icon: "minus", enabled: canLower) {
                 settings.setShare(share - 1, for: feed, in: channel)
@@ -138,6 +140,13 @@ struct FeedMixPanel: View {
     @ViewBuilder
     private var extras: some View {
         VStack(spacing: 2) {
+            if let openPane {
+                extraRow("Saved Boards", "rectangle.stack") { close(); openPane(.boards) }
+                HStack(spacing: 4) {
+                    extraRow("Forum", "bubble.left.and.bubble.right") { close(); openPane(.threads) }
+                    extraRow("Flow", "play.rectangle") { close(); openPane(.immersive) }
+                }
+            }
             extraRow("Add a feed", "plus.circle") {
                 showingAddFeed = true
             }

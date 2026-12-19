@@ -9,6 +9,48 @@ enum BskyAPI {
     struct FeedPage: Decodable, Sendable {
         var cursor: String?
         var feed: [FeedViewPost]
+        var skippedRecords = 0
+
+        init(cursor: String? = nil, feed: [FeedViewPost]) {
+            self.cursor = cursor
+            self.feed = feed
+        }
+
+        private enum CodingKeys: CodingKey { case cursor, feed }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            cursor = try container.decodeIfPresent(String.self, forKey: .cursor)
+            var rows = try container.nestedUnkeyedContainer(forKey: .feed)
+            feed = []
+            feed.reserveCapacity(rows.count ?? 0)
+            while !rows.isAtEnd {
+                // Consume exactly one slot even if a nested author or embed is
+                // incomplete. Never manufacture a post with missing safety data.
+                let row = try rows.superDecoder()
+                do { feed.append(try FeedViewPost(from: row)) }
+                catch is DecodingError { skippedRecords += 1 }
+            }
+        }
+    }
+
+    /// Preserve earlier pages if a later response is unreadable. A malformed
+    /// envelope still throws, and rate limits and cancellation always propagate.
+    static func trendingPages(_ fetch: (String?) async throws -> FeedPage) async throws -> [FeedViewPost] {
+        var posts: [FeedViewPost] = []
+        var cursor: String?
+        var seen = Set<String>()
+        for _ in 0..<3 {
+            try Task.checkCancellation()
+            let page: FeedPage
+            do { page = try await fetch(cursor) }
+            catch is DecodingError where !posts.isEmpty { break }
+            posts += page.feed
+            guard !page.feed.isEmpty || page.skippedRecords > 0,
+                  let next = page.cursor, !next.isEmpty, seen.insert(next).inserted else { break }
+            cursor = next
+        }
+        return posts
     }
 
     static func timeline(_ t: XRPCTransport, limit: Int = 30, cursor: String? = nil) async throws -> FeedPage {
@@ -140,10 +182,10 @@ enum BskyAPI {
     struct PostSearchResponse: Decodable, Sendable { var cursor: String?; var posts: [PostView] }
 
     static func searchPosts(_ t: XRPCTransport, q: String, tag: String? = nil, sort: String = "latest",
-                            url: String? = nil, domain: String? = nil,
+                            url: String? = nil, domain: String? = nil, until: String? = nil,
                             limit: Int = 25, cursor: String? = nil) async throws -> PostSearchResponse {
         try await t.get("app.bsky.feed.searchPosts",
-                        params: ["q": q, "tag": tag, "sort": sort, "url": url, "domain": domain,
+                        params: ["q": q, "tag": tag, "sort": sort, "url": url, "domain": domain, "until": until,
                                  "limit": String(limit), "cursor": cursor])
     }
 
@@ -453,9 +495,9 @@ enum BskyAPI {
         return r.count
     }
 
-    static func updateSeenNotifications(_ t: XRPCTransport) async throws {
+    static func updateSeenNotifications(_ t: XRPCTransport, seenAt: String = isoNow()) async throws {
         struct In: Encodable { var seenAt: String }
-        _ = try await t.post("app.bsky.notification.updateSeen", input: In(seenAt: isoNow()), as: EmptyResponse.self)
+        _ = try await t.post("app.bsky.notification.updateSeen", input: In(seenAt: seenAt), as: EmptyResponse.self)
     }
 
     // MARK: Identity

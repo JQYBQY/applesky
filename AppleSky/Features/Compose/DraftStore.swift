@@ -14,6 +14,9 @@ struct Draft: Codable, Identifiable, Hashable, Sendable {
     /// Post being replied to / quoted, so the draft comes back in context.
     var replyingToUri: String?
     var quotingUri: String?
+    var forum: Bool?
+    var community: ForumSpace?
+    var communityAccount: String?
 
     var preview: String {
         let text = segments.first?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

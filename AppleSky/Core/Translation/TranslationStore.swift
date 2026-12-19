@@ -31,6 +31,41 @@ enum TranslationState: Equatable {
     case failed
 }
 
+/// Detection usually confirms the original text. Keep that result for revisits
+/// without asking SwiftUI to redraw a card that already shows the original.
+final class TranslationResults {
+    private let values = PostLookup<String, TranslationState>()
+    private var checked = Set<String>()
+    private var order: [String] = []
+    private let limit: Int
+
+    init(limit: Int = 600) { self.limit = max(1, limit) }
+
+    func contains(_ key: String) -> Bool { checked.contains(key) }
+
+    subscript(key: String) -> TranslationState {
+        values[key] ?? .notNeeded
+    }
+
+    func set(_ key: String, _ state: TranslationState) {
+        if checked.insert(key).inserted {
+            order.append(key)
+            if order.count > limit {
+                let evicted = order.removeFirst()
+                checked.remove(evicted)
+                if values.storage[evicted] != nil { values[evicted] = nil }
+            }
+        }
+        if state == .notNeeded && values.storage[key] == nil { return }
+        values[key] = state == .notNeeded ? nil : state
+    }
+
+    func retry(_ key: String) {
+        if checked.remove(key) != nil { order.removeAll { $0 == key } }
+        if values.storage[key] != nil { values[key] = nil }
+    }
+}
+
 /// A tap owns one SwiftUI translation session. A view update may invoke its task
 /// more than once, and a cancelled task may finish after the next tap.
 struct TranslationPrompt {
@@ -81,15 +116,12 @@ struct TranslationPrompt {
 final class TranslationStore {
     static let shared = TranslationStore()
 
-    /// Roughly a few feed pages' worth. Entries are dropped oldest-first.
-    private static let cacheLimit = 600
-
-    private var states: [String: TranslationState] = [:]
-    private var order: [String] = []
+    private var states = TranslationResults()
+    private(set) var target = TranslationPolicy.targetLanguage
     @ObservationIgnored private var inFlight: Set<String> = []
 
     /// Posts the reader asked to see untranslated, by post ID.
-    private(set) var showingOriginal: Set<String> = []
+    private var showingOriginal = PostLookup<String, Bool>()
 
     // MARK: Preferences
 
@@ -122,19 +154,21 @@ final class TranslationStore {
     // MARK: Reading state
 
     func state(for id: String) -> TranslationState {
-        states[cacheKey(id)] ?? .notNeeded
+        states[cacheKey(id)]
     }
 
-    func isShowingOriginal(_ id: String) -> Bool { showingOriginal.contains(id) }
+    func isShowingOriginal(_ id: String) -> Bool { showingOriginal[id] == true }
 
     func toggleOriginal(_ id: String) {
-        if showingOriginal.contains(id) { showingOriginal.remove(id) } else { showingOriginal.insert(id) }
+        showingOriginal[id] = isShowingOriginal(id) ? nil : true
     }
 
-    /// The text to render for a post, and whether it is a translation.
-    func display(id: String, original: String) -> (text: String, translation: TranslatedText?) {
-        guard case .translated(let t) = state(for: id), !isShowingOriginal(id) else { return (original, nil) }
-        return (t.text, t)
+    /// Refresh on return from Settings, outside the card rendering path.
+    func refreshLanguage() {
+        let preferred = TranslationPolicy.targetLanguage
+        guard preferred != target else { return }
+        target = preferred
+        clear()
     }
 
     // MARK: Translating
@@ -144,13 +178,19 @@ final class TranslationStore {
     func translateIfNeeded(id: String, text: String, langs: [String]?) {
         guard isEnabled else { return }
         let key = cacheKey(id)
-        guard states[key] == nil, !inFlight.contains(key) else { return }
-
-        guard let source = TranslationPolicy.sourceLanguage(of: text, declared: langs) else {
-            set(key, .notNeeded)
-            return
+        guard !states.contains(key), inFlight.insert(key).inserted else { return }
+        let generation = states
+        Task { [weak self] in
+            let source = await LanguageDetection.shared.detect(text, declared: langs)
+            guard let self, self.states === generation else { return }
+            self.inFlight.remove(key)
+            guard self.isEnabled, key == self.cacheKey(id) else { return }
+            if let source {
+                self.start(key: key, text: text, source: source)
+            } else {
+                self.set(key, .notNeeded)
+            }
         }
-        start(key: key, text: text, source: source)
     }
 
     /// Runs the download prompt and the translation that follows it.
@@ -187,8 +227,9 @@ final class TranslationStore {
         inFlight.insert(key)
         set(key, .pending)
         let engine = engine
-        let target = TranslationPolicy.targetLanguage
+        let target = self.target
         let deepLKey = deepLKey
+        let generation = states
 
         Task { [weak self] in
             var result: TranslationState
@@ -212,7 +253,7 @@ final class TranslationStore {
             // A translation identical to the original (the detector was wrong) is just noise.
             if case .translated(let t) = result, t.text.trimmed == text.trimmed { result = .notNeeded }
             await MainActor.run {
-                guard let self else { return }
+                guard let self, self.states === generation else { return }
                 self.inFlight.remove(key)
                 self.set(key, result)
             }
@@ -222,36 +263,36 @@ final class TranslationStore {
     /// Re-run a post that failed or needs a download and the engine has since changed.
     func retry(id: String, text: String, langs: [String]?) {
         let key = cacheKey(id)
-        states[key] = nil
+        states.retry(key)
         translateIfNeeded(id: id, text: text, langs: langs)
     }
 
     // MARK: Cache
 
     private func cacheKey(_ id: String) -> String {
-        "\(id)|\(TranslationPolicy.targetLanguage)|\(engine.rawValue)"
+        "\(id)|\(target)|\(engine.rawValue)"
     }
 
     private func set(_ key: String, _ state: TranslationState) {
-        if states[key] == nil {
-            order.append(key)
-            if order.count > Self.cacheLimit {
-                let overflow = order.count - Self.cacheLimit
-                for k in order.prefix(overflow) { states[k] = nil }
-                order.removeFirst(overflow)
-            }
-        }
-        states[key] = state
+        states.set(key, state)
     }
 
     private func clear() {
-        states.removeAll()
-        order.removeAll()
-        showingOriginal.removeAll()
+        states = TranslationResults()
+        inFlight.removeAll()
+        showingOriginal = PostLookup()
     }
 }
 
 // MARK: - What to translate
+
+/// Serialize CPU-heavy language recognition away from scrolling and layout.
+private actor LanguageDetection {
+    static let shared = LanguageDetection()
+    func detect(_ text: String, declared: [String]?) -> String? {
+        TranslationPolicy.sourceLanguage(of: text, declared: declared)
+    }
+}
 
 enum TranslationPolicy {
     /// The reader's language, as a bare code ("en").
@@ -273,7 +314,7 @@ enum TranslationPolicy {
     static func sourceLanguage(of text: String, declared: [String]?) -> String? {
         let body = strippedForDetection(text)
         // Too little to go on — "lol", an emoji, a bare link.
-        guard body.count >= 12, body.contains(where: { $0.isLetter }) else { return nil }
+        guard body.prefix(12).count == 12, body.contains(where: { $0.isLetter }) else { return nil }
 
         let declaredCodes = (declared ?? []).compactMap { Locale(identifier: $0).language.languageCode?.identifier }
 
@@ -297,10 +338,16 @@ enum TranslationPolicy {
     }
 
     /// Links, @handles and #tags say nothing about the language and skew the detector.
-    private static func strippedForDetection(_ text: String) -> String {
+    private static let detectionPatterns = [
+        ("http", #"https?://\S+"#),
+        ("@", #"(?<![\p{L}\p{N}_.])@[a-zA-Z0-9.-]+"#),
+        ("#", #"#[\p{L}\p{N}_]+"#)
+    ].map { ($0.0, try! NSRegularExpression(pattern: $0.1)) }
+
+    static func strippedForDetection(_ text: String) -> String {
         var s = text
-        for pattern in ["https?://\\S+", "(?<![\\p{L}\\p{N}_.])@[a-zA-Z0-9.-]+", "#[\\p{L}\\p{N}_]+"] {
-            s = s.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        for (marker, regex) in detectionPatterns where s.contains(marker) {
+            s = regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " ")
         }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }

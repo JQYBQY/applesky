@@ -11,19 +11,43 @@ enum BrowserDock {
         post?.record?.reply != nil
     }
 
-    enum Pull: Equatable {
-        case none, preview, thread, minimize, close
+    static let handleHeight: CGFloat = 20
+
+    /// Only the visible slice changes size. The thread keeps a full viewport,
+    /// and the action row stays anchored to the bottom throughout the pull.
+    struct Travel {
+        let actions: CGFloat
+        let preview: CGFloat
+        let full: CGFloat
+
+        func height(pull: CGFloat, expanded: Bool, minimized: Bool) -> CGFloat {
+            let start = expanded ? full : (minimized ? actions : preview)
+            return min(full, max(actions, start - pull))
+        }
     }
 
-    static func pull(translation: CGSize, minimized: Bool, hasPost: Bool) -> Pull {
-        let x = translation.width, y = translation.height
-        if abs(x) > abs(y) { return x > 60 ? .close : .none }
-        if y > 36 { return minimized ? .close : .minimize }
-        if y < -28 {
-            if hasPost && (!minimized || y < -90) { return .thread }
-            return .preview
+    static func takesThreadPull(offset: CGFloat, velocity: CGPoint) -> Bool {
+        offset <= 1 && velocity.y > abs(velocity.x)
+    }
+
+    enum Landing: Equatable {
+        case stay, preview, thread, minimize
+    }
+
+    /// Commit a deliberate drag even if the finger stops before release. A
+    /// short, quick flick also counts. Never let a little recoil undo a long pull.
+    static func landing(pull: CGFloat, velocity: CGFloat, expanded: Bool,
+                        minimized: Bool, hasPost: Bool) -> Landing {
+        let speed = pull < 0 ? -velocity : velocity
+        let flick = abs(pull) >= 12 && speed >= 500
+        guard abs(pull) >= 28 || flick else { return .stay }
+        if expanded {
+            guard pull > 0 else { return .stay }
+            return minimized ? .minimize : .preview
         }
-        return .none
+        if pull > 0 { return minimized ? .stay : .minimize }
+        if hasPost && (!minimized || -pull >= 80 || flick) { return .thread }
+        return .preview
     }
 }
 
@@ -58,15 +82,102 @@ struct BrowserActionLabel: View {
         ViewThatFits(in: .horizontal) {
             if !count.isEmpty {
                 HStack(spacing: 5) {
-                    Image(systemName: system)
+                    Image(systemName: system).rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
                     Text(count).font(.subheadline.weight(.medium).monospacedDigit())
                 }
                 .fixedSize()
             }
-            Image(systemName: system)
+            Image(systemName: system).rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
         }
         .font(.system(size: 21, weight: .medium))
         .frame(minWidth: 44, maxWidth: .infinity, minHeight: BrowserDock.minimumActionHeight)
         .contentShape(Rectangle())
+    }
+}
+
+/// Read the offset at gesture start without redrawing the drawer while scrolling.
+@MainActor
+final class BrowserThreadScroll {
+    var offset: CGFloat = 0
+}
+
+/// Keep one recognizer on the drawer surface, outside the changing contents.
+/// A pan cancels the original button touch even when it began over Save or More.
+struct BrowserDrawerPan: UIGestureRecognizerRepresentable {
+    enum Event {
+        case moved(CGFloat)
+        case released(CGFloat, CGFloat)
+        case back
+    }
+
+    let scroll: BrowserThreadScroll
+    let expanded: Bool
+    let handle: (Event) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let converter: CoordinateSpaceConverter
+        let scroll: BrowserThreadScroll
+        var expanded: Bool
+        var horizontal = false
+        var lastPull: CGFloat = 0
+
+        init(converter: CoordinateSpaceConverter, scroll: BrowserThreadScroll, expanded: Bool) {
+            self.converter = converter
+            self.scroll = scroll
+            self.expanded = expanded
+        }
+
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: nil)
+            horizontal = abs(v.x) > abs(v.y)
+            lastPull = 0
+            if horizontal { return v.x > 0 }
+            guard expanded else { return true }
+            let startY = converter.localLocation.y - pan.translation(in: nil).y
+            return startY <= BrowserDock.handleHeight ||
+                BrowserDock.takesThreadPull(offset: scroll.offset, velocity: v)
+        }
+
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard let view = other.view as? UIScrollView else { return false }
+            return other === view.panGestureRecognizer
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator(converter: converter, scroll: scroll, expanded: expanded)
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.expanded = expanded
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        let translation = pan.translation(in: nil)
+        let state = context.coordinator
+        if state.horizontal {
+            if pan.state == .ended, translation.x > 60, translation.x > abs(translation.y) { handle(.back) }
+            return
+        }
+        switch pan.state {
+        case .began, .changed:
+            state.lastPull = translation.y
+            handle(.moved(translation.y))
+        case .ended:
+            handle(.released(translation.y, pan.velocity(in: nil).y))
+        case .cancelled:
+            handle(.released(state.lastPull, 0))
+        default: break
+        }
     }
 }

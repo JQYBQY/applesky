@@ -8,6 +8,7 @@ import Foundation
 @MainActor
 final class PostSeed {
     static let shared = PostSeed()
+    weak var settings: AppSettings?
     /// Bound so a long session can't keep every opened post in memory forever.
     private static let cap = 40
 
@@ -22,7 +23,7 @@ final class PostSeed {
         while order.count > Self.cap {
             posts.removeValue(forKey: order.removeFirst())
         }
-        if warmMedia { prefetch(post) }
+        if warmMedia, settings?.textOnly != true { prefetch(post) }
     }
 
     func post(for uri: String) -> PostView? { posts[uri] }

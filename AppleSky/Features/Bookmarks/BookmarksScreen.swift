@@ -10,6 +10,7 @@ struct BookmarksScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
     @State private var posts: [FeedViewPost] = []
+    @State private var index = PostPageIndex()
     @State private var cursor: String?
     @State private var loading = false
     @State private var error: String?
@@ -26,7 +27,7 @@ struct BookmarksScreen: View {
             } else {
                 MasonryGrid(items: posts,
                             estimatedHeight: { item, w in
-                                PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
+                                PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
                             },
                             onReachEnd: { Task { await load(reset: false) } }) { item, width in
                     PostCardView(item: item, width: width)
@@ -49,13 +50,9 @@ struct BookmarksScreen: View {
                 try await BskyAPI.bookmarks(t, cursor: cursor)
             }
             // Deleted or blocked bookmarks come back as stubs with no author; drop them.
-            let mapped = page.bookmarks.compactMap { $0.item?.asPostView }.map { FeedViewPost(post: $0) }
-            if reset {
-                posts = mapped
-            } else {
-                let known = Set(posts.map(\.id))
-                posts += mapped.filter { !known.contains($0.id) }
-            }
+            let available = page.bookmarks.compactMap { $0.item?.asPostView }
+            let fresh = index.newPosts(available, reset: reset).map { FeedViewPost(post: $0) }
+            if reset { posts = fresh } else { posts += fresh }
             cursor = page.bookmarks.isEmpty ? nil : page.cursor
         } catch {
             self.error = friendlyError(error)

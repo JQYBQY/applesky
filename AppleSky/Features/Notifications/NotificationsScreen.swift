@@ -1,148 +1,266 @@
 import SwiftUI
 
-/// Full notifications list: like / repost / follow / mention / reply / quote (artsky panel parity).
-/// Reached from "See all" in the account panel.
 struct NotificationsScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
-    @State private var notifications: [NotificationView] = []
-    @State private var cursor: String?
-    @State private var loading = false
-    @State private var error: String?
-    @State private var displayedAccount: String?
-    @State private var requestID = UUID()
-    @State private var subjects: [String: PostView] = [:]
-    /// Which kinds to ask the server for. Empty means everything.
-    @State private var filter: NotificationFilter = .all
+    @Namespace private var underline
+    var pushed = false
+
+    private var selection: Binding<NotificationPage> {
+        Binding(get: { NotificationPage.restored(router.notificationFilter) },
+                set: { router.notificationFilter = $0.rawValue })
+    }
 
     var body: some View {
         Group {
-            if !session.isLoggedIn {
-                SignInPrompt(feature: "Notifications")
-            } else if let error, notifications.isEmpty {
-                ErrorRetryView(message: error) { await load(reset: true) }
-            } else if notifications.isEmpty && loading {
-                ProgressView()
-            } else if notifications.isEmpty {
-                ContentUnavailableView("No notifications", systemImage: "bell")
-                    .scrollablePlaceholder()
-            } else {
-                list
-            }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if session.isLoggedIn { filterBar }
-        }
-        .navigationTitle("Notifications")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
             if session.isLoggedIn {
-                ToolbarItem(placement: .primaryAction) {
-                    NavigationLink(value: Destination.notificationSettings) {
-                        Image(systemName: "gearshape")
+                VStack(spacing: 0) {
+                    if !pushed {
+                        tabs
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 52)
+                            .overlay(alignment: .trailing) {
+                                settingsLink
+                                    .buttonStyle(.glass).buttonBorderShape(.circle)
+                                    .frame(width: 44, height: 44)
+                                    .padding(.trailing, 8)
+                            }
+                            .overlay(alignment: .bottom) { Divider() }
                     }
-                    .accessibilityLabel("Notification settings")
+                    // A page-style TabView otherwise clips its child lists at the tab bar.
+                    // Leave clearance at the end of the scrollable content, not under the pager.
+                    GeometryReader { proxy in
+                        TabView(selection: selection) {
+                            NotificationList(stream: .all, active: selection.wrappedValue == .all)
+                                .tag(NotificationPage.all)
+                            NotificationList(stream: .mentions, active: selection.wrappedValue == .mentions)
+                                .tag(NotificationPage.mentions)
+                        }
+                        .tabViewStyle(.page(indexDisplayMode: .never))
+                        .contentMargins(.bottom, proxy.safeAreaInsets.bottom, for: .scrollContent)
+                        .scrollEdgeEffectHidden(true, for: .bottom)
+                        .ignoresSafeArea(.container, edges: .bottom)
+                    }
                 }
+                .id(session.activeDid)
+                .toolbarBackground(.hidden, for: .tabBar)
+                .toolbar(pushed ? .visible : .hidden, for: .navigationBar)
+                .toolbar {
+                    if pushed {
+                        ToolbarItem(placement: .principal) { tabs }
+                        ToolbarItem(placement: .primaryAction) { settingsLink }
+                    }
+                }
+            } else {
+                SignInPrompt(feature: "Notifications")
+                    .navigationTitle("Notifications")
             }
         }
-        .task(id: session.activeDid) {
-            if displayedAccount != session.activeDid {
-                clearPage()
-                displayedAccount = session.activeDid
-                filter = router.notificationFilter.flatMap(NotificationFilter.init(rawValue:)) ?? .all
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var settingsLink: some View {
+        NavigationLink(value: Destination.notificationSettings) {
+            Image(systemName: "gearshape").font(.title3)
+        }
+        .accessibilityLabel("Notification settings")
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 0) {
+            ForEach(NotificationPage.allCases, id: \.self) { page in
+                let selected = selection.wrappedValue == page
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { selection.wrappedValue = page }
+                } label: {
+                    HStack(spacing: 5) {
+                        if page == .all { Image(systemName: "bell").accessibilityHidden(true) }
+                        Text(page.title)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .foregroundStyle(selected ? .primary : .secondary)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .contentShape(Rectangle())
+                    .overlay(alignment: .bottom) {
+                        if selected {
+                            Capsule().fill(.primary).frame(width: 52, height: 3)
+                                .matchedGeometryEffect(id: "selection", in: underline)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("notifications-" + page.rawValue)
             }
-            guard let did = session.activeDid else { return }
-            await load(reset: true)
-            guard !Task.isCancelled, session.activeDid == did else { return }
-            if error == nil {
-                ActivityAlerts.shared.clearNotification()
-                try? await session.withAuthRetry { t in try await BskyAPI.updateSeenNotifications(t) }
+        }
+        .frame(maxWidth: 480)
+    }
+}
+
+struct NewPostNotificationsScreen: View {
+    @Environment(SessionStore.self) private var session
+
+    var body: some View {
+        Group {
+            if session.isLoggedIn {
+                NotificationList(stream: .newPosts, active: true).id(session.activeDid)
+            } else {
+                SignInPrompt(feature: "New posts")
             }
+        }
+        .navigationTitle("New posts")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Each page owns its cursor, previews and scroll position.
+private struct NotificationList: View {
+    @Environment(AppSettings.self) private var settings
+    let stream: NotificationStream
+    let active: Bool
+    @Environment(\.feedPlaybackActive) private var playbackActive
+    @Environment(SessionStore.self) private var session
+    @Environment(Router.self) private var router
+    @State private var index = NotificationGroup.Index()
+    @State private var subjects: [String: PostView] = [:]
+    @State private var cursor: String?
+    @State private var loading = false
+    @State private var lastRefresh: Date?
+    @State private var error: String?
+    @State private var requestID = UUID()
+    @State private var paging = NotificationPaging()
+    @State private var olderRequest: String?
+    @State private var needsFill = false
+    @State private var pendingSeenAt: String?
+
+    // Keep the original unread flags on pages that are part of the initial fill.
+    private var seenAtToSend: String? {
+        active && !loading && fillCursor == nil ? pendingSeenAt : nil
+    }
+
+    private var fillCursor: String? {
+        guard active, error == nil, olderRequest == nil, needsFill || index.groups.isEmpty else { return nil }
+        return cursor
+    }
+
+    private var emptyTitle: String {
+        switch stream {
+        case .all: "No notifications"
+        case .mentions: "No mentions yet"
+        case .newPosts: "No new posts"
         }
     }
 
-    /// Filtering happens server-side via `reasons`, so a quiet type doesn't burn a page of
-    /// results before the interesting ones show up.
-    private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(NotificationFilter.allCases, id: \.self) { option in
-                    Button {
-                        guard filter != option else { return }
-                        clearPage()
-                        filter = option
-                        router.notificationFilter = option.rawValue
-                        Task { await load(reset: true) }
-                    } label: {
-                        Text(option.label)
-                            .font(.caption.weight(filter == option ? .semibold : .regular))
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(filter == option ? AnyShapeStyle(Color.accentColor.opacity(0.18))
-                                                         : AnyShapeStyle(.background.secondary),
-                                        in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-        }
-        .background(.bar)
-    }
-
-    private var list: some View {
-        List {
-            NotificationRows(notifications: notifications, subjects: subjects) { router.push($0) }
-            if let cursor {
+    var body: some View {
+        Group {
+            if index.groups.isEmpty, let error {
+                ErrorRetryView(message: error) { await load(reset: true) }
+            } else if index.groups.isEmpty, lastRefresh == nil || cursor != nil {
                 ProgressView()
-                    .id(cursor)
-                    .frame(maxWidth: .infinity)
-                    .onAppear { Task { await load(reset: false) } }
+            } else if index.groups.isEmpty {
+                RefreshablePlaceholder(refresh: { await load(reset: true) }) {
+                    ContentUnavailableView(emptyTitle, systemImage: stream == .mentions ? "at" : "bell")
+                }
+            } else {
+                List {
+                    NotificationRows(groups: index.groups, subjects: subjects,
+                                     bundlePosts: stream == .all) { router.push($0) }
+                        .environment(\.feedPlaybackActive, active && playbackActive)
+                    if let error {
+                        Button("Retry: \(error)") { Task { await load(reset: cursor == nil) } }
+                    } else if loading, olderRequest != nil {
+                        ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollBounceBehavior(.always, axes: .vertical)
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting { paging.beginScroll() }
+                    if phase == .idle { paging.endScroll() }
+                }
+                .onScrollGeometryChange(for: NotificationPaging.Viewport.self) { geo in
+                    NotificationPaging.Viewport(offset: geo.contentOffset.y + geo.contentInsets.top,
+                                                remaining: geo.contentSize.height - geo.visibleRect.maxY,
+                                                content: geo.contentSize.height,
+                                                available: geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom)
+                } action: { previous, next in
+                    if needsFill != next.needsMore { needsFill = next.needsMore }
+                    guard active, !loading, olderRequest == nil, error == nil, let cursor,
+                          !next.needsMore, paging.advance(from: previous.position, to: next.position) else { return }
+                    olderRequest = cursor
+                }
+                .task(id: olderRequest) {
+                    guard let olderRequest else { return }
+                    defer { self.olderRequest = nil }
+                    if cursor == olderRequest { await load(reset: false) }
+                }
+                .postListCanvas()
+                .refreshable { await load(reset: true) }
             }
         }
-        .listStyle(.plain)
-        .refreshable { await load(reset: true) }
-    }
-
-    private func clearPage() {
-        requestID = UUID()
-        notifications = []
-        subjects = [:]
-        error = nil
-        cursor = nil
-        loading = false
+        .task(id: seenAtToSend) {
+            guard let stamp = seenAtToSend else { return }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard stamp == seenAtToSend, !Task.isCancelled else { return }
+            try? await session.withAuthRetry { t in try await BskyAPI.updateSeenNotifications(t, seenAt: stamp) }
+            if !Task.isCancelled, pendingSeenAt == stamp { pendingSeenAt = nil }
+        }
+        .task(id: fillCursor) {
+            guard let requested = fillCursor else { return }
+            // Wait for self-sizing rows to settle before fetching another page.
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard requested == fillCursor, !loading, !Task.isCancelled else { return }
+            await load(reset: false)
+        }
+        .task(id: active) {
+            guard active, lastRefresh.map({ Date().timeIntervalSince($0) > 60 }) ?? true else { return }
+            await load(reset: true)
+        }
     }
 
     private func load(reset: Bool) async {
-        guard let did = session.activeDid, reset || (!loading && cursor != nil) else { return }
+        guard active, let did = session.activeDid, reset || (!loading && cursor != nil) else { return }
         let id = UUID()
         requestID = id
         loading = true
         defer { if requestID == id { loading = false } }
         let next = reset ? nil : cursor
+        let reasons = stream.reasons
         do {
-            let page = try await session.withAuthRetry { [reasons = filter.reasons] t in
+            let page = try await session.withAuthRetry { t in
                 try await BskyAPI.notifications(t, reasons: reasons, cursor: next)
             }
             guard requestID == id, !Task.isCancelled, session.activeDid == did else { return }
-            var existing = reset ? [] : Set(notifications.map(\.id))
-            let fresh = page.notifications.filter { existing.insert($0.id).inserted }
-            if reset {
-                notifications = fresh
-                let current = Set(fresh.compactMap(\.postURI))
-                subjects = subjects.filter { current.contains($0.key) }
-            } else {
-                notifications += fresh
+            var existing = Set<String>()
+            let fresh = page.notifications.filter {
+                (reasons.isEmpty || reasons.contains($0.reason)) && (reset || !index.contains($0)) && existing.insert($0.id).inserted
             }
-            error = nil
-            let posts = await session.notificationPreviews(for: fresh, excluding: Set(subjects.keys))
+            // The bundle shows avatars only. Load its full posts in the dedicated list.
+            let previews = stream == .all ? fresh.filter { $0.reason != "subscribed-post" } : fresh
+            let posts = await session.notificationPreviews(for: previews, excluding: reset ? [] : Set(subjects.keys))
             guard requestID == id, !Task.isCancelled, session.activeDid == did else { return }
+            if reset {
+                index = NotificationGroup.Index()
+                let current = Set(previews.compactMap(\.postURI))
+                subjects = subjects.filter { current.contains($0.key) }
+                lastRefresh = Date()
+            }
+            session.notificationReads.rememberSubscriptions(fresh, alreadySeen: settings.hasSeen)
+            index.append(fresh, bundlePosts: stream == .all)
             for post in posts { subjects[post.uri] = post }
-            cursor = page.notifications.isEmpty || page.cursor == next ? nil : page.cursor
+            error = nil
+            cursor = paging.nextCursor(after: next, returned: page.cursor)
+            loading = false
+            if reset, stream == .all {
+                session.notificationReads.clearBadge()
+                ActivityAlerts.shared.clearNotification()
+                pendingSeenAt = isoNow()
+            }
         } catch {
             guard requestID == id, !Task.isCancelled, session.activeDid == did else { return }
-            if reset { self.error = friendlyError(error) }
+            self.error = friendlyError(error)
         }
     }
 }
@@ -154,34 +272,5 @@ extension SessionStore {
         let wanted = NotificationView.previewURIs(items, excluding: known)
         guard !wanted.isEmpty, !Task.isCancelled else { return [] }
         return (try? await withAuthRetry { t in try await BskyAPI.posts(t, uris: wanted) }) ?? []
-    }
-}
-
-/// The chips above the notifications list. Each maps to the `reasons` the server filters by.
-enum NotificationFilter: String, CaseIterable {
-    case all, replies, mentions, likes, reposts, follows, subscribed
-
-    var label: String {
-        switch self {
-        case .all: "All"
-        case .replies: "Replies"
-        case .mentions: "Mentions & quotes"
-        case .likes: "Likes"
-        case .reposts: "Reposts"
-        case .follows: "Follows"
-        case .subscribed: "Subscribed"
-        }
-    }
-
-    var reasons: [String] {
-        switch self {
-        case .all: []
-        case .replies: ["reply"]
-        case .mentions: ["mention", "quote"]
-        case .likes: ["like", "like-via-repost"]
-        case .reposts: ["repost", "repost-via-repost"]
-        case .follows: ["follow"]
-        case .subscribed: ["subscribed-post"]
-        }
     }
 }

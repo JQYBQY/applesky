@@ -41,8 +41,8 @@ struct FindRelatedButton: View {
     @Environment(Router.self) private var router
 
     var body: some View {
-        if InteractionStore.shared.matches.eligible(post), PostMedia.from(post) != nil || !MatchKey.keys(post).isEmpty {
-            let media = PostMedia.from(post)
+        if InteractionStore.shared.matches.canFindRelated(post) {
+            let media = PostMedia.source(post.embed)
             Button {
                 router.showRelated(post, account: session.activeDid)
             } label: {

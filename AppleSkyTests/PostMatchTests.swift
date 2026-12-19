@@ -48,6 +48,18 @@ import Testing
         #expect(index.earlier(than: b).isEmpty)
     }
 
+    @Test func matchingKeepsNormalizedWordsAndCountsOnlyProseLetters() {
+        let letters = String(repeating: "a", count: 32)
+        let unicode = String(repeating: "光", count: 32)
+        for text in [letters, unicode, phrase] {
+            #expect(MatchKey.keys(post("a", 1, text: text)) == [.text(text)])
+            #expect(MatchKey.keys(post("b", 1, text: " \t" + text + "\r\n")) == [.text(text)])
+        }
+        for text in [String(letters.dropLast()) + "!", "#"+letters, "@"+letters, letters+"://host", "🙂"+String(unicode.dropLast())] {
+            #expect(MatchKey.keys(post("a", 1, text: text)).isEmpty)
+        }
+    }
+
     @Test func textOrderExclusionsAndEviction() {
         let index = PostMatchIndex(limit: 2)
         let a = post("a", 1, text: phrase), b = post("b", 2, text: phrase)
@@ -100,6 +112,18 @@ import Testing
         var later = post("b", 2, text: phrase)
         later.indexedAt = nil
         #expect(index.earlier(than: later).isEmpty)
+    }
+
+    @Test func sameTimestampUsesURIAndRemovingWinnerRevealsNext() {
+        let index = PostMatchIndex()
+        let a = post("a", 1, text: phrase)
+        let b = post("b", 1, text: phrase)
+        let later = post("c", 2, text: phrase)
+        index.remember(b)
+        index.remember(a)
+        #expect(index.earlier(than: later).first?.earlier.uri == a.uri)
+        index.remove(a.uri)
+        #expect(index.earlier(than: later).first?.earlier.uri == b.uri)
     }
 
     @Test func changingAccountDropsHistory() {

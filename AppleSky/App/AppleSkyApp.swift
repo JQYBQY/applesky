@@ -19,6 +19,7 @@ struct AppleSkyApp: App {
         UNUserNotificationCenter.current().delegate = ActivityAlerts.shared
         let session = SessionStore()
         let settings = AppSettings()
+        PostSeed.shared.settings = settings
         settings.accountDid = session.active?.did
         let router = Router()
         router.restore(for: session.active?.did)
@@ -51,6 +52,7 @@ struct AppleSkyApp: App {
                 // Going to the background is the last dependable moment to refresh the
                 // session backup file — it's what a re-signed update installs restores from.
                 .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { TranslationStore.shared.refreshLanguage() }
                     if phase == .background {
                         session.syncVault()
                         ActivityAlerts.shared.enteredBackground(session.active?.did)

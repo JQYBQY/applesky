@@ -29,7 +29,8 @@ actor ImageLoader {
         return dir
     }()
 
-    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private let decodes = SharedImageWork<String, UIImage>()
+    private let originals = SharedImageWork<URL, Data>()
 
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -42,6 +43,7 @@ actor ImageLoader {
     /// Fire-and-forget decode, so a tap on a card can start the full-size image before the
     /// post screen asks for it.
     nonisolated func prefetch(_ url: URL, targetWidth: CGFloat) {
+        guard memory.object(forKey: Self.memoryKey(url, pixels: Int(targetWidth * 2))) == nil else { return }
         Task { _ = await image(for: url, targetWidth: targetWidth) }
     }
 
@@ -49,13 +51,13 @@ actor ImageLoader {
         "\(url.absoluteString)|\(pixels / 128)" as NSString
     }
 
-    nonisolated func cached(_ url: URL, targetWidth: CGFloat) -> UIImage? {
+    nonisolated func cached(_ url: URL, targetWidth: CGFloat) -> (image: UIImage, exact: Bool)? {
         let pixels = Int(targetWidth * 2)
-        if let hit = memory.object(forKey: Self.memoryKey(url, pixels: pixels)) { return hit }
+        if let hit = memory.object(forKey: Self.memoryKey(url, pixels: pixels)) { return (hit, true) }
         // A small post avatar can stand in for the larger profile avatar
         // while the full decode runs. Never put it in the larger bucket.
         guard (128..<256).contains(pixels) else { return nil }
-        return memory.object(forKey: Self.memoryKey(url, pixels: 0))
+        return memory.object(forKey: Self.memoryKey(url, pixels: 0)).map { ($0, false) }
     }
 
     /// Fetch + decode an image at ~`targetWidth` points wide. Deduplicates concurrent requests.
@@ -65,27 +67,27 @@ actor ImageLoader {
         let key = Self.memoryKey(url, pixels: pixelWidth)
         if let hit = memory.object(forKey: key) { return hit }
 
-        let keyStr = key as String
-        if let task = inFlight[keyStr] { return await task.value }
-        let task = Task<UIImage?, Never> { [dir] in
-            let file = dir.appending(path: Self.fileName(for: url))
-            var data = try? Data(contentsOf: file)
-            if data == nil {
-                guard let (fetched, resp) = try? await Self.session.data(from: url),
-                      (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true else { return nil }
-                data = fetched
-                try? fetched.write(to: file)
+        let bucket = key as String
+        return await decodes.value(for: bucket) { [originals, memory, dir] in
+            // The actor hop may have raced a completed decode.
+            if let hit = memory.object(forKey: bucket as NSString) { return hit }
+            // A feed thumbnail, a Reel and a prefetch may request different
+            // pixel sizes of one URL. Fetch the encoded bytes only once.
+            let data = await originals.value(for: url) {
+                let file = dir.appending(path: Self.fileName(for: url))
+                if let cached = try? Data(contentsOf: file) { return cached }
+                guard !Task.isCancelled, let (fetched, resp) = try? await Self.session.data(from: url),
+                      (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+                      !Task.isCancelled else { return nil }
+                try? fetched.write(to: file, options: .atomic)
+                return fetched
             }
-            guard let data else { return nil }
-            return Self.downsample(data: data, maxPixel: max(pixelWidth, 64))
+            guard !Task.isCancelled, let data,
+                  let img = Self.downsample(data: data, maxPixel: max(pixelWidth, 64)) else { return nil }
+            memory.setObject(img, forKey: bucket as NSString,
+                             cost: Int(img.size.width * img.size.height * img.scale * img.scale * 4))
+            return img
         }
-        inFlight[keyStr] = task
-        let img = await task.value
-        inFlight[keyStr] = nil
-        if let img {
-            memory.setObject(img, forKey: key, cost: Int(img.size.width * img.size.height * img.scale * img.scale * 4))
-        }
-        return img
     }
 
     nonisolated static func downsample(data: Data, maxPixel: Int) -> UIImage? {
@@ -103,7 +105,14 @@ actor ImageLoader {
 
     nonisolated static func fileName(for url: URL) -> String {
         let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
-        return digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+        let digits = Array("0123456789abcdef".utf8)
+        var name: [UInt8] = []
+        name.reserveCapacity(24)
+        for byte in digest.prefix(12) {
+            name.append(digits[Int(byte >> 4)])
+            name.append(digits[Int(byte & 15)])
+        }
+        return String(decoding: name, as: UTF8.self)
     }
 
     // MARK: Disk management (Settings parity: usage readout + clear)
@@ -140,9 +149,80 @@ actor ImageLoader {
     }
 }
 
+/// Each caller owns one interest in the work. Leaving a lazy stack cancels
+/// the download only when the last consumer (including prefetch) goes away.
+actor SharedImageWork<Key: Hashable & Sendable, Value: Sendable> {
+    private final class Flight: Sendable {
+        let task: Task<Value?, Never>
+        init(_ work: @escaping @Sendable () async -> Value?) {
+            task = Task { await work() }
+        }
+    }
+
+    private var active: [Key: (flight: Flight, readers: Int)] = [:]
+
+    func readerCount(for key: Key) -> Int { active[key]?.readers ?? 0 }
+
+    func value(for key: Key, work: @escaping @Sendable () async -> Value?) async -> Value? {
+        guard !Task.isCancelled else { return nil }
+        let flight: Flight
+        if let existing = active[key] {
+            flight = existing.flight
+            active[key]?.readers += 1
+        } else {
+            flight = Flight(work)
+            active[key] = (flight, 1)
+        }
+        let result = await withTaskCancellationHandler {
+            await flight.task.value
+        } onCancel: {
+            Task { await self.cancel(key, flight: flight) }
+        }
+        // A cancelled request can finish after a new flight has taken its key.
+        if active[key]?.flight === flight { active[key] = nil }
+        return Task.isCancelled ? nil : result
+    }
+
+    private func cancel(_ key: Key, flight: Flight) {
+        guard let entry = active[key], entry.flight === flight else { return }
+        if entry.readers > 1 {
+            active[key]?.readers -= 1
+        } else {
+            active[key] = nil
+            flight.task.cancel()
+        }
+    }
+}
+
 // MARK: - SwiftUI view
 
 import SwiftUI
+
+/// Pin the exact image for this view across memory cache evictions. A hit
+/// is already in this render pass. Only a later decode needs to notify SwiftUI.
+@Observable
+final class ImageDisplay<Key: Equatable, Bitmap> {
+    @ObservationIgnored private var current: Key?
+    @ObservationIgnored private var retained: Bitmap?
+
+    func resolve(_ request: Key, lookup: () -> (image: Bitmap, exact: Bool)?) -> (image: Bitmap, exact: Bool)? {
+        if current == request, let retained { return (retained, true) }
+        current = request
+        let hit = lookup()
+        if let hit, hit.exact {
+            retained = hit.image
+        } else {
+            retained = nil
+            access(keyPath: \.retained)
+        }
+        return hit
+    }
+
+    func finish(_ request: Key, image: Bitmap) {
+        guard current == request, retained == nil else { return }
+        withMutation(keyPath: \.retained) { retained = image }
+    }
+}
 
 /// Async image backed by ImageLoader; renders a placeholder tinted rectangle while loading.
 struct CachedImage: View {
@@ -153,17 +233,20 @@ struct CachedImage: View {
     /// while the full-size decode lands.
     var showsPlaceholder = true
 
-    @State private var loaded: (url: URL, image: UIImage)?
-
-    private var image: UIImage? {
-        guard let url else { return nil }
-        if let loaded, loaded.url == url { return loaded.image }
-        return ImageLoader.shared.cached(url, targetWidth: targetWidth)
+    private struct Request: Hashable {
+        let url: URL?
+        let bucket: Int
     }
+    private var request: Request { Request(url: url, bucket: Int(targetWidth * 2) / 128) }
+    @State private var display = ImageDisplay<Request, UIImage>()
 
     var body: some View {
+        let request = self.request
+        let hit = display.resolve(request) {
+            url.flatMap { ImageLoader.shared.cached($0, targetWidth: targetWidth) }
+        }
         ZStack {
-            if let image {
+            if let image = hit?.image {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
@@ -171,11 +254,15 @@ struct CachedImage: View {
                 Rectangle().fill(.quaternary)
             }
         }
-        .task(id: url) {
-            guard let url else { loaded = nil; return }
-            let found = await ImageLoader.shared.image(for: url, targetWidth: targetWidth)
-            guard !Task.isCancelled else { return }
-            loaded = found.map { (url, $0) }
+        .background {
+            if let url, hit?.exact != true {
+                Color.clear.task(id: request) {
+                    guard !Task.isCancelled,
+                          let image = await ImageLoader.shared.image(for: url, targetWidth: targetWidth),
+                          !Task.isCancelled else { return }
+                    display.finish(request, image: image)
+                }
+            }
         }
     }
 }

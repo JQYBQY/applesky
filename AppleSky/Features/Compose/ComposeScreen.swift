@@ -11,6 +11,9 @@ struct ComposeRequest: Identifiable, Equatable {
     var replyingTo: PostView? = nil
     var quoting: PostView? = nil
     var initialText = ""
+    var watchNewTopic = false
+    var community: ForumSpace?
+    var forumReply = false
     /// Images handed over by the share extension, already JPEG-encoded.
     var sharedImages: [Data] = []
     var sharedVideo: URL? = nil
@@ -47,18 +50,41 @@ struct ComposeScreen: View {
 
     struct Segment: Identifiable {
         let id = UUID()
-        var text = ""
+        // Keep the plan with its inputs. All SwiftUI consumers read the same
+        // partition, including when a draft is restored or a mention is completed.
+        private(set) var plan: ForumPostPlan
+        var text: String {
+            didSet { plan = ForumPostPlan(text, spoiler: hasSpoiler) }
+        }
+        var hasSpoiler: Bool {
+            didSet { plan = ForumPostPlan(text, spoiler: hasSpoiler) }
+        }
+
+        init(text: String = "", hasSpoiler: Bool = false, mediaSensitive: Bool = false) {
+            self.text = text
+            self.hasSpoiler = hasSpoiler
+            self.mediaSensitive = mediaSensitive
+            plan = ForumPostPlan(text, spoiler: hasSpoiler)
+        }
+
         var images: [ComposeImage] = []
         var video: ComposeVideo?
         /// Auto-detected link card for the first link in the text.
         var link: LinkCard?
         /// Links the user explicitly removed, so detection doesn't put them straight back.
         var refusedLinks: Set<String> = []
-        var hasSpoiler = false
         var mediaSensitive = false
 
         /// Bluesky allows one kind of media per post.
         var hasMedia: Bool { !images.isEmpty || video != nil }
+
+        // Count without allocating attachment-bearing segments or UUIDs. Manual
+        // mode keeps even an invalid, unsplittable draft as one editable post.
+        func postCount(autoThread: Bool) -> Int {
+            if plan.parts.isEmpty { return autoThread ? 0 : 1 }
+            if plan.parts.count == 1 && plan.parts[0].isEmpty && !hasMedia && link == nil { return 0 }
+            return autoThread ? plan.parts.count : 1
+        }
     }
 
     struct ComposeImage: Identifiable {
@@ -94,7 +120,7 @@ struct ComposeScreen: View {
         var data: Data
     }
 
-    static let maxChars = 300
+    static let maxChars = ForumPostPlan.limit
     /// `embed.gallery` allows 20, but its own description tells authoring clients to hold
     /// at 10, and that's what every other Bluesky client offers.
     static let maxImages = 10
@@ -104,6 +130,13 @@ struct ComposeScreen: View {
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var videoItem: PhotosPickerItem?
     @State private var posting = false
+    @State private var community: ForumSpace?
+    @State private var forumDraft = false
+    @State private var confirmed: [StrongRef] = []
+    @State private var publishingAccount: String?
+    @State private var pending: [Segment] = []
+    @State private var closePartial = false
+    @State private var reviewingBreaks = false
     @State private var busyMessage: String?
     @State private var uploadProgress: Double = 0
     @State private var error: String?
@@ -129,13 +162,36 @@ struct ComposeScreen: View {
     }
 
     private var segment: Segment { segments[current] }
-    private var remaining: Int { Self.maxChars - segments[current].text.count }
+    private var autoThread: Bool { request.watchNewTopic || request.forumReply || forumDraft || community != nil }
+    private var postCount: Int { segments.reduce(0) { $0 + $1.postCount(autoThread: autoThread) } }
+    private var remaining: Int {
+        let count = autoThread ? (segment.plan.parts.last?.count ?? segment.text.count) : segment.text.count
+        return Self.maxChars - count - (segment.hasSpoiler && count > 0 ? 4 : 0)
+    }
+    private func expanded(_ seg: Segment) -> [Segment] {
+        let parts = seg.plan.parts
+        let cardIndex = seg.link.flatMap { card in parts.firstIndex { $0.contains(card.uri) } } ?? 0
+        return parts.enumerated().map { i, text in
+            var result = i == 0 ? seg : Segment(hasSpoiler: seg.hasSpoiler)
+            result.text = text
+            result.link = i == cardIndex ? seg.link : nil
+            return result
+        }
+    }
+    private var outgoing: [Segment] {
+        segments.flatMap { autoThread ? expanded($0) : [$0] }.filter {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.hasMedia || $0.link != nil
+        }
+    }
     private var isReply: Bool { request.replyingTo != nil }
     private var hasContent: Bool {
         segments.contains { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty || $0.hasMedia || $0.link != nil }
     }
     private var canPost: Bool {
-        !posting && segments.allSatisfy { $0.text.count <= Self.maxChars } && hasContent
+        !posting && postCount > 0 && segments.allSatisfy {
+            let result = $0.plan
+            return result.issue == nil && (autoThread || result.parts.count == 1)
+        }
     }
 
     var body: some View {
@@ -143,14 +199,47 @@ struct ComposeScreen: View {
             VStack(spacing: 0) {
                 if segments.count > 1 { segmentPicker }
                 editor
+                if autoThread && postCount > 1 {
+                    Button { focused = false; reviewingBreaks = true } label: {
+                        Label("Review \(postCount) Bluesky posts", systemImage: "text.insert")
+                            .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 40)
+                    }.foregroundStyle(.blue).background(.blue.opacity(0.07))
+                }
                 Divider()
                 attachments
                 if let busyMessage { progressBar(busyMessage) }
                 toolbar
             }
+            .disabled(posting || !confirmed.isEmpty)
             .navigationTitle(title)
+            .alert("Stop publishing?", isPresented: $closePartial) {
+                Button("Keep open", role: .cancel) {}
+                Button("Close", role: .destructive) { dismiss() }
+            } message: {
+                Text("The first \(confirmed.count) posts are already public. Closing discards the remaining unsent text.")
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarItems }
+            .sheet(isPresented: $reviewingBreaks) {
+                NavigationStack {
+                    ScrollView {
+                        let parts = outgoing
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            ForEach(parts.indices, id: \.self) { index in
+                                let item = parts[index]
+                                let content = item.hasSpoiler && !item.text.isEmpty ? "||\(item.text)||" : item.text
+                                previewPart(content, number: index + 1, total: parts.count)
+                                if item.hasMedia { Label("Attached media", systemImage: "photo.on.rectangle").font(.caption) }
+                                if let link = item.link { Label(link.uri, systemImage: "link").font(.caption) }
+                            }
+                        }.padding()
+                    }
+                    .navigationTitle("Bluesky post breaks").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { reviewingBreaks = false } }
+                    }
+                }
+            }
             .sheet(item: $altEditing) { target in
                 AltTextSheet(text: $altDraft) { setAltText(altDraft, for: target) }
             }
@@ -187,11 +276,12 @@ struct ComposeScreen: View {
     private var toolbarItems: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
             Button("Cancel") {
-                if hasContent { confirmDiscard = true } else { dismiss() }
-            }
+                if !confirmed.isEmpty { closePartial = true }
+                else if hasContent { confirmDiscard = true } else { dismiss() }
+            }.disabled(posting)
         }
         ToolbarItem(placement: .confirmationAction) {
-            Button(posting ? "Posting…" : (segments.count > 1 ? "Post all" : (isReply ? "Reply" : "Post"))) {
+            Button(posting ? "Posting…" : (!confirmed.isEmpty ? "Resume" : (postCount > 1 ? "Post \(postCount)" : (isReply ? "Reply" : "Post")))) {
                 Task { await post() }
             }
             .buttonStyle(.glassProminent)
@@ -202,6 +292,7 @@ struct ComposeScreen: View {
     // MARK: Setup
 
     private func setUp() async {
+        community = request.community
         if let draft = request.draft {
             restore(draft)
         } else {
@@ -253,7 +344,16 @@ struct ComposeScreen: View {
     private var editor: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                if let replying = request.replyingTo { replyingHeader(replying) }
+                if let replying = request.replyingTo {
+                    replyingHeader(replying)
+                    if request.forumReply && replying.discussionChannel != nil {
+                        Text("Public reply in this community’s Bluesky discussion.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                else { destinationPicker }
+                if !confirmed.isEmpty {
+                    Text("\(confirmed.count) of \(pending.count) published. Resume to send the rest.").font(.callout.bold())
+                }
 
                 TextEditor(text: Binding(get: { segments[current].text }, set: { segments[current].text = $0 }))
                     .focused($focused)
@@ -275,6 +375,10 @@ struct ComposeScreen: View {
                     }
 
                 if !mentionSuggestions.isEmpty { mentionRow }
+                if autoThread { breakPreview }
+                else if remaining >= 0 && (segment.plan.issue != nil || segment.plan.parts.count > 1) {
+                    Text("Over Bluesky’s byte limit. Split this post using +.").foregroundStyle(.red)
+                }
 
                 if let quoting = request.quoting {
                     QuotedPostCard(record: EmbedRecordView(type: nil, uri: quoting.uri, cid: quoting.cid,
@@ -284,6 +388,69 @@ struct ComposeScreen: View {
                 }
             }
             .padding(12)
+        }
+    }
+
+    @ViewBuilder private var destinationPicker: some View {
+        let saved = session.activeDid.map(ForumSpaceBookmarks.list) ?? []
+        let groups = saved.filter { $0.network == .groups && $0.did != request.community?.did }
+        if autoThread || !groups.isEmpty || request.community != nil {
+            Menu {
+                Button("No community") { community = nil }
+                if let space = request.community { Button("@" + space.handle) { community = space } }
+                ForEach(groups) { space in Button("@" + space.handle) { community = space } }
+            } label: {
+                Label(community.map { "@" + $0.handle } ?? "No community", systemImage: "person.3")
+                    .font(.subheadline.bold()).foregroundStyle(.blue)
+            }
+            if community != nil {
+                Text("Public on Bluesky. Anyone can read this discussion, including people outside the group.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func previewPart(_ content: String, number: Int, total: Int) -> some View {
+        if number > 1 {
+            HStack {
+                Rectangle().frame(height: 1)
+                Text("Bluesky post break").fixedSize()
+                Rectangle().frame(height: 1)
+            }.font(.caption.bold()).foregroundStyle(.blue)
+        }
+        Text("Post \(number) of \(total) · \(content.count)/300")
+            .font(.caption.bold()).foregroundStyle(.blue)
+        Text(verbatim: content).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var breakPreview: some View {
+        let preview = segment.plan
+        if let issue = preview.issue {
+            Label(issue, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.red)
+        } else if preview.parts.count > 1 {
+            let offset = segments.prefix(current).reduce(0) { $0 + $1.postCount(autoThread: autoThread) }
+            let total = postCount
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Bluesky thread preview", systemImage: "text.alignleft").font(.headline)
+                Text("Add a paragraph break to move a split, or edit these posts separately. Each post replies to the previous one.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if preview.forcedBreak {
+                    Text("A long stretch of text has no word break. Check the split below.").foregroundStyle(.orange).font(.footnote)
+                }
+                Button("Edit as separate posts", systemImage: "scissors") {
+                    let parts = expanded(segment)
+                    segments.replaceSubrange(current...current, with: parts)
+                }.font(.subheadline.bold())
+                ForEach(Array(preview.parts.enumerated()), id: \.offset) { index, part in
+                    let content = segment.hasSpoiler ? "||\(part)||" : part
+                    previewPart(content, number: offset + index + 1, total: total)
+                }
+            }
+            .padding(12).background(.blue.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+            .accessibilityIdentifier("forum-thread-preview")
+        } else {
+            Text("Bluesky · \(Self.maxChars - remaining)/300 · Longer text splits into a thread automatically.")
+                .font(.footnote).foregroundStyle(remaining < 30 ? Color.blue : .secondary)
         }
     }
 
@@ -529,7 +696,7 @@ struct ComposeScreen: View {
             Button { saveDraft(); dismiss() } label: { Label("Save as draft", systemImage: "tray.and.arrow.down") }
             Button { showingDrafts = true } label: { Label("Drafts", systemImage: "tray.full") }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: "ellipsis.circle").rotationEffect(.degrees(90))
         }
     }
 
@@ -563,23 +730,24 @@ struct ComposeScreen: View {
     private func detectLink() {
         linkTask?.cancel()
         let index = current
-        guard !segments[index].hasMedia else { return }
-        guard let url = RichText.firstLink(in: segments[index].text) else {
-            // The link that produced the current card is gone from the text.
-            if let existing = segments[index].link, !segments[index].refusedLinks.contains(existing.uri) {
-                segments[index].link = nil
-            }
-            return
+        let source = segments[index]
+        guard !source.hasMedia else { return }
+        // Clear a stale attachment immediately. For plain typing, wait until
+        // the user pauses before scanning the draft for a link.
+        if let existing = source.link {
+            if RichText.firstLink(in: source.text)?.absoluteString == existing.uri { return }
+            segments[index].link = nil
         }
-        guard segments[index].link?.uri != url.absoluteString,
-              !segments[index].refusedLinks.contains(url.absoluteString) else { return }
-
+        guard !source.text.isEmpty else { return }
         linkTask = Task {
             try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled else { return }
-            guard let card = await LinkCardFetcher.card(for: url) else { return }
-            guard !Task.isCancelled, index < segments.count,
-                  !segments[index].hasMedia,
+            guard !Task.isCancelled, index < segments.count, segments[index].id == source.id,
+                  !segments[index].hasMedia, segments[index].text == source.text,
+                  let url = RichText.firstLink(in: source.text),
+                  !segments[index].refusedLinks.contains(url.absoluteString),
+                  let card = await LinkCardFetcher.card(for: url) else { return }
+            guard !Task.isCancelled, index < segments.count, segments[index].id == source.id,
+                  segments[index].text == source.text, !segments[index].hasMedia,
                   !segments[index].refusedLinks.contains(card.uri) else { return }
             segments[index].link = card
         }
@@ -693,7 +861,8 @@ struct ComposeScreen: View {
         let store = DraftStore.shared
         var draft = Draft(id: draftId,
                           replyingToUri: request.replyingTo?.uri,
-                          quotingUri: request.quoting?.uri)
+                          quotingUri: request.quoting?.uri, forum: autoThread,
+                          community: community, communityAccount: session.activeDid)
         for seg in segments {
             var d = DraftSegment(text: seg.text, hasSpoiler: seg.hasSpoiler, mediaSensitive: seg.mediaSensitive)
             for img in seg.images {
@@ -719,6 +888,8 @@ struct ComposeScreen: View {
     private func restore(_ draft: Draft) {
         let store = DraftStore.shared
         draftId = draft.id
+        forumDraft = draft.forum == true
+        community = !isReply && draft.communityAccount == session.activeDid ? draft.community : nil
         var restored: [Segment] = []
         for d in draft.segments {
             var seg = Segment(text: d.text, hasSpoiler: d.hasSpoiler, mediaSensitive: d.mediaSensitive)
@@ -757,6 +928,12 @@ struct ComposeScreen: View {
 
     private func post() async {
         guard let did = session.activeDid else { error = "Sign in to post."; return }
+        guard canPost else { return }
+        guard confirmed.isEmpty || publishingAccount == did else { error = "Switch back to the original account to resume."; return }
+        if confirmed.isEmpty {
+            pending = outgoing
+            publishingAccount = did
+        }
         posting = true
         defer { posting = false; busyMessage = nil }
         error = nil
@@ -766,19 +943,42 @@ struct ComposeScreen: View {
             $0.record?.reply?.root ?? StrongRef(uri: $0.uri, cid: $0.cid)
         }
         var parent: StrongRef? = request.replyingTo.map { StrongRef(uri: $0.uri, cid: $0.cid) }
+        let watchTicket = request.replyingTo.flatMap { session.forum?.ticket($0.forumRoot) }
         let firstNewPostIsRoot = request.replyingTo == nil
-        var createdRoot: StrongRef?
+        var createdRoot = confirmed.first
+        root = root ?? createdRoot
+        parent = confirmed.last ?? parent
 
         do {
-            for (i, seg) in segments.enumerated() {
+            if let community, firstNewPostIsRoot && confirmed.isEmpty {
+                busyMessage = "Verifying community…"
+                let group = try await AtmosphereDirectory.lookup(community.did, verify: true)
+                guard group.handle == community.handle else {
+                    error = "This community changed its handle. Reopen it before posting."
+                    return
+                }
+            }
+            for (i, seg) in pending.enumerated().dropFirst(confirmed.count) {
+                guard session.activeDid == did else { throw CancellationError() }
+                if pending.count > 1 { busyMessage = "Publishing post \(i+1) of \(pending.count)…" }
                 let isFirst = i == 0
                 let text = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty || seg.hasMedia || seg.link != nil else { continue }
+                let sentAt = Date()
                 let ref = try await createPost(did: did, segment: seg, text: text, images: seg.images,
                                                video: seg.video, link: seg.link,
                                                root: root, parent: parent,
                                                quote: isFirst ? request.quoting : nil)
-                if createdRoot == nil { createdRoot = ref }
+                confirmed.append(ref)
+                if createdRoot == nil {
+                    createdRoot = ref
+                    if firstNewPostIsRoot { community?.rememberTopic(ref.uri, owner: did) }
+                    if request.watchNewTopic || forumDraft || community != nil, firstNewPostIsRoot, session.activeDid == did, let watch = session.forum {
+                        watch.setWatched(true, for: watch.ticket(ref.uri),
+                                         baseline: ForumActivity(reply: ref.uri, at: sentAt))
+                    }
+                    session.watchAfterReply(watchTicket, account: did, reply: ref.uri, sentAt: sentAt)
+                }
                 if root == nil { root = ref }
                 parent = ref
             }
@@ -817,6 +1017,7 @@ struct ComposeScreen: View {
                             video: ComposeVideo?, link: LinkCard?,
                             root: StrongRef?, parent: StrongRef?, quote: PostView?) async throws -> StrongRef {
         let finalText = segment.hasSpoiler && !text.isEmpty ? "||\(text)||" : text
+        guard ForumPostPlan.fits(finalText) else { throw URLError(.dataLengthExceedsMaximum) }
         let transport = session.transport
         let facets = await RichText.detectFacets(in: finalText) { handle in
             try? await BskyAPI.resolveHandle(transport, handle: handle)
@@ -829,6 +1030,9 @@ struct ComposeScreen: View {
             // Without langs, this post is invisible to anyone filtering their feed by language.
             "langs": .array(languages.map { .string($0) }),
         ]
+        if let channel = community?.channel ?? (request.forumReply ? request.replyingTo?.discussionChannel : nil) {
+            record["tags"] = .array([.string(channel)])
+        }
         if !facets.isEmpty, let data = try? JSONEncoder().encode(facets),
            let json = try? JSONDecoder().decode(JSONValue.self, from: data) {
             record["facets"] = json
@@ -865,6 +1069,7 @@ struct ComposeScreen: View {
             record["embed"] = media
         }
 
+        guard session.activeDid == did else { throw CancellationError() }
         let res = try await session.withAuthRetry { [record] t in
             try await BskyAPI.createRecord(t, repo: did, collection: "app.bsky.feed.post", record: .object(record))
         }

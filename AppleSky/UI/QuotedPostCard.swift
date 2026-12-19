@@ -24,7 +24,7 @@ extension EmbedRecordView {
     var nestedQuote: EmbedRecordView? { embeds?.lazy.compactMap(\.quotedRecord).first }
 
     /// This quoted post's own pictures or video.
-    var media: PostMedia? { embeds?.lazy.compactMap { PostMedia.from(embed: $0) }.first }
+    var previewMedia: PostMedia.Source? { embeds?.lazy.compactMap { PostMedia.source($0) }.first }
 }
 
 /// Posts fetched to fill in quotes the AppView sent without their pictures — kept so a card
@@ -43,10 +43,12 @@ struct QuotedPostCard: View {
     var depth = 1
     /// Smaller type and pictures, for cards in the masonry grid.
     var compact = false
+    var showFullText = false
 
     @Environment(Router.self) private var router
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
+    @State private var zoomFrame = PostZoomFrame()
     @State private var hydrated: PostView?
     /// Local unblur for this quote's media — nested cards keep their own.
     @State private var revealed = false
@@ -61,7 +63,7 @@ struct QuotedPostCard: View {
         var author: ProfileViewBasic
         var text: String
         var time: String?
-        var media: PostMedia?
+        var media: PostMedia.Source?
         var nested: EmbedRecordView?
         var sensitive: Bool
     }
@@ -69,13 +71,13 @@ struct QuotedPostCard: View {
     private var content: Content? {
         if let post = hydrated {
             return Content(uri: post.uri, author: post.author, text: post.record?.text ?? "",
-                           time: post.record?.createdAt ?? post.indexedAt, media: PostMedia.from(post),
+                           time: post.record?.createdAt ?? post.indexedAt, media: PostMedia.source(post.embed),
                            nested: post.embed?.quotedRecord, sensitive: ContentLabels.isNsfw(post))
         }
         let r = shown
         guard let uri = r.uri, let author = r.author else { return nil }
         return Content(uri: uri, author: author, text: r.value?.text ?? "",
-                       time: r.value?.createdAt ?? r.indexedAt, media: r.media,
+                       time: r.value?.createdAt ?? r.indexedAt, media: r.previewMedia,
                        nested: r.nestedQuote, sensitive: ContentLabels.isNsfw(r))
     }
 
@@ -86,7 +88,7 @@ struct QuotedPostCard: View {
                 placeholder(r.isBlocked ? "Blocked post" : r.isDetached ? "Removed by its author" : "Post not found")
             } else if let content {
                 card(content)
-                    .postZoomSource(content.uri)
+                    .postZoomSource(zoomFrame)
                     .onTapGesture { openQuote(content) }
             } else if r.uri != nil {
                 placeholder("Loading quoted post…")
@@ -96,6 +98,7 @@ struct QuotedPostCard: View {
     }
 
     private func openQuote(_ c: Content) {
+        zoomFrame.capture(c.uri)
         if let post = hydrated {
             router.open(post)
         } else {
@@ -120,16 +123,21 @@ struct QuotedPostCard: View {
             if !c.text.isEmpty {
                 Text(c.text)
                     .font(compact ? .caption : .subheadline)
-                    .lineLimit(compact ? 4 : 8)
+                    .lineLimit(showFullText ? nil : (compact ? 4 : 8))
+                    .fixedSize(horizontal: false, vertical: showFullText)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let media = c.media, let first = media.items.first,
-               !(c.sensitive && settings.nsfw == .sfw) {
-                mediaPreview(first, count: media.items.count, blurred: blurred)
+            if settings.textOnly, c.text.isEmpty, let media = c.media {
+                Text(verbatim: media.textAlternative(sensitive: c.sensitive))
+                    .font(compact ? .caption : .subheadline)
+            }
+            if !settings.textOnly, let media = c.media,
+               !(c.sensitive && settings.nsfw == .sfw), let first = media.first {
+                mediaPreview(first, count: media.count, blurred: blurred)
             }
             if depth < Self.maxDepth, let nested = c.nested {
-                QuotedPostCard(record: nested, depth: depth + 1, compact: compact)
+                QuotedPostCard(record: nested, depth: depth + 1, compact: compact, showFullText: showFullText)
             }
         }
         .padding(compact ? 8 : 10)

@@ -90,9 +90,10 @@ The `.xcodeproj` is generated from `project.yml` and is not committed — run `x
 after cloning. Run the `AppleSky` scheme; tests (`⌘U`) include an XCUITest smoke suite that walks
 every tab as a guest.
 
-Sign up for a new account on bsky.social or any other AT Protocol server, or sign in with
-**Bluesky OAuth** (opens the official login page in a secure browser sheet; DPoP-bound
-tokens, PKCE, PAR — details in [docs/OAUTH.md](docs/OAUTH.md)). Signing in requires an OAuth-capable server.
+Sign up on bsky.social or another AT Protocol server. To sign in, enter your handle
+for **Bluesky OAuth**, or enter your Bluesky-hosted email and password directly in AppleSky.
+A dedicated [app password](https://bsky.app/settings/app-passwords) also works.
+See [sign-in details](docs/OAUTH.md) for permissions and session storage.
 
 ## Architecture
 

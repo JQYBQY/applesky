@@ -14,7 +14,25 @@ import Observation
 final class InteractionStore {
     static let shared = InteractionStore()
 
-    struct PostOverride: Sendable {
+    private var edits: [String: (previous: String, latest: PostView)] = [:]
+    var pendingEdits: Set<String> = []
+
+    func currentVersion(of post: PostView) -> PostView {
+        guard let edit = edits[post.uri], edit.previous == post.cid else { return post }
+        return edit.latest
+    }
+
+    func confirmEdit(_ post: PostView, replacing previous: String) {
+        pendingEdits.remove(post.uri)
+        if edits.count >= 64, let oldest = edits.min(by: {
+            ($0.value.latest.editedAt ?? "") < ($1.value.latest.editedAt ?? "")
+        }) { edits.removeValue(forKey: oldest.key) }
+        edits[post.uri] = (previous, post)
+        PostSeed.shared.store(post, warmMedia: false)
+    }
+
+
+    struct PostOverride: Sendable, Equatable {
         var likeUri: String??       // .some(nil) = explicitly unliked
         var likeDelta = 0
         var repostUri: String??
@@ -27,10 +45,58 @@ final class InteractionStore {
         }
     }
 
-    /// Set access is for tests; production code only writes through the actions below.
-    var posts: [String: PostOverride] = [:]
-    /// did → follow record uri ("" = explicitly unfollowed)
-    var follows: [String: String] = [:]
+    // A reaction should only invalidate views reading that post. Replacing the
+    // lookup itself on account changes also invalidates observers of the old keys.
+    private var overrides = PostLookup<String, PostOverride>()
+
+    /// A thread can confirm a write while Home still owns a pre-write PostView.
+    /// Remember only reactions we changed, in memory for this account. A double
+    /// optional distinguishes "confirmed absent" from "use the card's value".
+    private struct Confirmed: Equatable {
+        var like: String??
+        var repost: String??
+        var writtenAt: Date
+    }
+    private var confirmed = PostLookup<String, Confirmed>()
+    @ObservationIgnored private var confirmedOrder: [String] = []
+
+    private func remember(_ value: Confirmed, for key: String) {
+        if confirmed.storage[key] == nil {
+            confirmedOrder.append(key)
+            if confirmedOrder.count > 1200 { confirmed[confirmedOrder.removeFirst()] = nil }
+        }
+        confirmed[key] = value
+    }
+    private(set) var hiddenURIs = Set<String>()
+    private var followOverrides = PostLookup<String, String>()
+
+    // Whole-account snapshots for persistence, resets and test fixtures.
+    var posts: [String: PostOverride] {
+        get { overrides.storage }
+        set {
+            overrides = PostLookup(newValue)
+            confirmed = PostLookup()
+            confirmedOrder.removeAll()
+            hiddenURIs = Set(newValue.compactMap { $0.value.hidden ? $0.key : nil })
+        }
+    }
+    var follows: [String: String] {
+        get { followOverrides.storage }
+        set { followOverrides = PostLookup(newValue) }
+    }
+
+    private subscript(uri: String) -> PostOverride? {
+        get { overrides[uri] }
+        set {
+            let old = overrides[uri]
+            guard old != newValue else { return }
+            if (old?.hidden == true) != (newValue?.hidden == true) {
+                if newValue?.hidden == true { hiddenURIs.insert(uri) }
+                else { hiddenURIs.remove(uri) }
+            }
+            overrides[uri] = newValue
+        }
+    }
 
     private(set) var matches = PostMatchIndex()
     /// Which account's overrides are in memory; nil = guest.
@@ -38,36 +104,56 @@ final class InteractionStore {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
 
     /// How long an override survives without being confirmed by a fetch.
-    private static let expiry: TimeInterval = 7 * 24 * 3600
+    private nonisolated static let expiry: TimeInterval = 7 * 24 * 3600
     /// A fresh fetch that *contradicts* a recent override is treated as racing it; after
     /// this long, the server is believed instead.
     private static let reconcileGrace: TimeInterval = 120
 
-    func override(for uri: String) -> PostOverride? { posts[uri] }
+    func override(for uri: String) -> PostOverride? { self[uri] }
 
     func likeUri(for post: PostView) -> String? {
-        if let o = posts[post.uri]?.likeUri { return o }
+        if let uri = self[post.uri]?.likeUri ?? confirmed[post.uri]?.like { return uri }
         return post.viewer?.like
     }
 
     func likeCount(for post: PostView) -> Int {
-        max(0, (post.likeCount ?? 0) + (posts[post.uri]?.likeDelta ?? 0))
+        let change = self[post.uri]
+        let value = change?.likeUri ?? confirmed[post.uri]?.like
+        return Self.count(post.likeCount, viewer: post.viewer?.like, value: value,
+                          pending: change?.likeUri == nil ? change?.likeDelta ?? 0 : 0)
     }
 
     func repostUri(for post: PostView) -> String? {
-        if let o = posts[post.uri]?.repostUri { return o }
+        if let uri = self[post.uri]?.repostUri ?? confirmed[post.uri]?.repost { return uri }
         return post.viewer?.repost
     }
 
     func repostCount(for post: PostView) -> Int {
-        max(0, (post.repostCount ?? 0) + (posts[post.uri]?.repostDelta ?? 0))
+        let change = self[post.uri]
+        let value = change?.repostUri ?? confirmed[post.uri]?.repost
+        return Self.count(post.repostCount, viewer: post.viewer?.repost, value: value,
+                          pending: change?.repostUri == nil ? change?.repostDelta ?? 0 : 0)
     }
 
-    func isHidden(_ uri: String) -> Bool { posts[uri]?.hidden == true }
+    // Each snapshot already includes its own viewer's reaction. Adjust only
+    // the difference, including a create that's still waiting for a record URI.
+    private static func count(_ base: Int?, viewer: String?, value: String??, pending: Int) -> Int {
+        let original = viewer == nil ? 0 : 1
+        let desired = pending > 0 ? 1 : (value.map { $0 == nil ? 0 : 1 } ?? original)
+        return max(0, (base ?? 0) + desired - original)
+    }
+
+    func isHidden(_ uri: String) -> Bool { hiddenURIs.contains(uri) }
 
     func followUri(for profile: ProfileViewBasic) -> String? {
-        if let o = follows[profile.did] { return o.isEmpty ? nil : o }
+        if let o = followOverrides[profile.did] { return o.isEmpty ? nil : o }
         return profile.viewer?.following
+    }
+
+    func canQuickFollow(_ author: ProfileViewBasic, viewer: String?) -> Bool {
+        guard let viewer, !author.did.isEmpty, author.did != viewer,
+              author.viewer?.blockedBy != true, author.viewer?.blocking == nil else { return false }
+        return followUri(for: author) == nil
     }
 
     // MARK: Account lifecycle
@@ -78,6 +164,8 @@ final class InteractionStore {
         flushSave()
         guard did != activeAccount else { return }
         activeAccount = did
+        edits.removeAll()
+        pendingEdits.removeAll()
         matches = PostMatchIndex()
         if let did, let stored = Self.read(did: did) {
             posts = stored.posts
@@ -93,6 +181,8 @@ final class InteractionStore {
     func reset() {
         flushSave()
         activeAccount = nil
+        edits.removeAll()
+        pendingEdits.removeAll()
         matches = PostMatchIndex()
         posts = [:]
         follows = [:]
@@ -100,15 +190,25 @@ final class InteractionStore {
 
     // MARK: Actions
 
+    /// Called only after the Forum transaction has committed on the PDS.
+    func confirmForumLike(post: PostView, uri: String?) {
+        var value = self[post.uri] ?? PostOverride()
+        value.likeUri = .some(uri)
+        value.likeDelta = (uri == nil ? 0 : 1) - (post.viewer?.like == nil ? 0 : 1)
+        value.updatedAt = .now
+        self[post.uri] = value
+        scheduleSave()
+    }
+
     func toggleLike(post: PostView, session: SessionStore) async {
         guard let did = session.activeDid else { return }
-        let before = posts[post.uri]
+        let before = self[post.uri]
         var o = before ?? PostOverride()
         if let current = likeUri(for: post) {
             o.likeUri = .some(nil)
-            o.likeDelta -= 1
+            o.likeDelta = -1
             o.updatedAt = Date()
-            posts[post.uri] = o
+            self[post.uri] = o
             do {
                 try await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: current) }
             } catch {
@@ -118,14 +218,15 @@ final class InteractionStore {
                 return
             }
         } else {
-            o.likeDelta += 1
+            o.likeUri = nil
+            o.likeDelta = 1
             o.updatedAt = Date()
-            posts[post.uri] = o
+            self[post.uri] = o
             do {
                 let uri = try await session.withAuthRetry { t in
                     try await BskyAPI.like(t, did: did, uri: post.uri, cid: post.cid)
                 }
-                posts[post.uri]?.likeUri = .some(uri)
+                self[post.uri]?.likeUri = .some(uri)
             } catch {
                 restore(post.uri, to: before)
                 return
@@ -136,13 +237,13 @@ final class InteractionStore {
 
     func toggleRepost(post: PostView, session: SessionStore) async {
         guard let did = session.activeDid else { return }
-        let before = posts[post.uri]
+        let before = self[post.uri]
         var o = before ?? PostOverride()
         if let current = repostUri(for: post) {
             o.repostUri = .some(nil)
-            o.repostDelta -= 1
+            o.repostDelta = -1
             o.updatedAt = Date()
-            posts[post.uri] = o
+            self[post.uri] = o
             do {
                 try await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: current) }
             } catch {
@@ -150,14 +251,15 @@ final class InteractionStore {
                 return
             }
         } else {
-            o.repostDelta += 1
+            o.repostUri = nil
+            o.repostDelta = 1
             o.updatedAt = Date()
-            posts[post.uri] = o
+            self[post.uri] = o
             do {
                 let uri = try await session.withAuthRetry { t in
                     try await BskyAPI.repost(t, did: did, uri: post.uri, cid: post.cid)
                 }
-                posts[post.uri]?.repostUri = .some(uri)
+                self[post.uri]?.repostUri = .some(uri)
             } catch {
                 restore(post.uri, to: before)
                 return
@@ -168,24 +270,24 @@ final class InteractionStore {
 
     func toggleFollow(profile: ProfileViewBasic, session: SessionStore) async {
         guard let did = session.activeDid else { return }
-        let before = follows[profile.did]
+        let before = followOverrides[profile.did]
         if let current = followUri(for: profile) {
-            follows[profile.did] = ""
+            followOverrides[profile.did] = ""
             do {
                 try await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: current) }
             } catch {
-                if before == nil { follows.removeValue(forKey: profile.did) } else { follows[profile.did] = before }
+                followOverrides[profile.did] = before
                 return
             }
         } else {
-            follows[profile.did] = "pending"
+            followOverrides[profile.did] = "pending"
             do {
                 let uri = try await session.withAuthRetry { t in
                     try await BskyAPI.follow(t, did: did, subject: profile.did)
                 }
-                follows[profile.did] = uri
+                followOverrides[profile.did] = uri
             } catch {
-                if before == nil { follows.removeValue(forKey: profile.did) } else { follows[profile.did] = before }
+                followOverrides[profile.did] = before
                 return
             }
         }
@@ -194,14 +296,16 @@ final class InteractionStore {
 
     func hide(_ uri: String) {
         matches.remove(uri)
-        posts[uri, default: PostOverride()].hidden = true
-        posts[uri]?.updatedAt = Date()
+        var value = self[uri] ?? PostOverride()
+        value.hidden = true
+        value.updatedAt = Date()
+        self[uri] = value
         scheduleSave()
     }
 
     /// Put back what was there before an optimistic change whose write failed.
     private func restore(_ uri: String, to before: PostOverride?) {
-        if let before { posts[uri] = before } else { posts.removeValue(forKey: uri) }
+        self[uri] = before
         scheduleSave()
     }
 
@@ -210,49 +314,53 @@ final class InteractionStore {
     /// A refreshed comment already includes server counts. Retire confirmed
     /// optimistic changes at every depth without indexing the whole thread.
     func reconcileReplies(in thread: ThreadView) {
-        guard !posts.isEmpty else { return }
+        guard !posts.isEmpty || !confirmed.storage.isEmpty else { return }
         var stack = thread.replies ?? []
         var changed: [PostView] = []
         while let node = stack.popLast() {
             guard let post = node.post else { continue }
-            if let value = posts[post.uri], !value.hidden { changed.append(post) }
+            if self[post.uri] != nil || confirmed.storage[post.uri] != nil { changed.append(post) }
             if let children = node.replies { stack.append(contentsOf: children) }
         }
         reconcile(with: changed)
     }
 
-    /// Drop overrides the server has already answered. Called with freshly fetched posts:
-    /// when the post's viewer state matches what we were overriding towards, the write
-    /// landed and the override has nothing left to do; when it *contradicts* an old
-    /// override (write never landed, app died mid-call), the server wins.
-    func reconcile(with posts: [PostView]) {
+    /// Retire persisted overrides once confirmed, but keep already-loaded cards
+    /// in sync. As before, a racing fetch cannot undo a recent write.
+    func reconcile(with posts: some Sequence<PostView>) {
         var changed = false
+        let cutoff = Date().addingTimeInterval(-Self.reconcileGrace)
         for post in posts {
             matches.remember(post)
-            guard var o = self.posts[post.uri], !o.hidden else { continue }
-            let age = Date().timeIntervalSince(o.updatedAt)
-            // `case .some(let mine)` unwraps only the outer layer: mine stays String?, so an
-            // explicit unlike (.some(nil)) reconciles against the server like everything else.
-            if case .some(let mine) = o.likeUri {
-                let server = post.viewer?.like
-                if mine == server || age > Self.reconcileGrace {
+            let key = post.uri
+            let previous = confirmed.storage[key]
+            let pending = overrides.storage[key]
+            guard pending?.hidden != true, pending != nil || previous != nil else { continue }
+            var resolved = previous ?? Confirmed(writtenAt: .distantPast)
+            if resolved.writtenAt < cutoff {
+                if resolved.like != nil { resolved.like = .some(post.viewer?.like) }
+                if resolved.repost != nil { resolved.repost = .some(post.viewer?.repost) }
+            }
+            if var o = pending {
+                if let mine = o.likeUri, mine == post.viewer?.like || o.updatedAt < cutoff {
+                    resolved.like = .some(post.viewer?.like)
+                    resolved.writtenAt = o.updatedAt
                     o.likeUri = nil
                     o.likeDelta = 0
-                    changed = true
                 }
-            }
-            if case .some(let mine) = o.repostUri {
-                let server = post.viewer?.repost
-                if mine == server || age > Self.reconcileGrace {
+                if let mine = o.repostUri, mine == post.viewer?.repost || o.updatedAt < cutoff {
+                    resolved.repost = .some(post.viewer?.repost)
+                    resolved.writtenAt = o.updatedAt
                     o.repostUri = nil
                     o.repostDelta = 0
+                }
+                if o != pending {
+                    self[key] = o.isEmpty ? nil : o
                     changed = true
                 }
             }
-            if o.isEmpty {
-                self.posts.removeValue(forKey: post.uri)
-            } else {
-                self.posts[post.uri] = o
+            if resolved != previous, resolved.like != nil || resolved.repost != nil {
+                remember(resolved, for: key)
             }
         }
         if changed { scheduleSave() }
@@ -279,7 +387,7 @@ final class InteractionStore {
         var follows: [String: Follow]
     }
 
-    private static func fileURL(did: String) -> URL? {
+    private nonisolated static func fileURL(did: String) -> URL? {
         guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appending(path: "Interactions", directoryHint: .isDirectory) else { return nil }
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -306,7 +414,7 @@ final class InteractionStore {
         return (posts, follows)
     }
 
-    private func snapshot() -> Persisted {
+    private nonisolated static func snapshot(posts: [String: PostOverride], follows: [String: String]) -> Persisted {
         let cutoff = Date().addingTimeInterval(-Self.expiry)
         let postItems = posts.filter { $0.value.updatedAt > cutoff }
             .sorted { $0.value.updatedAt > $1.value.updatedAt }
@@ -331,13 +439,19 @@ final class InteractionStore {
 
     /// Coalesce bursts of taps into one write.
     private func scheduleSave() {
-        guard activeAccount != nil else { return }
+        guard let did = activeAccount else { return }
         saveTask?.cancel()
-        let snap = snapshot()
-        saveTask = Task.detached(priority: .utility) { [url = activeAccount.flatMap(Self.fileURL(did:))] in
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled, let url else { return }
-            if let data = try? JSONEncoder().encode(snap) {
+        // Debounce before sorting or encoding. Take a copy-on-write snapshot
+        // only when the burst ends and do the expensive work off the UI thread.
+        saveTask = Task.detached(priority: .utility) { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            let values: ([String: PostOverride], [String: String])? = await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled, self.activeAccount == did else { return nil }
+                return (self.posts, self.follows)
+            }
+            guard let (posts, follows) = values, !Task.isCancelled, let url = Self.fileURL(did: did) else { return }
+            let snap = Self.snapshot(posts: posts, follows: follows)
+            if let data = try? JSONEncoder().encode(snap), !Task.isCancelled {
                 try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             }
         }
@@ -349,7 +463,7 @@ final class InteractionStore {
         saveTask?.cancel()
         saveTask = nil
         guard let did = activeAccount, let url = Self.fileURL(did: did),
-              let data = try? JSONEncoder().encode(snapshot()) else { return }
+              let data = try? JSONEncoder().encode(Self.snapshot(posts: posts, follows: follows)) else { return }
         try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 

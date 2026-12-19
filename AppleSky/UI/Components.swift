@@ -52,36 +52,55 @@ struct BlurRevealLabel: View {
 struct FollowableAvatar: View {
     let author: ProfileViewBasic
     var size: CGFloat = 32
+    /// Timeline uses separate sibling buttons so tapping + cannot push a profile.
+    var openProfile: (() -> Void)? = nil
 
     @Environment(SessionStore.self) private var session
     @State private var interactions = InteractionStore.shared
 
     private var following: Bool { interactions.followUri(for: author) != nil }
     private var showsBadge: Bool {
-        session.isLoggedIn && author.did != session.activeDid && !following
+        session.isLoggedIn && interactions.canQuickFollow(author, viewer: session.activeDid)
     }
     /// The badge keeps a workable hit area without eating the avatar's own tap — held in
     /// proportion, so a 22pt avatar in a feed card isn't swallowed by its own plus.
     private var badgeHitArea: CGFloat { max(20, min(28, size * 0.7)) }
-    private var badgeSize: CGFloat { max(13, size * 0.4) }
+    private var badgeSize: CGFloat { openProfile == nil ? max(13, size * 0.4) : 21 }
     /// The hit area is wider than the plus itself, and centring it in there parked the plus most
     /// of the way into the picture. This pushes it back down into the corner, just proud of the
     /// edge, so the face stays visible.
     private var badgeOffset: CGFloat { (badgeHitArea - badgeSize) / 2 + badgeSize * 0.12 }
 
+    @ViewBuilder private var picture: some View {
+        if let openProfile {
+            Button(action: openProfile) {
+                AvatarView(url: author.avatar, size: size).contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(author.name)
+            .accessibilityIdentifier("timeline-avatar")
+        } else {
+            AvatarView(url: author.avatar, size: size)
+        }
+    }
+
     var body: some View {
-        AvatarView(url: author.avatar, size: size)
+        picture
             .overlay(alignment: .bottomTrailing) {
-                if showsBadge {
+                if showsBadge, let viewer = session.activeDid {
                     Button {
-                        Task { await interactions.toggleFollow(profile: author, session: session) }
+                        Task { @MainActor in
+                            // A stale second tap must never toggle the follow back off.
+                            guard viewer == session.activeDid, interactions.canQuickFollow(author, viewer: viewer) else { return }
+                            await interactions.toggleFollow(profile: author, session: session)
+                        }
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: badgeSize * 0.58, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(openProfile == nil ? Color.white : Color(uiColor: .systemBackground))
                             .frame(width: badgeHitArea, height: badgeHitArea)
                             .background {
-                                Circle().fill(Color.accentColor)
+                                Circle().fill(openProfile == nil ? Color.accentColor : Color.primary)
                                     .frame(width: badgeSize, height: badgeSize)
                             }
                             .overlay {
@@ -116,11 +135,20 @@ func compactCount(_ n: Int?) -> String {
 final class NetworkMonitor {
     static let shared = NetworkMonitor()
     private(set) var isOnline = true
+    private(set) var canPreloadVideo = false
+    private(set) var canPreloadImages = false
+    private let monitor = NWPathMonitor()
 
     init() {
-        let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            Task { @MainActor in self?.isOnline = path.status == .satisfied }
+            let online = path.status == .satisfied
+            let images = online && !path.isConstrained
+            let preload = images && path.usesInterfaceType(.wifi) && !path.isExpensive
+            Task { @MainActor in
+                self?.isOnline = online
+                self?.canPreloadVideo = preload
+                self?.canPreloadImages = images
+            }
         }
         monitor.start(queue: DispatchQueue(label: "network-monitor"))
     }
@@ -256,10 +284,11 @@ struct LiveBadge: View {
 /// the thread composer and the one-column inline reply field.
 enum PostReply {
     @MainActor
-    static func send(_ raw: String, to post: PostView, session: SessionStore) async throws {
+    static func send(_ raw: String, to post: PostView, session: SessionStore, forum: Bool = false) async throws {
         guard let did = session.activeDid else { return }
         let text = raw.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return }
+        let ticket = session.forum?.ticket(post.forumRoot)
         let rootRef = post.record?.reply?.root ?? StrongRef(uri: post.uri, cid: post.cid)
         let transport = session.transport
         let facets = await RichText.detectFacets(in: text) { handle in
@@ -275,14 +304,18 @@ enum PostReply {
                 "parent": .object(["uri": .string(post.uri), "cid": .string(post.cid)]),
             ]),
         ]
+        if forum, let channel = post.discussionChannel { record["tags"] = .array([.string(channel)]) }
         if !facets.isEmpty, let data = try? JSONEncoder().encode(facets),
            let json = try? JSONDecoder().decode(JSONValue.self, from: data) {
             record["facets"] = json
         }
-        _ = try await session.withAuthRetry { [record] t in
+        guard session.activeDid == did else { throw CancellationError() }
+        let sentAt = record["createdAt"]?.stringValue.flatMap(parseISODate) ?? Date()
+        let created = try await session.withAuthRetry { [record] t in
             try await BskyAPI.createRecord(t, repo: did, collection: "app.bsky.feed.post",
                                            record: .object(record))
         }
+        session.watchAfterReply(ticket, account: did, reply: created.uri, sentAt: sentAt)
     }
 }
 
@@ -290,6 +323,8 @@ enum PostReply {
 /// button hands off to the full composer with whatever is already typed.
 struct QuickReplyBar: View {
     let post: PostView
+    // The thread footer stays visible without opening the keyboard on scroll.
+    var isForum = false
     var onSent: () -> Void = {}
 
     @Environment(SessionStore.self) private var session
@@ -299,8 +334,12 @@ struct QuickReplyBar: View {
     @State private var error: String?
     @FocusState private var focused: Bool
 
+    private var draft: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canSend: Bool {
-        !busy && !text.trimmingCharacters(in: .whitespaces).isEmpty
+        !busy && !draft.isEmpty
+    }
+    private var needsReview: Bool {
+        isForum && !ForumPostPlan.fits(draft)
     }
 
     var body: some View {
@@ -308,12 +347,14 @@ struct QuickReplyBar: View {
             HStack(alignment: .center, spacing: 8) {
                 AvatarView(url: session.active?.avatar, size: 28)
                 HStack(spacing: 8) {
-                    TextField("Write a comment…", text: $text, axis: .vertical)
+                    TextField(isForum ? "Write a reply…" : "Write a comment…", text: $text, axis: .vertical)
                         .focused($focused)
+                        .accessibilityLabel(isForum ? "Reply to \(post.author.name)" : "Write a comment")
+                        .disabled(isForum && busy)
                         .lineLimit(1...4)
                         .textFieldStyle(.plain)
                     Button {
-                        router.compose(replyingTo: post, text: text)
+                        router.compose(replyingTo: post, text: text, forum: isForum)
                     } label: {
                         Image(systemName: "photo.badge.plus")
                             .font(.subheadline)
@@ -322,6 +363,7 @@ struct QuickReplyBar: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(isForum && busy)
                     .accessibilityLabel("Reply with media")
                     Button {
                         Task { await send() }
@@ -340,12 +382,17 @@ struct QuickReplyBar: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSend)
-                    .accessibilityLabel("Send comment")
+                    .accessibilityLabel(needsReview ? "Review post breaks" : (isForum ? "Send reply" : "Send comment"))
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 4)
                 .padding(.vertical, 4)
                 .background(.quaternary.opacity(0.5), in: Capsule())
+            }
+            if needsReview {
+                Button("Review Bluesky post breaks", systemImage: "text.insert") {
+                    router.compose(replyingTo: post, text: text, forum: true)
+                }.font(.caption.bold())
             }
             if let error {
                 Text(error)
@@ -353,18 +400,24 @@ struct QuickReplyBar: View {
                     .foregroundStyle(.red)
             }
         }
-        .onAppear { focused = true }
+        .onAppear { if !isForum { focused = true } }
         .onChange(of: focused) { _, isFocused in
             // Scroll-to-dismiss (and any other blur) collapses the inline reply bar.
-            if !isFocused { onSent() }
+            if !isForum && !isFocused { onSent() }
         }
     }
 
     private func send() async {
+        guard canSend, session.isLoggedIn else { return }
+        if needsReview {
+            router.compose(replyingTo: post, text: text, forum: true)
+            return
+        }
+        error = nil
         busy = true
         defer { busy = false }
         do {
-            try await PostReply.send(text, to: post, session: session)
+            try await PostReply.send(isForum ? draft : text, to: post, session: session, forum: isForum)
             text = ""
             focused = false
             onSent()

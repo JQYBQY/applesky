@@ -13,10 +13,24 @@ final class VideoPlaybackManager {
     /// Full-screen / detail player — while set, feed cells stay paused.
     private weak var exclusive: AVPlayer?
 
+    func isCurrent(_ player: AVPlayer) -> Bool { exclusive === player }
+
+    /// A tapped preview already has an asset loading. Keep its metadata but
+    /// give the next player independent time, quality, buffer and audio settings.
+    func makeItem(for url: URL) -> AVPlayerItem {
+        for preview in feedPlayers.allObjects {
+            guard let item = preview.currentItem, let asset = item.asset as? AVURLAsset,
+                  asset.url == url, item.status != .failed, preview.status != .failed else { continue }
+            return AVPlayerItem(asset: asset)
+        }
+        return AVPlayerItem(url: url)
+    }
+
     /// Focused player (post detail, Flow, lightbox). Pauses every feed cell.
     func makeCurrent(_ player: AVPlayer) {
-        for p in feedPlayers.allObjects where p !== player { p.pause() }
-        if exclusive !== player { exclusive?.pause() }
+        guard exclusive !== player else { return }
+        if let exclusive { exclusive.pause() }
+        else { for p in feedPlayers.allObjects where p !== player { p.pause() } }
         exclusive = player
     }
 
@@ -24,7 +38,11 @@ final class VideoPlaybackManager {
     func activate(_ player: AVPlayer) {
         feedPlayers.add(player)
         player.isMuted = true
-        if exclusive == nil { player.play() }
+        resumeIfVisible(player)
+    }
+
+    func resumeIfVisible(_ player: AVPlayer) {
+        if exclusive == nil, feedPlayers.contains(player) { player.play() }
     }
 
     func deactivate(_ player: AVPlayer) {
@@ -32,18 +50,25 @@ final class VideoPlaybackManager {
         feedPlayers.remove(player)
         if exclusive === player {
             exclusive = nil
-            // Detail closed — let on-screen feed cells pick back up.
-            for p in feedPlayers.allObjects { p.play() }
+            // During a handoff the next focused clip can claim playback
+            // in this same turn. Don't briefly restart every preview.
+            guard feedPlayers.count > 0 else { return }
+            Task { @MainActor in
+                guard self.exclusive == nil else { return }
+                for p in self.feedPlayers.allObjects { p.play() }
+            }
         }
     }
 }
 
+extension EnvironmentValues {
+    @Entry var feedPlaybackActive = true
+}
+
 /// Autoplaying, muted, looping HLS video for feed cells (AVPlayer = hardware decode).
 ///
-/// The cell asks `VideoWarmup` for a player the moment it exists, so the stream head is
-/// often buffered before the cell is on screen; and whatever the buffering state, the
-/// poster frame stays on top until the player layer has actually drawn its first frame —
-/// the layer never gets the chance to flash black.
+/// Keep the poster mounted while the card enters the viewport and until
+/// the layer has drawn a real frame. Quick flicks never start a stream.
 ///
 /// Several feed videos may play at once. A play glyph sits on top whenever this one isn't
 /// actually playing — before the first start, while paused off-screen, or while a focused
@@ -52,9 +77,23 @@ struct FeedVideoView: View {
     let item: PostMedia.Item
     let width: CGFloat
     let blurred: Bool
+    var profileCard = false
+    @Environment(\.feedPlaybackActive) private var playbackActive
 
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.displayScale) private var displayScale
     @State private var player: AVPlayer?
     @State private var onScreen = false
+    @State private var playingURL: URL?
+
+    private var requestedURL: URL? {
+        guard onScreen, playbackActive, scenePhase == .active, !blurred else { return nil }
+        return item.playlistURL
+    }
+    private var previewResolution: CGSize {
+        PreviewResolution.maximum(width: width, scale: displayScale, aspect: item.aspect)
+    }
+
     @State private var frameReady = FrameReadiness()
     @State private var isPlaying = false
     @State private var playObservation: NSKeyValueObservation?
@@ -67,17 +106,12 @@ struct FeedVideoView: View {
                     frameReady.watch(view.playerLayer)
                 }
                 .allowsHitTesting(false)
-                // The poster stands in until the first real frame is on the layer. The
-                // feed usually has this thumbnail decoded already, so the swap is
-                // invisible rather than black-then-video.
-                if let thumb = item.thumbURL {
-                    CachedImage(url: thumb, targetWidth: width)
-                        .opacity(frameReady.ready ? 0 : 1)
-                        .animation(.easeOut(duration: 0.15), value: frameReady.ready)
-                        .allowsHitTesting(false)
-                }
-            } else if let thumb = item.thumbURL {
+            }
+            if let thumb = item.thumbURL {
                 CachedImage(url: thumb, targetWidth: width)
+                    .opacity(player != nil && frameReady.ready ? 0 : 1)
+                    .animation(.easeOut(duration: 0.15), value: frameReady.ready)
+                    .allowsHitTesting(false)
             }
             Image(systemName: "play.circle.fill")
                 .font(.title)
@@ -88,54 +122,71 @@ struct FeedVideoView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .onAppear {
-            // Instantiation is the earliest "this video is coming" signal there is.
-            if let url = item.playlistURL { VideoWarmup.shared.warm(url) }
-        }
-        // Start as soon as a meaningful slice is on screen — warm already ran on appear.
-        .onScrollVisibilityChange(threshold: 0.25) { visible in
-            onScreen = visible
-            if visible && !blurred {
-                start()
-            } else if let player {
+        .onScrollVisibilityChange(threshold: 0.25) { onScreen = $0 }
+        .task(id: requestedURL) {
+            guard !Task.isCancelled else { return }
+            guard let url = requestedURL else {
+                guard let player else { return }
+                guard playbackActive, scenePhase == .active, !blurred else {
+                    releasePlayer()
+                    return
+                }
                 VideoPlaybackManager.shared.deactivate(player)
+                // A quick reversal can reuse the stream. A card parked just
+                // beyond the viewport must not hold a decoder indefinitely.
+                do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+                guard !Task.isCancelled else { return }
+                releasePlayer()
+                return
             }
-        }
-        // Revealing sensitive media is the moment you asked to watch it — no second tap.
-        .onChange(of: blurred) { _, isBlurred in
-            if !isBlurred, onScreen {
-                start()
-            } else if isBlurred, let player {
-                VideoPlaybackManager.shared.deactivate(player)
+            if playingURL != url { releasePlayer() }
+            if player == nil, !VideoWarmup.shared.hasPlayer(for: url) {
+                do { try await Task.sleep(for: .milliseconds(profileCard ? 160 : 100)) } catch { return }
             }
+            guard !Task.isCancelled, requestedURL == url else { return }
+            start(url)
         }
-        .onDisappear {
-            if let player { VideoPlaybackManager.shared.deactivate(player) }
-            if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-            endObserver = nil
-            playObservation = nil
-            player = nil
-            isPlaying = false
+        .onChange(of: previewResolution) { _, limit in
+            player?.currentItem?.preferredMaximumResolution = limit
         }
+        .onDisappear { releasePlayer() }
         // Playback is automatic; taps belong to the card (like / open / lightbox).
         .allowsHitTesting(false)
         .accessibilityLabel(item.alt ?? "Video")
     }
 
-    private func start() {
-        guard let url = item.playlistURL else { return }
+    private func releasePlayer() {
+        guard let player else { return }
+        playObservation = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+        VideoPlaybackManager.shared.deactivate(player)
+        player.replaceCurrentItem(with: nil)
+        self.player = nil
+        frameReady.reset()
+        playingURL = nil
+        isPlaying = false
+    }
+
+    private func start(_ url: URL) {
         if player == nil {
-            let p = VideoWarmup.shared.takePlayer(for: url) ?? AVPlayer(url: url)
+            let warm = VideoWarmup.shared.takePlayer(for: url, asPreview: true)
+            let item = warm?.currentItem ?? VideoPlaybackManager.shared.makeItem(for: url)
+            // Apply preview limits before a cold player starts preparing the stream.
+            item.preferredMaximumResolution = previewResolution
+            item.preferredForwardBufferDuration = 3
+            let p = warm ?? AVPlayer(playerItem: item)
             p.actionAtItemEnd = .none
-            if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
             endObserver = NotificationCenter.default.addObserver(
                 forName: AVPlayerItem.didPlayToEndTimeNotification,
                 object: p.currentItem, queue: .main
             ) { [weak p] _ in
-                p?.seek(to: .zero)
-                p?.play()
+                guard let p else { return }
+                p.seek(to: .zero)
+                MainActor.assumeIsolated { VideoPlaybackManager.shared.resumeIfVisible(p) }
             }
             player = p
+            playingURL = url
             watchPlaying(p)
         }
         if let player { VideoPlaybackManager.shared.activate(player) }
@@ -144,9 +195,16 @@ struct FeedVideoView: View {
     /// `timeControlStatus` is the truth for "is there motion on screen" — pause, exclusive
     /// takeover, and still-buffering before the first frame all keep the play glyph up.
     private func watchPlaying(_ player: AVPlayer) {
-        playObservation = player.observe(\.timeControlStatus, options: [.new, .initial]) { p, _ in
-            let playing = p.timeControlStatus == .playing
-            Task { @MainActor in isPlaying = playing }
+        // A new preview is paused. Switching between paused and buffering
+        // doesn't change the play glyph, so skip that main-actor hop.
+        playObservation = player.observe(\.timeControlStatus, options: [.old, .new]) { p, change in
+            let playing = change.newValue == .playing
+            guard playing != (change.oldValue == .playing) else { return }
+            let id = ObjectIdentifier(p)
+            Task { @MainActor in
+                guard let active = self.player, ObjectIdentifier(active) == id else { return }
+                if isPlaying != playing { isPlaying = playing }
+            }
         }
     }
 }
@@ -160,17 +218,44 @@ final class FrameReadiness {
     private weak var layer: AVPlayerLayer?
     private var observation: NSKeyValueObservation?
 
+    func reset() {
+        observation = nil
+        layer = nil
+        ready = false
+    }
+
     /// Watches `layer`, switching over when a different one arrives (the full-screen
     /// stage takes the player onto its own layer, and that one starts out not-ready).
     func watch(_ layer: AVPlayerLayer) {
         guard self.layer !== layer else { return }
         self.layer = layer
         observation = nil
-        ready = layer.isReadyForDisplay
-        observation = layer.observe(\.isReadyForDisplay, options: [.new, .initial]) { layer, _ in
-            let ready = layer.isReadyForDisplay
-            Task { @MainActor in self.ready = ready }
+        observation = layer.observe(\.isReadyForDisplay, options: [.new]) { [weak self] layer, change in
+            guard let ready = change.newValue else { return }
+            let identity = ObjectIdentifier(layer)
+            Task { @MainActor [weak self] in
+                guard let self, let current = self.layer, ObjectIdentifier(current) == identity else { return }
+                if self.ready != ready { self.ready = ready }
+            }
         }
+        let initial = layer.isReadyForDisplay
+        if ready != initial { ready = initial }
+    }
+}
+
+/// Present the tapped slot and its gallery atomically, including on the first tap.
+struct LightboxSelection: Identifiable {
+    let id = UUID()
+    let media: PostMedia
+    var index: Int
+
+    init(_ media: PostMedia, start: Int) {
+        self.media = media
+        index = media.items.indices.contains(start) ? start : 0
+    }
+
+    var current: PostMedia.Item? {
+        media.items.indices.contains(index) ? media.items[index] : nil
     }
 }
 
@@ -178,12 +263,21 @@ final class FrameReadiness {
 /// Edge-to-edge — no nav/toolbar bars covering the picture. Swipe any direction to leave
 /// when the image isn't zoomed; while zoomed, drags pan the picture instead.
 struct MediaLightbox: View {
-    let media: PostMedia
-    var startIndex: Int = 0
-    var post: PostView? = nil
+    @State private var selection: LightboxSelection
+    let post: PostView?
+    private var media: PostMedia { selection.media }
     @State private var advancedVideo: PostMedia.Item?
-    @State private var index = 0
-    @State private var saved = false
+    @State private var savedVideo = false
+    @State private var savingPhotos = Set<Int>()
+    @State private var savedPhotos = Set<Int>()
+    private var saved: Bool { media.isVideo ? savedVideo : savedPhotos.contains(selection.index) }
+    private var saving: Bool { savingVideo || savingPhotos.contains(selection.index) }
+
+    init(_ selection: LightboxSelection, post: PostView? = nil) {
+        _selection = State(initialValue: selection)
+        self.post = post
+    }
+
     @State private var savingVideo = false
     @State private var saveError: String?
     /// A zoomed-in image keeps its drags for panning, not for closing.
@@ -194,53 +288,51 @@ struct MediaLightbox: View {
 
     var body: some View {
         MediaCover { motion in
-            GeometryReader { geo in
-                ZStack {
-                    if let item = media.items.first, item.isVideo, let url = item.playlistURL {
-                        FullscreenVideo(url: url, aspect: item.aspect, poster: item.thumbURL,
-                                        post: post, motion: motion, onAdvance: { next in
-                                            advancedVideo = next
-                                            saved = false
-                                            saveError = nil
-                                        })
-                    } else {
+            ZStack {
+                if let item = selection.current, item.isVideo, let url = item.playlistURL {
+                    FullscreenVideo(url: url, aspect: item.aspect, poster: item.thumbURL,
+                                    post: post, motion: motion, onAdvance: { next in
+                                        advancedVideo = next
+                                        savedVideo = false
+                                        saveError = nil
+                                    })
+                } else {
+                    // Only the picture extends behind the notch and home indicator.
+                    GeometryReader { geo in
                         photos(size: geo.size)
+                            .frame(width: geo.size.width, height: geo.size.height)
                             .scaleEffect(motion.scale)
                             .offset(motion.offset)
                     }
-                    if showChrome && !zoomed {
-                        chrome(safeTop: geo.safeAreaInsets.top, safeBottom: geo.safeAreaInsets.bottom,
-                               motion: motion)
-                            .opacity(motion.controlsOpacity)
-                            .transition(.opacity)
-                    }
-                    if let saveError {
-                        Text(saveError)
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .padding(10)
-                            .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
-                            .padding(.bottom, geo.safeAreaInsets.bottom + 24)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                            .opacity(motion.controlsOpacity)
-                    }
+                    .ignoresSafeArea(.container)
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
-                .contentShape(Rectangle())
+                if showChrome && !zoomed {
+                    chrome(motion: motion)
+                        .opacity(motion.controlsOpacity)
+                        .transition(.opacity)
+                }
+                if let saveError {
+                    Text(saveError)
+                        .font(.caption)
+                        .foregroundStyle(.white)
+                        .padding(10)
+                        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.bottom, media.isVideo ? MinimalVideoPlayer.barHeight + 76 : 80)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .opacity(motion.controlsOpacity)
+                }
             }
-            .ignoresSafeArea(.container, edges: media.isVideo ? [] : .all)
+            .contentShape(Rectangle())
             .simultaneousGesture(dismissDrag(motion), isEnabled: !media.isVideo)
             .onChange(of: dragging) { if !dragging { motion.cancel() } }
             .onChange(of: zoomed) { if zoomed { motion.cancel() } }
-            .onChange(of: index) {
-                saved = false
+            .onChange(of: selection.index) {
                 saveError = nil
                 zoomed = false
                 motion.cancel()
             }
         }
         .statusBarHidden(!showChrome || zoomed)
-        .onAppear { index = startIndex }
         .preferredColorScheme(.dark)
     }
 
@@ -250,12 +342,12 @@ struct MediaLightbox: View {
         if media.items.count == 1, let item = media.items.first {
             photo(item, size: size)
         } else {
-            TabView(selection: $index) {
-                ForEach(Array(media.items.enumerated()), id: \.offset) { i, item in
+            TabView(selection: $selection.index) {
+                ForEach(media.items.enumerated(), id: \.offset) { i, item in
                     photo(item, size: size).tag(i)
                 }
             }
-            .tabViewStyle(.page)
+            .tabViewStyle(.page(indexDisplayMode: .never))
             .scrollDisabled(zoomed)
         }
     }
@@ -270,32 +362,47 @@ struct MediaLightbox: View {
     }
 
     /// Close and Save float over the picture — never a solid bar that covers it.
-    private func chrome(safeTop: CGFloat, safeBottom: CGFloat, motion: MediaDismissal) -> some View {
+    private func chrome(motion: MediaDismissal) -> some View {
         VStack {
             HStack {
                 Button { motion.close() } label: {
                     Image(systemName: "xmark")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
                         .background(.ultraThinMaterial, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close")
                 Spacer()
+                if media.items.count > 1 {
+                    Text("\(selection.index + 1) / \(media.items.count)")
+                        .font(.subheadline.monospacedDigit().weight(.medium))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .accessibilityLabel("Image \(selection.index + 1) of \(media.items.count)")
+                }
             }
             .padding(.horizontal, 16)
-            .padding(.top, safeTop + 8)
+            .padding(.top, 16)
 
             Spacer()
 
             Button {
-                Task { await saveCurrent() }
+                guard let item = advancedVideo ?? selection.current else { return }
+                saveError = nil
+                if item.isVideo {
+                    Task { await saveVideo(item) }
+                } else {
+                    let index = selection.index
+                    guard savingPhotos.insert(index).inserted else { return }
+                    Task { await savePhoto(item, index: index) }
+                }
             } label: {
-                if savingVideo {
+                if saving {
                     ProgressView()
                         .tint(.white)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
                 } else {
                     Label(saved ? "Saved" : "Save",
                           systemImage: saved ? "checkmark" : "square.and.arrow.down")
@@ -307,8 +414,9 @@ struct MediaLightbox: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(saved || savingVideo)
-            .padding(.bottom, safeBottom + (media.isVideo ? MinimalVideoPlayer.barHeight + 26 : 16))
+            .frame(minHeight: 44)
+            .disabled(saved || saving)
+            .padding(.bottom, media.isVideo ? MinimalVideoPlayer.barHeight + 26 : 24)
         }
     }
 
@@ -334,20 +442,21 @@ struct MediaLightbox: View {
             }
     }
 
-    private func saveCurrent() async {
-        guard let item = advancedVideo ?? media.items[safe: index] else { return }
-        saveError = nil
-        if item.isVideo {
-            await saveVideo(item)
-        } else {
-            guard let url = item.fullURL ?? item.thumbURL,
-                  let (data, _) = try? await URLSession.shared.data(from: url),
-                  let img = UIImage(data: data) else {
-                saveError = "Couldn't download that image."
-                return
+    private func savePhoto(_ item: PostMedia.Item, index: Int) async {
+        defer { savingPhotos.remove(index) }
+        do {
+            guard let url = item.fullURL ?? item.thumbURL else { throw MediaSave.SaveError.noImage }
+            let (data, _) = try await URLSession.shared.data(from: url)
+            guard let image = UIImage(data: data) else { throw MediaSave.SaveError.noImage }
+            try await MediaSave.save(image: image)
+            savedPhotos.insert(index)
+        } catch {
+            guard selection.index == index else { return }
+            if case MediaSave.SaveError.photos = error {
+                saveError = "Allow AppleSky to add photos in Settings."
+            } else {
+                saveError = "Couldn’t save this image."
             }
-            UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
-            saved = true
         }
     }
 
@@ -370,9 +479,9 @@ struct MediaLightbox: View {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: out)
             }
-            if (advancedVideo ?? media.items[safe: index]) == item { saved = true }
+            if (advancedVideo ?? selection.current) == item { savedVideo = true }
         } catch {
-            if (advancedVideo ?? media.items[safe: index]) == item { saveError = "Couldn't save this video." }
+            if (advancedVideo ?? selection.current) == item { saveError = "Couldn't save this video." }
         }
         try? FileManager.default.removeItem(at: out)
     }

@@ -1,8 +1,229 @@
 import Foundation
+import AVFoundation
 import Testing
 @testable import AppleSky
 
 struct VideoGestureTests {
+    @MainActor @Test func openingPreviewSharesOnlyMatchingActiveAsset() throws {
+        let manager = VideoPlaybackManager()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
+        let silence = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 800))
+        silence.frameLength = 800
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: silence)
+        let preview = manager.makeItem(for: url)
+        preview.preferredForwardBufferDuration = 3
+        let player = AVPlayer(playerItem: preview)
+        // Keep the test offline and prevent the preview from playing.
+        let focused = AVPlayer()
+        manager.makeCurrent(focused)
+        manager.activate(player)
+        let detail = manager.makeItem(for: url)
+        #expect(detail !== preview)
+        #expect(detail.asset === preview.asset)
+        #expect(detail.preferredForwardBufferDuration == 0)
+        #expect(manager.makeItem(for: url.appendingPathExtension("other")).asset !== preview.asset)
+        manager.deactivate(player)
+        #expect(manager.makeItem(for: url).asset !== preview.asset)
+        manager.deactivate(focused)
+    }
+
+    @MainActor @Test func playbackDoesNotRequestCaptureBuffers() throws {
+        let video = VideoPlayback()
+        defer { video.unloadFlowVideo() }
+        video.load(url: URL(fileURLWithPath: "/tmp/applesky-no-media.mp4"), autoplay: false)
+        let item = try #require(video.player.currentItem)
+        #expect(!item.outputs.contains { $0 is AVPlayerItemVideoOutput })
+    }
+
+    @Test func friendActivitySkipsOnlyKnownEmptyPages() {
+        #expect(!FriendEngagements.needsPage(count: 0))
+        #expect(FriendEngagements.needsPage(count: nil))
+        #expect(FriendEngagements.needsPage(count: 1))
+    }
+
+    @Test func controlsTrackTheCommentsSheetAndClampToThePage() {
+        func height(_ y: CGFloat?) -> CGFloat {
+            ReelLayout.mediaHeight(sheetTop: y, topInset: 48, initial: 300, height: 844)
+        }
+        #expect(height(nil) == 300)
+        #expect(height(348) == 300)
+        #expect(height(520) == 472)
+        #expect(height(765) == 717)
+        #expect(height(960) == 796)
+        #expect(height(12) == 0)
+    }
+
+    @MainActor @Test func volumeOnlyUnmutesTheCurrentPlayingVideo() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preference = VideoMute(defaults: defaults)
+        preference.muted = true
+        let first = VideoPlayback(preference: preference) {}
+        let second = VideoPlayback(preference: preference) {}
+        defer { first.teardown(); second.teardown() }
+        first.play()
+        first.pause()
+        first.volumeChanged()
+        #expect(first.muted)
+        first.play()
+        second.play()
+        first.volumeChanged()
+        #expect(first.muted && preference.muted)
+        second.volumeChanged()
+        #expect(!second.muted && !second.player.isMuted && !preference.muted)
+    }
+
+    @Test func videoPinchFollowsTheFingersAndStaysInsideThePicture() {
+        let size = CGSize(width: 400, height: 800)
+        let start = CGPoint(x: 120, y: 300)
+        let moved = CGPoint(x: 140, y: 330)
+        let zoom = VideoZoom().pinched(by: 2, from: start, to: moved, in: size, aspect: 0.5)
+        #expect(zoom.scale == 2)
+        #expect(zoom.offset == CGSize(width: 100, height: 130))
+        let limit = zoom.panned(by: CGSize(width: 1000, height: -1000), in: size, aspect: 0.5)
+        #expect(limit.offset == CGSize(width: 200, height: -400))
+        #expect(zoom.pinched(by: 10, from: start, to: moved, in: size, aspect: 0.5).scale == 4)
+        #expect(limit.pinched(by: 0.3, from: start, to: moved, in: size, aspect: 0.5) == VideoZoom())
+    }
+
+    @Test func videoPanCannotPullLetterboxingIntoView() {
+        let drag = CGSize(width: 999, height: 999)
+        let portrait = CGSize(width: 400, height: 800)
+        let landscape = CGSize(width: 800, height: 400)
+        let zoom = VideoZoom(scale: 2)
+        #expect(zoom.panned(by: drag, in: portrait, aspect: 2).offset == CGSize(width: 200, height: 0))
+        #expect(zoom.panned(by: drag, in: landscape, aspect: 0.5).offset == CGSize(width: 0, height: 200))
+        #expect(VideoZoom().panned(by: drag, in: portrait, aspect: 0.5) == VideoZoom())
+    }
+
+    @Test func reelAutoplayIsIndependentOfFullscreenPreference() {
+        for enabled in [false, true] {
+            #expect(VideoContext.reel.autoplay(preference: enabled))
+            #expect(!VideoContext.reel.showsAutoplay)
+            #expect(VideoContext.fullscreen.autoplay(preference: enabled) == enabled)
+            #expect(VideoContext.fullscreen.showsAutoplay)
+            #expect(!VideoContext.inline.showsAutoplay)
+        }
+    }
+
+    @Test func videoOnlyAdvancesWithAutoScrollAndASource() {
+        for autoplay in [false, true] {
+            let stationary: VideoEndBehavior = autoplay ? .replay : .stop
+            #expect(VideoEndBehavior.resolve(autoplay: autoplay, autoscroll: false, hasNextSource: true) == stationary)
+            #expect(VideoEndBehavior.resolve(autoplay: autoplay, autoscroll: true, hasNextSource: false) == stationary)
+            #expect(VideoEndBehavior.resolve(autoplay: autoplay, autoscroll: true, hasNextSource: true) == .advance)
+        }
+    }
+
+    @MainActor @Test func playRestoresSoundAndRespectsSavedMute() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preference = VideoMute(defaults: defaults)
+        var activations = 0
+        let video = VideoPlayback(preference: preference) { activations += 1 }
+        defer { video.teardown() }
+        #expect(!preference.muted)
+        video.play()
+        #expect(!video.player.isMuted && activations == 1)
+        video.toggleMuted()
+        #expect(video.player.isMuted && VideoMute(defaults: defaults).muted)
+        video.pause()
+        video.play()
+        #expect(video.player.isMuted && activations == 1)
+        video.toggleMuted()
+        #expect(!video.player.isMuted && activations == 2)
+        let restored = VideoPlayback(preference: VideoMute(defaults: defaults)) { activations += 1 }
+        defer { restored.teardown() }
+        restored.play()
+        #expect(!restored.player.isMuted && activations == 3)
+        video.setMuted(true)
+        video.setMuted(false)
+        #expect(activations == 3)
+    }
+
+    @MainActor @Test func activationFailureCanBeRetriedAndResumeRespectsPause() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preference = VideoMute(defaults: defaults)
+        var attempts = 0
+        let video = VideoPlayback(preference: preference) {
+            attempts += 1
+            if attempts == 1 { throw CocoaError(.featureUnsupported) }
+        }
+        defer { video.teardown() }
+        video.setMuted(true)
+        video.setMuted(false)
+        #expect(!video.hasAllocatedPlayer && attempts == 0)
+        video.play()
+        #expect(video.muted && video.player.isMuted && !preference.muted)
+        video.toggleMuted()
+        #expect(!video.muted && !video.player.isMuted && attempts == 2)
+        let began = AVAudioSession.InterruptionType.began.rawValue
+        let ended = AVAudioSession.InterruptionType.ended.rawValue
+        let resume = AVAudioSession.InterruptionOptions.shouldResume.rawValue
+        video.handleInterruption(type: began, options: 0)
+        #expect(!video.playing)
+        video.handleInterruption(type: ended, options: resume)
+        #expect(video.playing && attempts == 3)
+        video.handleInterruption(type: began, options: 0)
+        video.pause()
+        video.handleInterruption(type: ended, options: resume)
+        #expect(!video.playing && attempts == 3)
+        video.play()
+        video.handleInterruption(type: began, options: 0)
+        video.handleInterruption(type: ended, options: 0)
+        #expect(!video.playing && attempts == 4)
+    }
+
+    @MainActor @Test func flowBarCanStayMountedWithoutLoadingAnOffscreenPlayer() {
+        let video = VideoPlayback()
+        video.toggleCaptions()
+        #expect(!video.hasCaptions && !video.captionsOn)
+        #expect(!video.hasAllocatedPlayer)
+        video.unloadFlowVideo()
+        #expect(!video.hasAllocatedPlayer)
+        let player = video.player
+        video.pause()
+        video.setSpeed(1.5)
+        video.unloadFlowVideo()
+        #expect(!video.hasAllocatedPlayer)
+        #expect(video.pausedByUser)
+        #expect(video.speed == 1.5)
+        #expect(video.player !== player)
+        video.unloadFlowVideo()
+    }
+
+    @Test func onlyAnUnobstructedInlineVideoTapOpensFullscreen() {
+        let tap = PostVideoTap(target: .inlinePicture, scrubbing: false, boosting: false, blocked: false)
+        #expect(tap.opensFullscreen)
+        for target in [PostVideoTap.Target.controls, .fullscreenPicture, .outside] {
+            var other = tap
+            other.target = target
+            #expect(!other.opensFullscreen)
+        }
+        var scrub = tap, boost = tap, hidden = tap
+        scrub.scrubbing = true
+        boost.boosting = true
+        hidden.blocked = true
+        #expect(!scrub.opensFullscreen)
+        #expect(!boost.opensFullscreen)
+        #expect(!hidden.opensFullscreen)
+    }
+
+    @Test func diagonalsStayInFlowUnlessTheSwipeIsClearlyHorizontal() {
+        for direction in [-1.0, 1.0] {
+            #expect(FlowPaging.reservesVerticalSwipe(x: 30, y: direction * 140))
+            #expect(FlowPaging.reservesVerticalSwipe(x: 120, y: direction * 100))
+            #expect(!FlowPaging.reservesVerticalSwipe(x: direction * 160, y: 40))
+        }
+        #expect(!FlowPaging.reservesVerticalSwipe(x: 0, y: 0))
+    }
+
     @Test func doubleTapMovesExactlyTenSecondsWithinTheClip() {
         #expect(VideoSkip.backward.target(from: 21.5, duration: 60) == 11.5)
         #expect(VideoSkip.forward.target(from: 21.5, duration: 60) == 31.5)
@@ -30,15 +251,36 @@ struct VideoGestureTests {
                                   predicted: CGSize(width: 180, height: 0), hasNextSource: true) == .exit)
     }
 
-    @Test func leftFlickClosesFullscreenButKeepsFlowNavigation() {
+    @Test func leftFlickClosesStandaloneFullscreen() {
         let left = CGSize(width: -30, height: 3)
         let flick = CGSize(width: -180, height: 20)
         #expect(VideoSwipe.action(translation: left, predicted: flick, hasNextSource: true) == .exit)
-        #expect(VideoSwipe.action(translation: left, predicted: flick, hasNextSource: true, inFlow: true) == nil)
         #expect(VideoSwipe.action(translation: left, predicted: CGSize(width: 180, height: 0),
                                   hasNextSource: false) == nil)
         #expect(VideoSwipe.direction(CGSize(width: 0, height: -25), hasNextSource: true) == .next)
         #expect(VideoSwipe.direction(CGSize(width: 0, height: -25), hasNextSource: false) == .exit)
+    }
+
+    @Test func flowShortSwipesAdvanceOnePostAndRespectFeedEdges() {
+        func land(_ start: CGFloat, _ proposed: CGFloat) -> CGFloat? {
+            FlowPaging.destination(start: start, proposed: proposed, height: 850, contentHeight: 3400)
+        }
+        #expect(land(0, 85) == 850)
+        #expect(land(850, 937) == 1700)
+        #expect(land(1700, 1590) == 850)
+        #expect(land(850, 3300) == 1700)
+        #expect(land(850, 864) == nil)
+        #expect(land(0, -130) == 0)
+        #expect(land(2550, 2700) == 2550)
+        #expect(FlowPaging.destination(start: 0, proposed: 100, height: 0, contentHeight: 3400) == nil)
+    }
+
+    @Test func flowAdvanceStaysWithItsSourceAfterLoadingMore() {
+        struct Row: Identifiable { let id: Int }
+        let page = [Row(id: 1), Row(id: 2)]
+        #expect(FlowPaging.nextID(after: 2, in: page) == nil)
+        #expect(FlowPaging.nextID(after: 2, in: page + [Row(id: 3)]) == 3)
+        #expect(FlowPaging.nextID(after: 1, in: [Row(id: 2), Row(id: 3)]) == nil)
     }
 
     @Test func zoomAndGalleryPagingKeepTheirDrags() {
@@ -90,6 +332,14 @@ struct VideoGestureTests {
         #expect(motion.backdropOpacity == 0)
     }
 
+    @Test func previewResolutionCoversCardPixelsInBothOrientations() {
+        #expect(PreviewResolution.maximum(width: 180, scale: 3, aspect: 16.0 / 9) == CGSize(width: 640, height: 360))
+        #expect(PreviewResolution.maximum(width: 180, scale: 3, aspect: 9.0 / 16) == CGSize(width: 540, height: 960))
+        #expect(PreviewResolution.maximum(width: 0, scale: 2, aspect: 1) == .zero)
+        #expect(PreviewResolution.maximum(width: 320, scale: 2, aspect: .nan) == .zero)
+        #expect(PreviewResolution.maximum(width: 768, scale: 3, aspect: 1) == .zero)
+    }
+
     @Test func profileOrderSkipsHiddenPhotosAndUnplayableVideos() {
         func row(_ id: String, _ embed: EmbedView?, sensitive: Bool = false) -> FeedViewPost {
             let author = ProfileViewBasic(did: "did:plc:artist", handle: "artist.example")
@@ -100,10 +350,22 @@ struct VideoGestureTests {
         let rows = [row("earlier", clip), row("current", clip), row("hidden", clip),
                     row("photo", EmbedView(images: [EmbedImageView(thumb: "https://cdn.example/art.jpg")])),
                     row("unavailable", EmbedView(type: "app.bsky.embed.video#view", playlist: "")),
-                    row("reveal", clip, sensitive: true), row("next", clip), row("last", clip)]
+                    row("reveal", clip, sensitive: true), row("next", clip),
+                    row("earlier", clip), row("last", clip)]
+        let positions = FeedPositions(rows)
+        let profile = rows.map(ProfileRowData.init)
         func next(_ uri: String, allowSensitive: Bool = false) -> String? {
-            ProfileVideoSelection.next(after: uri, in: rows, allowSensitive: allowSensitive,
-                                       isHidden: { $0 == "hidden" })?.uri
+            guard let index = positions.byURI[uri] else { return nil }
+            return ProfileVideoSelection.next(after: index, in: profile.lazy.map(\.item),
+                                              firstByURI: positions.byURI, allowSensitive: allowSensitive,
+                                              isHidden: { $0 == "hidden" })?.uri
+        }
+        for (index, row) in rows.enumerated() where positions.byURI[row.post.uri] == index {
+            for allow in [false, true] {
+                let found = ProfileVideoSelection.next(after: index, in: rows, firstByURI: positions.byURI,
+                    allowSensitive: allow, isHidden: { $0 == "hidden" })
+                #expect(found?.uri == next(row.post.uri, allowSensitive: allow))
+            }
         }
         #expect(next("current") == "next")
         #expect(next("current", allowSensitive: true) == "reveal")

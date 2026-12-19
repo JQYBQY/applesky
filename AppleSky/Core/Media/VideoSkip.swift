@@ -11,6 +11,73 @@ enum VideoSkip {
     }
 }
 
+/// Reels keep their policy when the same video expands to fullscreen.
+enum VideoContext {
+    case inline, reel, fullscreen
+
+    var showsAutoplay: Bool { self == .fullscreen }
+
+    func autoplay(preference: @autoclosure () -> Bool) -> Bool {
+        self != .fullscreen || preference()
+    }
+}
+
+enum ReelPreload {
+    static func playlist(after index: Int, in items: [FeedViewPost], allowSensitive: Bool) -> URL? {
+        guard items.indices.contains(index), items.indices.contains(index + 1) else { return nil }
+        let post = items[index + 1].post
+        guard post.uri != items[index].post.uri, let embed = post.embed,
+              embed.isVideo || embed.media?.playlist != nil,
+              post.author.viewer?.muted != true, post.author.viewer?.blockedBy != true,
+              post.author.viewer?.blocking == nil, allowSensitive || !ContentLabels.isNsfw(post),
+              let url = PostMedia.source(embed)?.playlistURL,
+              url.scheme?.lowercased() == "https", url.host != nil else { return nil }
+        return url
+    }
+}
+
+enum VideoEndBehavior: Equatable {
+    case replay, advance, stop
+
+    static func resolve(autoplay: Bool, autoscroll: Bool, hasNextSource: Bool) -> Self {
+        if autoscroll && hasNextSource { return .advance }
+        return autoplay ? .replay : .stop
+    }
+}
+
+/// The controls belong immediately above the moving comments sheet.
+enum ReelLayout {
+    static func mediaHeight(sheetTop: CGFloat?, topInset: CGFloat, initial: CGFloat, height: CGFloat) -> CGFloat {
+        min(max(0, height - topInset), max(0, sheetTop.map { $0 - topInset } ?? initial))
+    }
+}
+
+/// Offset is measured from the center of the viewport, in screen points.
+struct VideoZoom: Equatable {
+    var scale: CGFloat = 1
+    var offset: CGSize = .zero
+
+    func pinched(by factor: CGFloat, from start: CGPoint, to point: CGPoint,
+                 in size: CGSize, aspect: CGFloat) -> Self {
+        let next = min(4, max(1, scale * factor))
+        let ratio = next / scale
+        let x = point.x - size.width / 2 - (start.x - size.width / 2 - offset.width) * ratio
+        let y = point.y - size.height / 2 - (start.y - size.height / 2 - offset.height) * ratio
+        return Self(scale: next).panned(by: CGSize(width: x, height: y), in: size, aspect: aspect)
+    }
+
+    func panned(by delta: CGSize, in size: CGSize, aspect: CGFloat) -> Self {
+        guard scale > 1, aspect > 0, size.width > 0, size.height > 0 else { return Self() }
+        // Limit panning to the fitted video, excluding letterboxing.
+        let width = min(size.width, size.height * aspect)
+        let x = max(0, (width * scale - size.width) / 2)
+        let y = max(0, (width / aspect * scale - size.height) / 2)
+        return Self(scale: scale, offset: CGSize(
+            width: min(x, max(-x, offset.width + delta.width)),
+            height: min(y, max(-y, offset.height + delta.height))))
+    }
+}
+
 enum VideoSwipe: Equatable {
     case exit, next
 
@@ -21,12 +88,9 @@ enum VideoSwipe: Equatable {
         return y < 0 && hasNextSource ? .next : .exit
     }
 
-    static func action(translation: CGSize, predicted: CGSize, hasNextSource: Bool,
-                       inFlow: Bool = false) -> Self? {
+    static func action(translation: CGSize, predicted: CGSize, hasNextSource: Bool) -> Self? {
         guard let action = direction(translation, hasNextSource: hasNextSource) else { return nil }
         let horizontal = abs(translation.width) > abs(translation.height)
-        // Flow is the Home pager, where left already opens the author.
-        if inFlow && horizontal && translation.width < 0 { return nil }
         let travel = horizontal ? translation.width : translation.height
         let projected = horizontal ? predicted.width : predicted.height
         let flick = abs(travel) >= 24 && (travel < 0 ? -projected : projected) >= 160
@@ -34,19 +98,41 @@ enum VideoSwipe: Equatable {
     }
 }
 
+/// HLS may offer a 1080p stream for a small, muted preview. Round up to a
+/// rendition that covers the display pixels. Focused playback stays unrestricted.
+enum PreviewResolution {
+    static func maximum(width: CGFloat, scale: CGFloat, aspect: Double) -> CGSize {
+        guard width > 0, scale > 0, aspect.isFinite, (0.25...4).contains(aspect) else { return .zero }
+        let pixels = width * scale
+        let shortSide = min(pixels, pixels / aspect)
+        guard let tier = [360, 540, 720, 1080].first(where: { CGFloat($0) >= shortSide }) else { return .zero }
+        let w = CGFloat(tier) * max(1, aspect)
+        return CGSize(width: ceil(w), height: ceil(w / aspect))
+    }
+}
+
 enum ProfileVideoSelection {
-    /// Stay in the order of the section the reader opened. Never autoplay a
-    /// post that would require a reveal or that the reader removed from view.
-    static func next(after uri: String, in items: [FeedViewPost], allowSensitive: Bool,
-                     isHidden: (String) -> Bool) -> PostView? {
-        guard let index = items.firstIndex(where: { $0.post.uri == uri }) else { return nil }
-        for row in items.dropFirst(index + 1) {
+    /// Both the profile and Home record the first occurrence of each post
+    /// at page append time. A repost cannot send playback back to an earlier clip.
+    static func next<Rows: RandomAccessCollection>(after index: Int, in items: Rows, firstByURI: [String: Int],
+                                                   allowSensitive: Bool, isHidden: (String) -> Bool) -> PostView?
+        where Rows.Element == FeedViewPost, Rows.Index == Int {
+        guard items.indices.contains(index) else { return nil }
+        return firstPlayable(in: items[(index + 1)...], allowSensitive: allowSensitive) {
+            (firstByURI[$0] ?? index) <= index || isHidden($0)
+        }
+    }
+
+    private static func firstPlayable(in rows: some Sequence<FeedViewPost>, allowSensitive: Bool,
+                                      skip: (String) -> Bool) -> PostView? {
+        for row in rows {
             let post = row.post
-            guard post.uri != uri, !isHidden(post.uri),
+            guard !skip(post.uri),
                   post.author.viewer?.muted != true, post.author.viewer?.blockedBy != true,
                   post.author.viewer?.blocking == nil,
                   allowSensitive || !ContentLabels.isNsfw(post),
-                  let url = PostMedia.from(post)?.items.first?.playlistURL,
+                  post.embed?.isVideo == true || post.embed?.media?.playlist != nil,
+                  let url = PostMedia.source(post.embed)?.playlistURL,
                   url.scheme?.lowercased() == "https", url.host != nil else { continue }
             return post
         }

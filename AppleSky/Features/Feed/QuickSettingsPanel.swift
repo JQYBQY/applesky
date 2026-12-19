@@ -100,13 +100,13 @@ struct QuickSettingsPanel: View {
     private var panel: some View {
         VStack(alignment: .leading, spacing: 10) {
             scrubCards(from: .cards) {
-                choices("Cards", options: CardScrubLayout.modes, selected: settings.cardView,
+                choices("Layout", options: CardScrubLayout.modes, selected: settings.cardView,
                         label: { $0.label }, short: { $0.shortLabel }, icon: { $0.icon }) {
                     settings.cardView = $0
                 }
             }
             .zIndex(cardScrub?.anchor == .cards ? 1 : 0)
-            choices("Posts", options: [MediaMode.all, .media, .video], selected: settings.mediaMode,
+            choices("Posts", options: MediaMode.viewOptions, selected: settings.mediaMode,
                     label: { $0.label }, short: { $0.shortLabel }, icon: { $0.icon }) {
                 settings.mediaMode = $0
             }
@@ -325,10 +325,10 @@ struct QuickSettingsPanel: View {
 private extension CardViewMode {
     var shortLabel: String {
         switch self {
-        case .full: "Full"
-        case .oneColumn: "One"
-        case .artOnly: "Art"
-        case .minimalist: "Min"
+        case .full: "Grid"
+        case .oneColumn: "Timeline"
+        case .artOnly: "Photos"
+        case .minimalist: "Compact"
         }
     }
 }
@@ -341,5 +341,25 @@ private extension MediaMode {
         case .video: "Video"
         case .text: "Text"
         }
+    }
+}
+
+extension View {
+    /// Attach to the scroll content, below the menu. The scroll view still owns drags,
+    /// but the tap that closes the panel cannot reach a player, link or card gesture.
+    func dismissViewSettingsOnTap(_ presented: Binding<Bool>) -> some View {
+        allowsHitTesting(!presented.wrappedValue)
+            .accessibilityHidden(presented.wrappedValue)
+            .overlay {
+                if presented.wrappedValue {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.snappy(duration: 0.18)) { presented.wrappedValue = false }
+                        }
+                        .accessibilityHidden(true)
+                        .transition(.identity)
+                }
+            }
     }
 }

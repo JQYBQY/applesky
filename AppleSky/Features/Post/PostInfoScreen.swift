@@ -23,7 +23,6 @@ struct PostInfoScreen: View {
                 if let post {
                     Section("Earlier posts & inspiration") {
                         EarlierPostLink(post: post)
-                        FindRelatedButton(post: post)
                         NavigationLink("Try matching posts from ESA") { MatchExamples() }
                     }
                     linkSection(post)
@@ -64,18 +63,26 @@ struct PostInfoScreen: View {
 
     private var autoscrollSection: some View {
         Section {
+            Toggle("Autoplay other fullscreen videos", systemImage: "play.circle", isOn: Binding(
+                get: { settings.videoAutoplay },
+                set: { settings.videoAutoplay = $0 }
+            ))
+            Toggle("Auto-scroll videos", systemImage: "arrow.down.circle", isOn: Binding(
+                get: { settings.videoAutoscroll },
+                set: { settings.videoAutoscroll = $0 }
+            ))
             Toggle(isOn: Binding(
                 get: { settings.flowAutoscroll },
                 set: { settings.flowAutoscroll = $0 }
             )) {
-                Label("Autoscroll", systemImage: settings.flowAutoscroll
+                Label("Autoscroll photos and text", systemImage: settings.flowAutoscroll
                       ? "arrow.down.circle.fill"
                       : "arrow.down.circle")
             }
         } header: {
             Text("Flow")
         } footer: {
-            Text("Videos advance when they end, and stills after a short pause. Pauses while comments are open, you’re scrubbing, or holding 2×.")
+            Text("Reels always start automatically. Turn on auto-scroll to move to the next video when it ends. Photos and text have their own timer.")
         }
     }
 
@@ -120,7 +127,7 @@ struct PostInfoScreen: View {
     @ViewBuilder
     private func mediaSection(_ post: PostView) -> some View {
         let images = PostLinks.reverseImageCandidates(in: post)
-        let isVideo = PostMedia.from(post)?.isVideo == true
+        let isVideo = PostMedia.source(post.embed)?.isVideo == true
         Section {
             if images.isEmpty {
                 Text("No image or video on this post.")
@@ -173,7 +180,7 @@ struct PostInfoScreen: View {
             }
             if let found = views.first {
                 post = found
-                PostSeed.shared.store(found)
+                PostSeed.shared.store(found, warmMedia: false)
             } else if post == nil {
                 error = "Post not found"
             }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Frames for post cards, kept alive independently of lazy cells so the Instagram-style
 /// zoom can dismiss even after the masonry has recycled the original card.
@@ -9,16 +10,18 @@ final class PostZoomAnchors {
 
     private static let frameCap = 80
 
-    /// Latest known frame in global (screen) coordinates.
-    private(set) var frames: [String: CGRect] = [:]
-    private var frameOrder: [String] = []
+    /// Only a pinned source needs to redraw the stack.
+    @ObservationIgnored private(set) var frames: [String: CGRect] = [:]
+    @ObservationIgnored private var frameOrder: [String] = []
+    private var pinnedFrameRevision = 0
     /// Posts currently on a navigation path (or still finishing their dismiss zoom).
     private(set) var pinned: Set<String> = []
     private var unpinTasks: [String: Task<Void, Never>] = [:]
 
     /// Invisible sources the zoom transition actually uses.
     var activeAnchors: [(uri: String, frame: CGRect)] {
-        pinned.compactMap { uri in
+        _ = pinnedFrameRevision
+        return pinned.compactMap { uri in
             guard let frame = frames[uri], frame.width > 1, frame.height > 1 else { return nil }
             return (uri, frame)
         }
@@ -26,8 +29,10 @@ final class PostZoomAnchors {
 
     func report(_ uri: String, frame: CGRect) {
         guard frame.width > 1, frame.height > 1, frame.width.isFinite, frame.height.isFinite else { return }
+        guard frames[uri] != frame else { return }
         if frames[uri] == nil { frameOrder.append(uri) }
         frames[uri] = frame
+        if pinned.contains(uri) { pinnedFrameRevision &+= 1 }
         while frameOrder.count > Self.frameCap {
             let old = frameOrder.removeFirst()
             if !pinned.contains(old) { frames.removeValue(forKey: old) }
@@ -94,11 +99,13 @@ extension EnvironmentValues {
 /// Navigation stack whose root keeps zoom sources for open posts — not the lazy cells.
 struct ZoomNavigationStack<Root: View>: View {
     @Binding var path: [Destination]
+    let rootItem: SidebarItem
     var root: Root
     @Namespace private var zoom
     @State private var anchors = PostZoomAnchors.shared
 
-    init(path: Binding<[Destination]>, @ViewBuilder root: () -> Root) {
+    init(path: Binding<[Destination]>, rootItem: SidebarItem, @ViewBuilder root: () -> Root) {
+        self.rootItem = rootItem
         self._path = path
         self.root = root()
     }
@@ -113,7 +120,7 @@ struct ZoomNavigationStack<Root: View>: View {
                 .navigationDestination(for: Destination.self) { destination in
                     DestinationView(destination: destination)
                         .environment(\.zoomNamespace, zoom)
-                        .postZoomIfNeeded(destination)
+                        .modifier(PostZoomIfPost(destination: destination, rootItem: rootItem))
                 }
         }
         .modifier(ProfileSlideLayer(path: path))
@@ -147,32 +154,39 @@ struct ZoomNavigationStack<Root: View>: View {
 }
 
 extension View {
-    /// Reports this card's global frame for zoom. The matched source itself is on the stack root.
-    func postZoomSource(_ uri: String) -> some View {
-        modifier(PostZoomReporter(uri: uri))
-    }
-
-    /// Zoom only when we have a persistent source frame — deep links keep the normal push.
-    func postZoomIfNeeded(_ destination: Destination) -> some View {
-        modifier(PostZoomIfPost(destination: destination))
+    func postZoomSource(_ source: PostZoomFrame) -> some View {
+        background { PostZoomProbe(source: source).frame(maxWidth: .infinity, maxHeight: .infinity) }
     }
 }
 
-private struct PostZoomReporter: ViewModifier {
-    let uri: String
-    private var anchors = PostZoomAnchors.shared
+/// Sample the tapped card once, just before navigation pins its frame.
+/// This also disambiguates a post shown more than once in the same feed.
+@MainActor
+final class PostZoomFrame {
+    weak var view: UIView?
 
-    func body(content: Content) -> some View {
-        content.onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .global)
-        } action: { frame in
-            anchors.report(uri, frame: frame)
-        }
+    func capture(_ uri: String) {
+        guard let view, let window = view.window else { return }
+        PostZoomAnchors.shared.report(uri, frame: view.convert(view.bounds, to: window))
+    }
+}
+
+private struct PostZoomProbe: UIViewRepresentable {
+    let source: PostZoomFrame
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        source.view = view
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        source.view = view
     }
 }
 
 private struct PostZoomIfPost: ViewModifier {
     let destination: Destination
+    let rootItem: SidebarItem
     @Environment(\.zoomNamespace) private var zoom
     private var anchors = PostZoomAnchors.shared
 
@@ -180,7 +194,87 @@ private struct PostZoomIfPost: ViewModifier {
         if case .post(let uri, _) = destination, let zoom, anchors.hasFrame(for: uri) {
             content.navigationTransition(.zoom(sourceID: uri, in: zoom))
         } else {
-            content
+            content.background {
+                if rootItem.hidesStackBar {
+                    PopBarObserver().frame(width: 0, height: 0).allowsHitTesting(false)
+                }
+            }
+        }
+    }
+}
+
+extension SidebarItem {
+    // Home (including its other panes) and Search supply their own controls.
+    var hidesStackBar: Bool { self == .home || self == .search }
+}
+
+/// On an interactive pop to a hidden bar, UIKit can drop the outgoing bar's
+/// leading margin before the page has moved, then add it back on cancellation.
+/// Keep the last rendered bar in the outgoing page's coordinates for this one
+/// transition. Both native pop gestures and the navigation stack stay in charge.
+private struct PopBarObserver: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Observer { Observer() }
+    func updateUIViewController(_ controller: Observer, context: Context) {}
+
+    final class Observer: UIViewController {
+        private weak var stack: UINavigationController?
+        private weak var page: UIViewController?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            page = view.pushedController
+            stack = page?.navigationController
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            guard let stack, let page, let transition = stack.transitionCoordinator,
+                  transition.initiallyInteractive,
+                  transition.viewController(forKey: .from) === page,
+                  let target = transition.viewController(forKey: .to),
+                  target === stack.viewControllers.first,
+                  let outgoing = page.viewIfLoaded else { return }
+
+            let bar = stack.navigationBar
+            guard let window = outgoing.window, bar.window === window,
+                  !bar.isHidden, bar.alpha > 0, bar.mask == nil, bar.layer.mask == nil else { return }
+            let region = bar.convert(bar.bounds, to: stack.view)
+            guard stack.view.bounds.contains(region), !region.isEmpty,
+                  let image = stack.view.resizableSnapshotView(from: region, afterScreenUpdates: false,
+                                                               withCapInsets: .zero) else { return }
+            let frame = stack.view.convert(region, to: outgoing)
+            let cover = PopBarCover(bar: bar, page: outgoing, snapshot: image, frame: frame)
+            // A cancelled gesture returns to the same live controls. Clean up at
+            // the end of the settling animation, not when the finger lifts.
+            if !transition.animate(alongsideTransition: nil, completion: { _ in cover.finish() }) {
+                cover.finish()
+            }
+        }
+    }
+}
+
+@MainActor
+final class PopBarCover {
+    private weak var bar: UIView?
+    private let mask = UIView(frame: .zero)
+    private let snapshot: UIView
+
+    init(bar: UIView, page: UIView, snapshot: UIView, frame: CGRect) {
+        self.bar = bar
+        self.snapshot = snapshot
+        UIView.performWithoutAnimation {
+            snapshot.frame = frame
+            snapshot.isUserInteractionEnabled = false
+            snapshot.accessibilityElementsHidden = true
+            page.addSubview(snapshot)
+            bar.mask = mask
+        }
+    }
+
+    func finish() {
+        UIView.performWithoutAnimation {
+            if bar?.mask === mask { bar?.mask = nil }
+            snapshot.removeFromSuperview()
         }
     }
 }

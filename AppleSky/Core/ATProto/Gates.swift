@@ -229,7 +229,10 @@ extension BskyAPI {
 /// How replies in a thread are ordered (`app.bsky.actor.defs#threadViewPref`), stored in
 /// Bluesky preferences so it follows the account between clients.
 enum ThreadSort: String, CaseIterable, Sendable {
-    case hotness, oldest, newest, mostLikes = "most-likes", random
+    case hotness, mostLikes = "most-likes", newest, oldest, random
+
+    /// Use Settings order in the comments menu, except for the Settings-only random option.
+    static let commentSorts = allCases.filter { $0 != .random }
 
     /// Keep the server order intact unless the reader chose an explicit sort.
     func ordered(_ nodes: [ThreadView]) -> [ThreadView] {
@@ -249,10 +252,10 @@ enum ThreadSort: String, CaseIterable, Sendable {
 
     var label: String {
         switch self {
-        case .hotness: "Bluesky default"
+        case .hotness: "For You"
         case .oldest: "Oldest first"
         case .newest: "Newest first"
-        case .mostLikes: "Most liked first"
+        case .mostLikes: "Most liked"
         case .random: "Random"
         }
     }
@@ -263,7 +266,7 @@ enum ThreadSort: String, CaseIterable, Sendable {
         case .hotness: label
         case .oldest: "Oldest"
         case .newest: "Newest"
-        case .mostLikes: "Most liked"
+        case .mostLikes: label
         case .random: "Random"
         }
     }

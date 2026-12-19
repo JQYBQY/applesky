@@ -5,6 +5,23 @@ import Testing
 
 @MainActor
 struct AppearanceTests {
+    @Test func themeChoicesFollowSystemOrPersistAnOverride() throws {
+        let name = "theme-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.theme == .system)
+        #expect(ThemeMode.allCases.map(\.label) == ["Auto", "Light", "Dark"])
+        for (mode, scheme) in [(ThemeMode.light, ColorScheme.light as ColorScheme?),
+                               (.dark, .dark), (.system, nil)] {
+            settings.theme = mode
+            let restored = AppSettings(defaults: defaults)
+            #expect(restored.theme == mode)
+            #expect(restored.theme.colorScheme == scheme)
+        }
+        #expect(defaults.string(forKey: "theme") == "system")
+    }
+
     @Test func defaultAndInvalidAccentsAreBlue() throws {
         let name = "appearance-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))

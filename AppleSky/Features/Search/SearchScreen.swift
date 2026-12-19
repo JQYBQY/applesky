@@ -1,5 +1,10 @@
 import SwiftUI
 
+private func visibleResults(_ posts: [FeedViewPost], hidden: Set<String>, safeOnly: Bool) -> [FeedViewPost] {
+    if hidden.isEmpty && !safeOnly { return posts }
+    return posts.filter { !hidden.contains($0.post.uri) && (!safeOnly || !ContentLabels.isNsfw($0.post)) }
+}
+
 /// Search: typeahead people, post results in a grid, tag search, suggested follows & feeds.
 struct SearchScreen: View {
     @Environment(SessionStore.self) private var session
@@ -7,32 +12,88 @@ struct SearchScreen: View {
     @Environment(Router.self) private var router
 
     @State private var query = ""
+    @FocusState private var focused: Bool
     @State private var actors: [ProfileViewBasic] = []
     @State private var posts: [FeedViewPost] = []
+    @State private var index = PostPageIndex()
+    @State private var packingScope = UUID()
     @State private var cursor: String?
     @State private var searching = false
     @State private var suggestedPeople: [ProfileViewBasic] = []
     @State private var suggestedFeeds: [GeneratorView] = []
     @State private var trends: [TrendView] = []
+    @State private var topicLimit = 8
+    @State private var artistLimit = 3
+    @State private var feedLimit = 3
+    @State private var discoveryViewer: String?
     @State private var searchTask: Task<Void, Never>?
     @State private var interactions = InteractionStore.shared
     @State private var sort: PostSearchSort = .top
 
     var body: some View {
-        Group {
+        ZStack {
             if query.trimmingCharacters(in: .whitespaces).isEmpty {
                 discover
             } else {
                 results
             }
         }
-        .navigationTitle("Search")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { AccountToolbarButton() }
-        }
-        .searchable(text: $query, prompt: "Search posts, people, #tags")
+        .toolbar(.hidden, for: .navigationBar)
+        .scrollEdgeEffectHidden(true, for: .top)
+        // Keep a single field mounted while switching between discovery and results.
+        .safeAreaInset(edge: .bottom, spacing: 0) { searchField }
         .onChange(of: query) { debounceSearch() }
-        .task { await loadDiscover() }
+        .task(id: session.activeDid) {
+            if discoveryViewer == session.activeDid {
+                await loadDiscover()
+                return
+            }
+            discoveryViewer = session.activeDid
+            searchTask?.cancel()
+            query = ""
+            actors = []
+            posts = []
+            index = PostPageIndex()
+            trends = []
+            topicLimit = 8
+            artistLimit = 3
+            feedLimit = 3
+            suggestedPeople = []
+            suggestedFeeds = []
+            await loadDiscover()
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("Search posts, people, #tags", text: $query)
+                .focused($focused)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit { focused = false }
+                .accessibilityIdentifier("search-query")
+            if !query.isEmpty {
+                Button { query = ""; focused = true } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: 36, height: 44)
+                }
+                .accessibilityLabel("Clear search")
+            }
+            if focused {
+                Button { focused = false } label: {
+                    Image(systemName: "keyboard.chevron.compact.down").frame(height: 44)
+                }
+                .accessibilityLabel("Dismiss keyboard")
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 48)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 
     // MARK: Results (inline while typing)
@@ -75,16 +136,18 @@ struct SearchScreen: View {
             }
 
             ZStack {
-                MasonryGrid(items: posts.filter { !interactions.isHidden($0.post.uri) },
+                let visible = visibleResults(posts, hidden: interactions.hiddenURIs, safeOnly: settings.nsfw == .sfw)
+                MasonryGrid(items: visible,
                             estimatedHeight: { item, w in
-                                PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
+                                PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
                             },
-                            onReachEnd: { Task { await searchPosts(reset: false) } }) { item, width in
+                            onReachEnd: { Task { await searchPosts(reset: false) } },
+                            appendScope: packingScope) { item, width in
                     PostCardView(item: item, width: width)
                 }
-                if searching && posts.isEmpty {
+                if searching && visible.isEmpty {
                     ProgressView()
-                } else if !searching && posts.isEmpty && actors.isEmpty {
+                } else if !searching && visible.isEmpty && actors.isEmpty {
                     ContentUnavailableView.search(text: query)
                     .scrollablePlaceholder()
                 }
@@ -108,12 +171,16 @@ struct SearchScreen: View {
     private var discover: some View {
         List {
             if !trends.isEmpty {
-                Section("Trending") {
-                    ForEach(trends) { trend in
+                Section("Trending Topics") {
+                    ForEach(trends.prefix(topicLimit)) { trend in
                         Button {
                             // Push a dedicated results screen so back-swipe returns here, the
                             // grid matches Home, and Top / Latest can be swiped between.
-                            router.push(.search(query: trend.displayName))
+                            if let uri = trend.feedURI {
+                                router.push(.trend(title: trend.displayName, feed: uri))
+                            } else {
+                                router.push(.search(query: trend.displayName))
+                            }
                         } label: {
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -141,11 +208,16 @@ struct SearchScreen: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    loadMore($topicLimit, total: trends.count)
                 }
+                .listRowBackground(Color.canvas)
+            }
+            if let viewer = session.activeDid {
+                TrendingPostsSection(viewer: viewer).id(viewer)
             }
             if !suggestedPeople.isEmpty {
                 Section("Suggested artists") {
-                    ForEach(suggestedPeople) { user in
+                    ForEach(suggestedPeople.prefix(artistLimit)) { user in
                         Button {
                             router.push(.profile(actor: user.did))
                         } label: {
@@ -159,11 +231,13 @@ struct SearchScreen: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    loadMore($artistLimit, total: suggestedPeople.count)
                 }
+                .listRowBackground(Color.canvas)
             }
             if !suggestedFeeds.isEmpty {
                 Section("Suggested feeds") {
-                    ForEach(suggestedFeeds) { feed in
+                    ForEach(suggestedFeeds.prefix(feedLimit)) { feed in
                         Button {
                             settings.feedMixEnabled = false
                             settings.selectedFeed = FeedSource.fromGenerator(feed)
@@ -183,10 +257,23 @@ struct SearchScreen: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    loadMore($feedLimit, total: suggestedFeeds.count)
                 }
+                .listRowBackground(Color.canvas)
             }
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
+        .scrollContentBackground(.hidden)
+        .background(Color.canvas)
+    }
+
+    @ViewBuilder
+    private func loadMore(_ limit: Binding<Int>, total: Int) -> some View {
+        if limit.wrappedValue < total {
+            Button("Load more") { limit.wrappedValue += 3 }
+                .frame(maxWidth: .infinity, minHeight: 36)
+        }
     }
 
     // MARK: Data
@@ -194,7 +281,7 @@ struct SearchScreen: View {
     private func debounceSearch() {
         searchTask?.cancel()
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { actors = []; posts = []; return }
+        guard !q.isEmpty else { actors = []; posts = []; index = PostPageIndex(); cursor = nil; return }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
@@ -205,12 +292,17 @@ struct SearchScreen: View {
     }
 
     private func searchActors(_ q: String) async {
-        actors = (try? await session.withAuthRetry { t in
+        let found = (try? await session.withAuthRetry { t in
             try await BskyAPI.searchActorsTypeahead(t, q: q)
         }) ?? []
+        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+        actors = found
     }
 
     private func searchPosts(reset: Bool) async {
+        guard reset || (cursor != nil && !searching) else { return }
+        let viewer = session.activeDid
+        let ordering = sort
         if reset { cursor = nil }
         searching = true
         defer { searching = false }
@@ -221,14 +313,18 @@ struct SearchScreen: View {
             let page = try await session.withAuthRetry { [cursor, sort] t in
                 try await BskyAPI.searchPosts(t, q: q, sort: sort.rawValue, cursor: cursor)
             }
+            guard viewer == session.activeDid, !Task.isCancelled, ordering == sort,
+                  q == query.trimmingCharacters(in: .whitespaces) else { return }
             for post in page.posts { matches.remember(post) }
-            let mapped = page.posts.map { FeedViewPost(post: $0) }
-            if reset { posts = mapped } else {
-                let existing = Set(posts.map(\.id))
-                posts += mapped.filter { !existing.contains($0.id) }
-            }
+            let mapped = index.newPosts(page.posts, reset: reset).map { FeedViewPost(post: $0) }
+            if reset {
+                packingScope = UUID()
+                posts = mapped
+            } else { posts += mapped }
             cursor = page.posts.isEmpty ? nil : page.cursor
         } catch {
+            guard viewer == session.activeDid, !Task.isCancelled, ordering == sort,
+                  q == query.trimmingCharacters(in: .whitespaces) else { return }
             if reset { posts = [] }
             cursor = nil
         }
@@ -237,10 +333,14 @@ struct SearchScreen: View {
     private func loadDiscover() async {
         guard suggestedPeople.isEmpty else { return }
         // Unspecced endpoint: treat an empty result as normal, never as an error.
-        trends = await BskyAPI.trends(session.transport)
+        let viewer = session.activeDid
+        async let topics: Void = loadTopics(viewer: viewer)
         if session.isLoggedIn {
-            suggestedPeople = (try? await session.withAuthRetry { t in try await BskyAPI.suggestedFollows(t) }) ?? []
-            suggestedFeeds = (try? await session.withAuthRetry { t in try await BskyAPI.suggestedFeeds(t) }) ?? []
+            async let feeds: Void = loadFeedSuggestions(viewer: viewer)
+            let people = try? await session.withAuthRetry { t in try await BskyAPI.suggestedFollows(t) }
+            guard !Task.isCancelled, viewer == session.activeDid else { return }
+            suggestedPeople = people ?? []
+            await feeds
         } else {
             // Guests: curated artist accounts double as suggestions.
             let t = session.transport
@@ -249,6 +349,70 @@ struct SearchScreen: View {
             let people = try? await BskyAPI.profiles(t, actors: Array(artists.prefix(10)))
             guard !Task.isCancelled, !session.isLoggedIn else { return }
             suggestedPeople = people ?? []
+        }
+        await topics
+    }
+
+    private func loadTopics(viewer: String?) async {
+        guard !Task.isCancelled, viewer == session.activeDid else { return }
+        let topics = await BskyAPI.trends(session.transport, limit: 20)
+        guard !Task.isCancelled, viewer == session.activeDid else { return }
+        trends = topics
+    }
+
+    private func loadFeedSuggestions(viewer: String?) async {
+        guard !Task.isCancelled, viewer == session.activeDid else { return }
+        let feeds = try? await session.withAuthRetry { t in try await BskyAPI.suggestedFeeds(t) }
+        guard !Task.isCancelled, viewer == session.activeDid else { return }
+        suggestedFeeds = feeds ?? []
+    }
+}
+
+/// Separate from trending topics. The ranking is shared with the optional Home feed.
+private struct TrendingPostsSection: View {
+    let viewer: String
+    @Environment(SessionStore.self) private var session
+    @Environment(AppSettings.self) private var settings
+    @State private var posts: [FeedViewPost]?
+    @State private var error: String?
+    @State private var limit = 6
+
+    var body: some View {
+        Section("Trending Posts") {
+            if let posts {
+                let visible = OrbitTrending.visible(posts, settings: settings)
+                if visible.isEmpty {
+                    Text("No trending posts from people you follow in the last 48 hours.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    ForEach(visible.prefix(limit)) { item in
+                        ProfilePostRow(item: item)
+                            .id([item.post.uri, item.post.cid, settings.nsfw.rawValue])
+                            .listRowInsets(EdgeInsets())
+                    }
+                    if limit < visible.count {
+                        Button("Load more") { limit += 3 }
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                    }
+                }
+            } else if let error {
+                Button(error + " Retry") { self.error = nil }
+            } else {
+                ProgressView().frame(maxWidth: .infinity)
+                    .task { await load() }
+            }
+        }
+        .listRowBackground(Color.canvas)
+    }
+
+    private func load() async {
+        do {
+            let ranked = try await OrbitTrending.load(session: session, settings: settings)
+            guard !Task.isCancelled, session.activeDid == viewer else { return }
+            posts = ranked
+        } catch {
+            guard !Task.isCancelled, session.activeDid == viewer else { return }
+            self.error = error is DecodingError ? "Couldn’t read this timeline." : (friendlyError(error) ?? "Couldn’t load posts.")
         }
     }
 }
@@ -261,16 +425,23 @@ struct SearchResultsScreen: View {
     let query: String
     /// Optional tag filter (hashtag screens).
     var tag: String? = nil
+    var trendFeed: String? = nil
 
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
     @State private var sort: PostSearchSort = .top
     @State private var pages: [PostSearchSort: SortPage] = [:]
+    @State private var trend = TrendFeed.Timeline()
+    @Environment(\.feedPlaybackActive) private var playbackActive
+    @State private var generation = UUID()
+    @State private var loadedKey: [String?] = []
     @State private var interactions = InteractionStore.shared
     @Namespace private var sortUnderline
 
     private struct SortPage {
         var posts: [FeedViewPost] = []
+        var index = PostPageIndex()
+        var packingScope = UUID()
         var cursor: String?
         var loading = false
         var loaded = false
@@ -286,8 +457,10 @@ struct SearchResultsScreen: View {
                 // Keep both panes alive so a swipe back to a loaded sort doesn't flash empty.
                 ForEach(PostSearchSort.allCases, id: \.self) { s in
                     sortGrid(s)
+                        .environment(\.feedPlaybackActive, playbackActive && s == sort)
                         .opacity(s == sort ? 1 : 0)
                         .allowsHitTesting(s == sort)
+                        .accessibilityHidden(s != sort)
                 }
                 if current.loading && current.posts.isEmpty {
                     ProgressView()
@@ -306,15 +479,20 @@ struct SearchResultsScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         // Leading edge stays free for the system back swipe to Search.
         .pagerSwipe(reservingLeadingEdge: true, canStep: canStepSort, onStep: stepSort)
-        .task(id: "\(query)-\(tag ?? "")") {
+        .task(id: [query, tag, trendFeed, session.activeDid]) {
+            let key = [query, tag, trendFeed, session.activeDid]
+            guard loadedKey != key || pages[.top]?.loaded != true else { return }
+            loadedKey = key
+            generation = UUID()
             pages = [:]
+            trend = TrendFeed.Timeline()
             sort = .top
             await load(.top, reset: true)
             // Warm Latest in the background so the first swipe is instant.
-            Task { await load(.latest, reset: true) }
+            if trendFeed == nil, !Task.isCancelled { await load(.latest, reset: true) }
         }
         .onChange(of: sort) { _, new in
-            if pages[new]?.loaded != true {
+            if trendFeed == nil, pages[new]?.loaded != true {
                 Task { await load(new, reset: true) }
             }
         }
@@ -346,22 +524,30 @@ struct SearchResultsScreen: View {
             }
         }
         .animation(.easeOut(duration: 0.22), value: sort)
-        .background(.bar)
+        .background(Color.canvas)
         .overlay(alignment: .bottom) { Divider() }
     }
 
     @ViewBuilder
     private func sortGrid(_ s: PostSearchSort) -> some View {
         let page = pages[s] ?? SortPage()
-        let visible = page.posts.filter { !interactions.isHidden($0.post.uri) }
+        let visible = visibleResults(page.posts, hidden: interactions.hiddenURIs, safeOnly: settings.nsfw == .sfw)
         MasonryGrid(items: visible,
                     estimatedHeight: { item, w in
-                        PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
+                        PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
                     },
-                    onReachEnd: { Task { await load(s, reset: false) } }) { item, width in
+                    onReachEnd: { Task { await load(s, reset: false) } },
+                    appendScope: page.packingScope) { item, width in
             PostCardView(item: item, width: width)
         }
         .refreshable { await load(s, reset: true) }
+        .overlay {
+            if visible.isEmpty && !page.posts.isEmpty {
+                if page.loading { ProgressView() }
+                else if page.cursor != nil { Button("Load more") { Task { await load(s, reset: false) } } }
+                else { ContentUnavailableView("No posts", systemImage: "text.alignleft") }
+            }
+        }
     }
 
     private func canStepSort(_ step: PagerStep) -> Bool {
@@ -386,10 +572,66 @@ struct SearchResultsScreen: View {
         }
     }
 
+    /// Top and Latest are views of the same feed, sharing one cursor and one request.
+    private func loadTrend(_ uri: String, reset: Bool) async {
+        var page = pages[.top] ?? SortPage()
+        guard !page.loading, reset || page.cursor != nil, let at = ATUri(uri) else { return }
+        let request = generation
+        let viewer = session.activeDid
+        let next = reset ? nil : page.cursor
+        page.loading = true
+        page.error = nil
+        pages[.top] = page
+        pages[.latest, default: SortPage()].loading = true
+        do {
+            let fetched = try await session.withAuthRetry { t in
+                let did = at.did.hasPrefix("did:") ? at.did : try await BskyAPI.resolveHandle(t, handle: at.did)
+                let feed = "at://\(did)/app.bsky.feed.generator/\(at.rkey)"
+                return try await TrendFeed.batch(cursor: next) { cursor in
+                    let page = try await BskyAPI.feed(t, uri: feed, limit: 50, cursor: cursor)
+                    return (page.feed, page.cursor)
+                }
+            }
+            guard request == generation, viewer == session.activeDid, !Task.isCancelled else { return }
+            let fresh = fetched.feed.filter { item in
+                let author = item.post.author.viewer
+                guard author?.muted != true, author?.blockedBy != true, author?.blocking == nil,
+                      item.post.viewer?.threadMuted != true else { return false }
+                if item.reason?.isRepost == true, let by = item.reason?.by {
+                    return !settings.hideRepostsFromDids.contains(by.did) && by.viewer?.muted != true
+                        && by.viewer?.blocking == nil && by.viewer?.blockedBy != true
+                }
+                return true
+            }
+            for item in fresh { interactions.matches.remember(item.post) }
+            if reset {
+                page.packingScope = UUID()
+                trend = TrendFeed.Timeline()
+            }
+            trend.append(fresh)
+            page.posts = trend.top
+            page.cursor = fetched.cursor
+        } catch {
+            guard request == generation, viewer == session.activeDid else { return }
+            page.error = friendlyError(error)
+        }
+        page.loaded = true
+        page.loading = false
+        pages[.top] = page
+        page.posts = trend.latest
+        pages[.latest] = page
+    }
+
     private func load(_ s: PostSearchSort, reset: Bool) async {
+        if let trendFeed {
+            guard reset || s == sort else { return }
+            await loadTrend(trendFeed, reset: reset)
+            return
+        }
+        let request = generation
         var page = pages[s] ?? SortPage()
         if page.loading { return }
-        if !reset, page.cursor == nil, page.loaded { return }
+        if !reset, page.cursor == nil { return }
         page.loading = true
         if reset {
             page.cursor = nil
@@ -401,14 +643,13 @@ struct SearchResultsScreen: View {
             let result = try await session.withAuthRetry { [query, tag, cursor = page.cursor] t in
                 try await BskyAPI.searchPosts(t, q: query, tag: tag, sort: s.rawValue, cursor: cursor)
             }
+            guard request == generation, !Task.isCancelled else { return }
             for post in result.posts { matches.remember(post) }
-            let mapped = result.posts.map { FeedViewPost(post: $0) }
+            let mapped = page.index.newPosts(result.posts, reset: reset).map { FeedViewPost(post: $0) }
             if reset {
+                page.packingScope = UUID()
                 page.posts = mapped
-            } else {
-                let existing = Set(page.posts.map(\.id))
-                page.posts += mapped.filter { !existing.contains($0.id) }
-            }
+            } else { page.posts += mapped }
             page.cursor = result.posts.isEmpty ? nil : result.cursor
             page.loaded = true
             page.error = nil
@@ -418,6 +659,7 @@ struct SearchResultsScreen: View {
             }
             page.loaded = true
         }
+        guard request == generation else { return }
         page.loading = false
         pages[s] = page
     }

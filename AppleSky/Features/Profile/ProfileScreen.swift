@@ -1,11 +1,15 @@
 import SwiftUI
 import PhotosUI
 
-/// Passed only along the route that opened the video, including a post
-/// pushed from a profile grid. The profile owns the loaded pages and cursor.
+/// Follows the route that opened a video. Its feed or profile owns pagination.
 struct ProfileVideoSource: Hashable, Sendable {
-    private let id = UUID()
+    private let id: UUID
     let next: @MainActor @Sendable (String) async -> PostView?
+
+    init(id: UUID = UUID(), next: @escaping @MainActor @Sendable (String) async -> PostView?) {
+        self.id = id
+        self.next = next
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -15,13 +19,255 @@ extension EnvironmentValues {
     @Entry var profileVideos: ProfileVideoSource? = nil
 }
 
+/// Keep the compact avatar stack separate from the two names in the caption.
+struct ProfileMutuals {
+    let avatars: [ProfileViewBasic]
+    let label: AttributedString
+
+    init?(_ followers: [ProfileViewBasic], total: Int?) {
+        var seen = Set<String>()
+        let unique = followers.filter { seen.insert($0.did).inserted }
+        guard !unique.isEmpty, (total ?? unique.count) > 0 else { return nil }
+        avatars = Array(unique.prefix(3))
+        let names = avatars.prefix(2).map(\.name)
+        func bold(_ value: String) -> AttributedString {
+            var part = AttributedString(value)
+            part.inlinePresentationIntent = .stronglyEmphasized
+            return part
+        }
+        var text = AttributedString("Followed by ")
+        let remaining = total.map { max(0, $0 - names.count) }
+        for (index, name) in names.enumerated() {
+            if index > 0 { text += AttributedString(remaining == 0 ? " and " : ", ") }
+            text += bold(name)
+        }
+        if remaining != 0 {
+            text += AttributedString(" and ")
+            // A paged fallback response cannot tell us the full count.
+            text += bold(remaining.map { $0 == 1 ? "1 other" : "\($0) others" } ?? "others")
+        }
+        label = text
+    }
+}
+
+/// Depth is measured below the pinned strip, not from the top of the profile.
+enum ProfileSectionLayout {
+    /// Match the visible part of the shared header. Once pinned, each page
+    /// retains its own depth even when its neighbor is many screens down.
+    static func aligned(current: CGFloat, previous: CGFloat, header: CGFloat,
+                        height: CGFloat, viewport: CGFloat) -> CGFloat {
+        let desired = current < header - 0.5 ? current : header + depth(offset: previous, header: header)
+        return restored(desired, height: height, viewport: viewport)
+    }
+
+    static func depth(offset: CGFloat, header: CGFloat) -> CGFloat {
+        max(0, offset - header)
+    }
+
+    static func restored(_ saved: CGFloat, height: CGFloat, viewport: CGFloat) -> CGFloat {
+        min(max(0, saved), max(0, height - viewport))
+    }
+}
+
+/// Requests are shared only when the server filters match.
+/// Only the first page of each filter is retained, for this screen and refresh cycle.
+@MainActor
+final class ProfileFirstPages {
+    struct Scope: Equatable {
+        let actor: String
+        let viewer: String?
+    }
+
+    private var scope: Scope?
+    private var requests: [String?: Task<BskyAPI.FeedPage, Error>] = [:]
+
+    func reset() {
+        for request in requests.values { request.cancel() }
+        requests.removeAll()
+    }
+
+    func request(for subject: Scope, filter: String?,
+                 fetch: @escaping @MainActor () async throws -> BskyAPI.FeedPage) -> Task<BskyAPI.FeedPage, Error> {
+        if scope != subject {
+            reset()
+            scope = subject
+        }
+        if let existing = requests[filter] { return existing }
+        let request = Task { @MainActor [weak self] in
+            do {
+                try Task.checkCancellation()
+                let result = try await fetch()
+                try Task.checkCancellation()
+                return result
+            } catch {
+                if !Task.isCancelled { self?.requests[filter] = nil }
+                throw error
+            }
+        }
+        requests[filter] = request
+        return request
+    }
+
+    deinit { for request in requests.values { request.cancel() } }
+}
+
+/// Precompute profile filter flags once per slot and keep stable row identity
+/// across section changes and SwiftUI diffs.
+final class ProfileRowData: Identifiable, Hashable, Sendable {
+    let item: FeedViewPost
+    let id: String
+    let sensitive: Bool
+    let hasMedia: Bool
+    let video: Bool
+    init(_ item: FeedViewPost) {
+        self.item = item
+        id = item.id
+        sensitive = ContentLabels.isNsfw(item.post)
+        let media = PostMedia.source(item.post.embed)
+        hasMedia = media != nil
+        video = media?.isVideo == true
+    }
+
+    static func == (lhs: ProfileRowData, rhs: ProfileRowData) -> Bool { lhs === rhs }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+
+    func visible(mode: MediaMode, safeOnly: Bool, followsMode: Bool) -> Bool {
+        if safeOnly && sensitive { return false }
+        return !followsMode || !mode.isMediaOnly || (mode == .video ? video : hasMedia)
+    }
+}
+
+enum ProfilePaging {
+    /// The system chooses the resting position, including interrupted
+    /// flicks and cancelled drags. Commit only after it settles.
+    static func landing(offset: CGFloat, width: CGFloat, count: Int) -> Int? {
+        guard count > 0, width > 0, width.isFinite, offset.isFinite else { return nil }
+        return Int(min(CGFloat(count - 1), max(0, (offset / width).rounded())))
+    }
+
+    /// Page according to the actual vertical viewport, even in a short section.
+    static func nearEnd(bottom: CGFloat, height: CGFloat, viewport: CGFloat) -> Bool {
+        viewport > 0 && height.isFinite && height > 0 && height - bottom <= viewport * 1.25
+    }
+}
+
+enum ProfileSection: String, CaseIterable, Sendable {
+    case posts, text, replies, reposts, boards, likes
+
+    var label: String {
+        switch self {
+        case .posts: "Posts"
+        case .text: "Text"
+        case .replies: "Replies"
+        case .reposts: "Reposts"
+        case .boards: "Boards"
+        case .likes: "Likes"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .posts: "photo.on.rectangle"
+        case .text: "text.alignleft"
+        case .replies: "bubble.left"
+        case .reposts: "arrow.2.squarepath"
+        case .boards: "rectangle.stack"
+        case .likes: "heart"
+        }
+    }
+
+    /// What an empty section says once there's genuinely nothing more to find.
+    var emptyTitle: String {
+        switch self {
+        case .posts: "No image or video posts"
+        case .text: "No text posts"
+        case .replies: "No replies"
+        case .reposts: "No reposts"
+        case .boards: "No boards yet"
+        case .likes: "No likes yet"
+        }
+    }
+
+    /// Whether the eye button's post-type choice narrows this section. Posts, Reposts and
+    /// Likes are mixes of every kind of post, so it applies there. Text and Replies are the
+    /// kind of post already — opening one always shows it, whatever the setting.
+    var followsPostTypeSetting: Bool {
+        switch self {
+        case .posts, .reposts, .likes: true
+        case .text, .replies, .boards: false
+        }
+    }
+
+    /// Text and Replies read as a list, one post per row the way X shows them. The rest lead
+    /// with pictures and stay in the grid.
+    var isSingleColumn: Bool { self == .text || self == .replies }
+
+    /// Use a cursor only with the same server filter that issued it.
+    func filter(mode: MediaMode) -> String? {
+        switch self {
+        case .posts where mode == .media: "posts_with_media"
+        case .posts where mode == .video: "posts_with_video"
+        case .posts, .text: "posts_no_replies"
+        case .replies: "posts_and_replies_only"
+        case .reposts, .likes, .boards: nil
+        }
+    }
+
+    func includes(_ item: FeedViewPost) -> Bool {
+        switch self {
+        case .posts, .text:
+            (item.reason == nil || item.reason?.isPin == true) && item.post.record?.reply == nil
+        case .replies: item.reason == nil && item.post.record?.reply != nil
+        case .reposts: item.reason?.isRepost == true && item.reason?.isPin != true
+        case .likes: true
+        case .boards: false
+        }
+    }
+
+    func row(_ item: FeedViewPost, mode: MediaMode, safeOnly: Bool) -> ProfileRowData? {
+        guard includes(item) else { return nil }
+        let row = ProfileRowData(item)
+        guard self != .text || !row.hasMedia,
+              row.visible(mode: mode, safeOnly: safeOnly, followsMode: followsPostTypeSetting) else { return nil }
+        return row
+    }
+
+    @concurrent
+    func prepare(_ feed: [FeedViewPost], mode: MediaMode, safeOnly: Bool) async throws -> [ProfileRowData] {
+        var result: [ProfileRowData] = []
+        for item in feed {
+            try Task.checkCancellation()
+            if let match = row(item, mode: mode, safeOnly: safeOnly) { result.append(match) }
+        }
+        return result
+    }
+}
+
+/// Pagination follows the server cursor even when an entire page is filtered
+/// out. Stop on exhaustion or a cursor cycle, never on unchanged view height.
+struct ProfileContinuation: Sendable {
+    private(set) var cursor: String?
+    private(set) var skipped = 0
+    private var visited = Set<String>()
+
+    mutating func advance(to next: String?, added: Int) {
+        cursor = next.flatMap { !$0.isEmpty && visited.insert($0).inserted ? $0 : nil }
+        skipped = added == 0 ? min(skipped + 1, 5) : 0
+    }
+
+    var delay: Duration { .milliseconds(80 << skipped) }
+
+    func demand(active: Bool, nearEnd: Bool, empty: Bool, failed: Bool) -> String? {
+        active && !failed && (empty || nearEnd) ? cursor : nil
+    }
+}
+
 /// Any user's profile: header, stats, and section tabs (Posts / Text / Replies / Reposts / Boards / Likes).
 struct ProfileScreen: View {
     let actor: String
     var arrival: ProfileArrival? = nil
     var previewBarHeight: CGFloat? = nil
     @Environment(\.profileSlide) private var slide
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
@@ -32,17 +278,21 @@ struct ProfileScreen: View {
     @State private var profile: ProfileViewDetailed?
     @State private var error: String?
     @State private var tab: ProfileTab = .posts
-    /// Each section's posts, kept separately so returning to one is instant and a swipe usually
-    /// lands on posts that were fetched in the background.
+    /// Store pages independently of the currently mounted views.
     @State private var sections: [ProfileTab: SectionFeed] = [:]
+    @State private var nearBottom: Set<ProfileTab> = []
+    @Environment(\.scenePhase) private var scenePhase
     /// Bumped by pull to refresh, so a load that was already running can't pour stale posts
     /// into the fresh sections.
     @State private var feedGeneration = 0
-    /// Width of each section's name, for the wipe that reveals it.
-    @State private var labelWidths: [ProfileTab: CGFloat] = [:]
+    @State private var firstPages = ProfileFirstPages()
+    @State private var loadedScope: ProfileFirstPages.Scope?
+    @State private var loadedAt: Date?
+    private var scope: ProfileFirstPages.Scope { .init(actor: actor, viewer: session.active?.did) }
+    @State private var pageID: ProfileTab? = .posts
+    @State private var pages = ProfilePages()
     @State private var headerHeight: CGFloat = 0
-    /// True once the header has scrolled away and the section strip is pinned.
-    @State private var headerScrolledAway = false
+    @State private var stripHeight: CGFloat = 44
     @State private var visibleHeight: CGFloat = 0
     @State private var showingViewSettings = false
     @State private var interactions = InteractionStore.shared
@@ -50,102 +300,35 @@ struct ProfileScreen: View {
     @State private var showingGoLive = false
     @State private var addingToList = false
     @State private var liveBusy = false
-    @State private var knownFollowers: BskyAPI.KnownFollowers?
+    @State private var profileViewer: String?
+    @State private var fallbackMutuals: (viewer: String, subject: String, row: ProfileMutuals)?
     @State private var pinnedPost: PostView?
     @State private var boards: [Artboard] = []
     @State private var boardCovers: [String: URL] = [:]
     @State private var boardsLoading = false
     @State private var boardsLoaded = false
     @State private var boardsError: String?
-    @Namespace private var tabUnderline
 
-    enum ProfileTab: String, CaseIterable {
-        case posts, text, replies, reposts, boards, likes
-
-        var label: String {
-            switch self {
-            case .posts: "Posts"
-            case .text: "Text"
-            case .replies: "Replies"
-            case .reposts: "Reposts"
-            case .boards: "Boards"
-            case .likes: "Likes"
-            }
-        }
-
-        var icon: String {
-            switch self {
-            case .posts: "photo.on.rectangle"
-            case .text: "text.alignleft"
-            case .replies: "bubble.left"
-            case .reposts: "arrow.2.squarepath"
-            case .boards: "rectangle.stack"
-            case .likes: "heart"
-            }
-        }
-
-        /// What an empty section says once there's genuinely nothing more to find.
-        var emptyTitle: String {
-            switch self {
-            case .posts: "No image or video posts"
-            case .text: "No text posts"
-            case .replies: "No replies"
-            case .reposts: "No reposts"
-            case .boards: "No boards yet"
-            case .likes: "No likes yet"
-            }
-        }
-
-        /// Whether the eye button's post-type choice narrows this section. Posts, Reposts and
-        /// Likes are mixes of every kind of post, so it applies there. Text and Replies are the
-        /// kind of post already — opening one always shows it, whatever the setting.
-        var followsPostTypeSetting: Bool {
-            switch self {
-            case .posts, .reposts, .likes: true
-            case .text, .replies, .boards: false
-            }
-        }
-
-        /// Text and Replies read as a list, one post per row the way X shows them. The rest lead
-        /// with pictures and stay in the grid.
-        var isSingleColumn: Bool { self == .text || self == .replies }
-
-        /// The author-feed filter each page is pulled with, before the section takes its own
-        /// slice. Posts and Text start from `posts_no_replies`, which the AppView has already
-        /// stripped of replies; Replies and Reposts need the whole mix.
-        var filter: String? {
-            switch self {
-            case .posts, .text: "posts_no_replies"
-            case .replies, .reposts, .likes, .boards: nil
-            }
-        }
-
-        /// Posts is everything with a picture, a video or a GIF — and, with the eye button on All
-        /// Posts, the text posts too. Text is everything without media. Replies stay out of both.
-        func matches(_ item: FeedViewPost, textInPosts: Bool = false) -> Bool {
-            // A pinned post is still their own post; a repost isn't.
-            let ownPost = item.reason == nil || item.reason?.isPin == true
-            let isReply = item.post.record?.reply != nil
-            switch self {
-            case .posts: return ownPost && !isReply && (textInPosts || PostMedia.from(item.post) != nil)
-            case .text: return ownPost && !isReply && PostMedia.from(item.post) == nil
-            case .replies: return item.reason == nil && isReply
-            case .reposts: return item.reason?.isRepost == true && item.reason?.isPin != true
-            case .boards: return false
-            case .likes: return true
-            }
-        }
-    }
+    typealias ProfileTab = ProfileSection
 
     /// One section's posts.
-    struct SectionFeed {
-        var items: [FeedViewPost] = []
-        var cursor: String?
+    struct SectionFeed: Sendable {
+        var videoID = UUID()
+        let packing = MasonryDistributeCache<ProfileRowData>()
+        var items: [ProfileRowData] = []
+        var continuation = ProfileContinuation()
+        var cursor: String? { continuation.cursor }
+        var seen = Set<String>()
+        var firstByURI: [String: Int] = [:]
+        var requestID: UUID?
+        var failure: String?
         var loading = false
         /// At least one load has finished — tells "nothing yet" apart from "nothing".
         var loaded = false
     }
 
+    // A stable placeholder keeps the offscreen shells equal while other feeds load.
+    @State private var waitingFeed = SectionFeed(loading: true)
     @State private var openingFeed = true
 
     private var opening: ProfileArrival? {
@@ -154,23 +337,32 @@ struct ProfileScreen: View {
     }
 
     private var displayedProfile: ProfileViewDetailed? {
-        profile ?? opening?.details ?? opening?.author
+        if loadedScope == scope, let profile { return profile }
+        // The post already carries a verified author identity. Mount the pager,
+        // including its back and section gestures, before the network responds.
+        return opening?.details ?? opening?.author
     }
 
-    private var current: SectionFeed {
+    private func feed(for tab: ProfileTab) -> SectionFeed {
         if tab == .posts, openingFeed, let opening, sections[tab]?.loaded != true {
             if displayedProfile?.viewer?.blockedBy == true || displayedProfile?.viewer?.blocking != nil {
                 return SectionFeed(loading: true)
             }
-            let page = opening.page?.feed ?? [FeedViewPost(post: opening.post)]
-            let textInPosts = settings.mediaMode == .all
-            var seen = Set<String>()
-            let items = page.filter {
-                $0.post.author.did == actor && tab.matches($0, textInPosts: textInPosts) && seen.insert($0.id).inserted
+            guard opening.mode == settings.mediaMode, opening.safeOnly == (settings.nsfw == .sfw) else {
+                return waitingFeed
             }
-            return SectionFeed(items: items, loading: true)
+            var seen = Set<String>()
+            var feed = SectionFeed(loading: true)
+            feed.videoID = opening.openingID
+            // Enough for the first viewport. Full pagination takes over in loadFeed.
+            for row in opening.rows where row.item.post.author.did == actor {
+                guard seen.insert(row.id).inserted, !interactions.isHidden(row.item.post.uri) else { continue }
+                feed.items.append(row)
+                if feed.items.count == 6 { break }
+            }
+            return feed
         }
-        return sections[tab] ?? SectionFeed()
+        return sections[tab] ?? waitingFeed
     }
 
     private var isMe: Bool { session.isLoggedIn && displayedProfile?.did == session.activeDid }
@@ -180,16 +372,14 @@ struct ProfileScreen: View {
             if let previewBarHeight {
                 if let p = displayedProfile {
                     preview(p, barHeight: previewBarHeight, width: geometry.size.width)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
                 destination(width: geometry.size.width)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-    }
-
-    private var headerUpdate: Animation? {
-        reduceMotion ? nil : .easeOut(duration: 0.16)
     }
 
     private func preview(_ p: ProfileViewDetailed, barHeight: CGFloat, width: CGFloat) -> some View {
@@ -207,10 +397,9 @@ struct ProfileScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     header(p)
                     tabBar
-                    feedGrid(width: width)
+                    feedGrid(width: width, tab: .posts)
                 }
             }
-            .animation(headerUpdate, value: opening?.details != nil)
             .scrollDisabled(true)
         }
     }
@@ -220,14 +409,17 @@ struct ProfileScreen: View {
             if let p = displayedProfile, profile != nil || error == nil {
                 content(p, width: width)
             } else if let error {
-                ErrorRetryView(message: error) { await loadProfile() }
+                ErrorRetryView(message: error) { await reload() }
             } else {
                 ProgressView()
             }
         }
         .navigationTitle(displayedProfile?.name ?? "")
-        .onAppear {
-            if let opening { slide?.appeared(opening) }
+        .onGeometryChange(for: Bool.self) { geometry in
+            geometry.size.width > 0 && geometry.size.height > 0
+        } action: { ready in
+            // Drop the opaque overlay only after the real page has its first layout.
+            if ready, let opening { slide?.appeared(opening) }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -236,13 +428,18 @@ struct ProfileScreen: View {
                     Menu {
                         profileMenu(profile)
                     } label: {
-                        Image(systemName: "ellipsis.circle")
+                        Image(systemName: "ellipsis.circle").rotationEffect(.degrees(90))
                     }
                 }
             }
         }
         .sheet(isPresented: $showingEdit) {
-            if let profile { EditProfileSheet(profile: profile) { updated in self.profile = updated } }
+            if let profile {
+                EditProfileSheet(profile: profile) { updated in
+                    opening?.invalidateReuse()
+                    self.profile = updated
+                }
+            }
         }
         .sheet(isPresented: $showingGoLive) {
             GoLiveSheet(initialURL: profile?.status?.liveURL?.absoluteString) {
@@ -252,117 +449,261 @@ struct ProfileScreen: View {
         .sheet(isPresented: $addingToList) {
             if let profile { AddToListSheet(actor: profile.basic) }
         }
-        // Sideways swipes move between sections, one per swipe, the way X and Instagram
-        // profiles page through their tabs. Right from the first section goes back.
-        .pagerSwipe(reservingLeadingEdge: true, canStep: canStepSection, onStep: stepSection)
-        // All Posts puts text posts in Posts too; the other choices take them back out. Posts is
-        // gathered with that choice baked in, so it starts over when it changes.
-        .onChange(of: settings.mediaMode == .all) {
-            sections[.posts] = nil
-            if tab == .posts { Task { await loadFeed(.posts, reset: true) } }
+        .onChange(of: settings.mediaMode.postFilter) { resetSections(all: false) }
+        .onChange(of: settings.nsfw == .sfw) { resetSections(all: true) }
+        .task(id: (profile ?? opening?.details)?.did) {
+            // Some servers omit the inline summary. Start the fallback alongside
+            // the feed, never inside the swipe preview or after feed pagination.
+            let limit = 6
+            guard let p = profile ?? opening?.details, p.viewer?.knownFollowers == nil,
+                  let viewer = session.active?.did, viewer != p.did,
+                  viewer == (profile == nil ? opening?.viewer : profileViewer),
+                  let page = try? await session.withAuthRetry({ t in
+                      try await BskyAPI.knownFollowers(t, actor: p.did, limit: limit)
+                  }), !Task.isCancelled, session.active?.did == viewer,
+                  page.subject == nil || page.subject?.did == p.did else { return }
+            let total = page.cursor == nil && page.followers.count < limit
+                ? Set(page.followers.map(\.did)).count : nil
+            fallbackMutuals = ProfileMutuals(page.followers, total: total).map { (viewer, p.did, $0) }
         }
-        .task(id: actor) {
+        .task(id: scope) {
+            if loadedScope != scope {
+                loadedScope = scope
+                loadedAt = nil
+                profile = nil
+                error = nil
+                fallbackMutuals = nil
+                openingFeed = true
+                sections = [:]
+                tab = .posts
+                pageID = .posts
+            }
             if let saved = router.pendingProfileSection, saved.actor == actor {
                 router.pendingProfileSection = nil
                 if let restored = ProfileTab(rawValue: saved.section),
                    restored != .likes || actor == session.activeDid {
+                    pageID = restored
                     tab = restored
                 }
             }
             router.profileSection = .init(actor: actor, section: tab.rawValue)
-            let firstOpen = openingFeed ? opening : nil
+            // Returning from a post should not blank a page or throw away its cursor.
+            if let loadedAt, Date.now.timeIntervalSince(loadedAt) < 60, profile != nil,
+               tab == .boards ? boardsLoaded : sections[tab]?.loaded == true { return }
             boards = []
             boardCovers = [:]
             boardsLoaded = false
             boardsError = nil
-            await loadProfile(initial: firstOpen)
-            guard !Task.isCancelled else { return }
-            if tab == .boards {
-                await loadBoards(force: true)
-            } else {
-                await loadFeed(tab, reset: true, initial: firstOpen)
-            }
-            guard !Task.isCancelled else { return }
-            prefetchNeighbors(initial: firstOpen)
-            await loadKnownFollowers()
+            await reload(initial: profile == nil && openingFeed ? opening : nil)
         }
     }
 
+    private func resetSections(all: Bool) {
+        for key in Array(sections.keys) where all || key.followsPostTypeSetting {
+            sections[key] = nil
+        }
+        let selected = tab
+        guard selected != .boards, all || selected.followsPostTypeSetting else { return }
+        Task { await loadFeed(selected, reset: true) }
+    }
+
+    private func openingPage(_ section: ProfileTab, initial: ProfileArrival? = nil) -> Task<BskyAPI.FeedPage, Error> {
+        let subject = scope
+        let filter = section.filter(mode: settings.mediaMode)
+        return firstPages.request(for: subject, filter: filter) { [session] in
+            guard session.active?.did == subject.viewer else { throw CancellationError() }
+            if section == .posts, let initial, initial.requestedFilter == filter {
+                return try await initial.posts()
+            }
+            return try await session.withAuthRetry { t in
+                try await BskyAPI.authorFeed(t, actor: subject.actor, filter: filter)
+            }
+        }
+    }
+
+    private func reload(initial: ProfileArrival? = nil) async {
+        feedGeneration += 1
+        let generation = feedGeneration
+        firstPages.reset()
+        // A previous generation can no longer clear its own loading flags.
+        for key in Array(sections.keys) where sections[key]?.loading == true {
+            if sections[key]?.loaded == true { sections[key]?.loading = false }
+            else { sections[key] = nil }
+        }
+        // Start the feed alongside the header, including for ordinary avatar taps.
+        if tab != .boards && tab != .likes { _ = openingPage(tab, initial: initial) }
+        await loadProfile(initial: initial)
+        guard !Task.isCancelled, generation == feedGeneration, loadedScope == scope, profile != nil else { return }
+        if tab == .boards {
+            boardsLoaded = false
+            await loadBoards(force: true)
+        } else {
+            await loadFeed(tab, reset: true, initial: initial)
+        }
+        if !Task.isCancelled, generation == feedGeneration, error == nil { loadedAt = .now }
+    }
+
     private func content(_ p: ProfileViewDetailed, width: CGFloat) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    header(p)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
-                    Section {
-                        if tab == .boards {
-                            boardsSection
+        let tabs = availableTabs
+        return ScrollView(.horizontal) {
+            // Home's paging, with a real viewport for each vertical lazy stack.
+            // Keep visited pages in place. Neither drag samples nor the landing
+            // replace a feed or ask a horizontal stack for its full height.
+            HStack(spacing: 0) {
+                ForEach(tabs, id: \.self) { section in
+                    verticalPage(p, width: width, section: section)
+                        .containerRelativeFrame(.horizontal)
+                        .zIndex(section == tab ? 1 : 0)
+                        .accessibilityHidden(section != tab)
+                        .id(section)
+                }
+            }
+            .scrollTargetLayout()
+            .background {
+                ProfilePagerGate(pages: pages, section: tab, header: headerHeight,
+                                 strip: stripHeight, origin: returnPost, prime: { next in
+                    // Start just the shared first request, with no card mutations
+                    // during the gesture. A cancelled swipe can reuse this page.
+                    guard loadedScope == scope, profile != nil, sections[next] == nil,
+                          next != .boards, next != .likes else { return }
+                    _ = openingPage(next)
+                }) { uri in
+                    if tab == .posts, returnPost == uri { dismiss() }
+                }
+            }
+        }
+        .coordinateSpace(name: "profile-pager")
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $pageID, anchor: .center)
+        .scrollIndicators(.hidden)
+        .onScrollPhaseChange { previous, phase, context in
+            pages.paging = phase == .interacting || phase == .decelerating || phase == .animating
+            // A new touch can interrupt a coast without ever reaching idle.
+            // Route the next gesture from the page actually under the finger.
+            guard phase == .idle || (phase == .tracking && (previous == .decelerating || previous == .animating))
+            else { return }
+            let geo = context.geometry
+            guard let index = ProfilePaging.landing(offset: geo.contentOffset.x + geo.contentInsets.leading,
+                                                   width: geo.containerSize.width, count: tabs.count) else { return }
+            tab = tabs[index]
+        }
+        .accessibilityIdentifier("profile-section-pager")
+        .onDisappear { pages.paging = false }
+        .onChange(of: scenePhase) { if scenePhase != .active { pages.paging = false } }
+        .task(id: continuationKey) {
+            guard let key = continuationKey, let feed = sections[key.section] else { return }
+            // Give the just-inserted cards a layout pass. A full viewport,
+            // navigation, a new filter or another page cancels this task.
+            do {
+                try await Task.sleep(for: feed.continuation.delay)
+                try await pages.waitForIdle()
+            } catch { return }
+            guard !Task.isCancelled, continuationKey == key else { return }
+            await loadFeed(key.section, reset: false)
+        }
+        .onChange(of: tab) {
+            showingViewSettings = false
+            router.profileSection = .init(actor: actor, section: tab.rawValue)
+            if tab == .boards {
+                if !boardsLoaded { Task { await loadBoards() } }
+            } else if sections[tab] == nil {
+                let selected = tab
+                Task { await loadFeed(selected, reset: true) }
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            QuickSettingsPanel(isOpen: showingViewSettings) {
+                withAnimation(.snappy(duration: 0.18)) { showingViewSettings.toggle() }
+            }
+            .padding(.bottom, 8)
+        }
+    }
+
+    private func verticalPage(_ p: ProfileViewDetailed, width: CGFloat, section: ProfileTab) -> some View {
+        let active = section == tab
+        return ScrollView(.vertical) {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                ZStack {
+                    if active {
+                        header(p)
+                            .fixedProfileChrome()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                    } else {
+                        Color.clear.frame(height: headerHeight)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                Section {
+                    sectionPage(width: width, section: section)
+                        .environment(\.feedPlaybackActive, active)
+                } header: {
+                    ZStack {
+                        if active {
+                            tabBar
+                                .fixedProfileChrome()
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stripHeight = $0 }
                         } else {
-                            feedGrid(width: width)
+                            Color.clear.frame(height: stripHeight)
                         }
-                    } header: {
-                        tabBar
                     }
+                    .frame(maxWidth: .infinity)
                 }
             }
-            .animation(headerUpdate, value: opening?.details != nil)
-            .scrollDismissesKeyboard(.interactively)
-            .onScrollGeometryChange(for: CGFloat.self) { geo in
-                geo.contentOffset.y + geo.contentInsets.top
-            } action: { _, offset in
-                headerScrolledAway = headerHeight > 0 && offset >= headerHeight - 1
-            }
-            // Scrolling puts the view settings away, as it does on Home.
-            .onScrollPhaseChange { _, phase in
-                if phase == .interacting, showingViewSettings {
-                    withAnimation(.snappy(duration: 0.18)) {
-                        showingViewSettings = false
-                    }
-                }
-            }
-            .onScrollGeometryChange(for: CGFloat.self) { geo in
-                geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom
-            } action: { _, visible in
-                visibleHeight = visible
-            }
-            .refreshable {
-                await loadProfile()
-                feedGeneration += 1
-                sections = [:]
-                if tab == .boards {
-                    boardsLoaded = false
-                    await loadBoards(force: true)
-                } else {
-                    await loadFeed(tab, reset: true)
-                }
-                prefetchNeighbors()
-            }
-            .onChange(of: tab) {
-                router.profileSection = .init(actor: actor, section: tab.rawValue)
-                // Only once the header has scrolled away: then the new section starts at its top
-                // with the strip still pinned. With the header on screen the page stays exactly
-                // where it is — jumping it up and letting it fall back down was the flash.
-                if headerScrolledAway {
-                    var jump = Transaction()
-                    jump.disablesAnimations = true
-                    withTransaction(jump) { proxy.scrollTo("profile-tabs", anchor: .top) }
-                }
-                if tab == .boards {
-                    if !boardsLoaded { Task { await loadBoards() } }
-                } else if sections[tab] == nil {
-                    Task { await loadFeed(tab, reset: true) }
-                }
-                prefetchNeighbors()
-            }
-            // No full-screen scrim — the profile stays scrollable; a scroll closes the panel.
-            .overlay(alignment: .bottomTrailing) {
-                QuickSettingsPanel(isOpen: showingViewSettings) {
-                    withAnimation(.snappy(duration: 0.18)) {
-                        showingViewSettings.toggle()
-                    }
-                }
-                .padding(.bottom, 8)
-            }
+            .background(ProfilePageLink(pages: pages, section: section))
+            .dismissViewSettingsOnTap($showingViewSettings)
+        }
+        .scrollClipDisabled()
+        .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: CGFloat.self) { geo in
+            geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom
+        } action: { _, height in if active { visibleHeight = height } }
+        .onScrollGeometryChange(for: Bool.self) { geo in
+            ProfilePaging.nearEnd(bottom: geo.visibleRect.maxY, height: geo.contentSize.height,
+                                  viewport: geo.visibleRect.height)
+        } action: { _, close in
+            if close { nearBottom.insert(section) } else { nearBottom.remove(section) }
+        }
+        .onScrollPhaseChange { _, phase in
+            if active && phase == .interacting { showingViewSettings = false }
+        }
+        .refreshable {
+            guard section == tab else { return }
+            sections = [:]
+            await reload()
+        }
+    }
+
+    private var minimumBodyHeight: CGFloat { max(0, visibleHeight - stripHeight) }
+
+    private func selectSection(_ target: ProfileTab) {
+        guard target != tab, availableTabs.contains(target) else { return }
+        pages.align(target, from: tab, header: headerHeight)
+        pageID = target
+        tab = target
+    }
+
+    /// Keep the existing post (and its scroll position) underneath the profile.
+    /// A Flow post lives at the Home root rather than on its own pushed route.
+    private var returnPost: String? {
+        let path: [Destination] = switch router.tab {
+        case .home, .compose: router.homePath
+        case .profile: router.profilePath
+        case .search: router.searchPath
+        case .notifications: router.notificationsPath
+        }
+        guard case let .profile(current, entry)? = path.last, current == actor,
+              entry === arrival, entry == nil || opening != nil else { return nil }
+        if case let .post(uri, _)? = path.dropLast().last { return uri }
+        guard path.count == 1, router.tab == .home, router.homePane == .immersive else { return nil }
+        return opening?.post.uri ?? router.flowItem
+    }
+
+    @ViewBuilder
+    private func sectionPage(width: CGFloat, section: ProfileTab) -> some View {
+        if section == .boards {
+            boardsSection
+        } else {
+            feedGrid(width: width, tab: section)
         }
     }
 
@@ -371,82 +712,35 @@ struct ProfileScreen: View {
         ProfileTab.allCases.filter { $0 != .likes || isMe }
     }
 
-    /// Not a spring, same as the Home panes: the underline lands on its tab and stops.
-    private static let sectionChange = Animation.easeOut(duration: 0.24)
-
-    /// Whether a sideways swipe goes to another section. Swiping right on the first section is
-    /// left well alone: that's the navigation stack's own back swipe, which follows your finger
-    /// and slides the screen underneath back in as you drag.
-    private func canStepSection(_ step: PagerStep) -> Bool {
-        guard profile != nil, let index = availableTabs.firstIndex(of: tab) else { return false }
-        switch step {
-        case .next: return index + 1 < availableTabs.count
-        case .previous: return index > 0
-        }
-    }
-
-    private func stepSection(_ step: PagerStep) {
-        guard let index = availableTabs.firstIndex(of: tab) else { return }
-        switch step {
-        case .next:
-            guard index + 1 < availableTabs.count else { return }
-            tab = availableTabs[index + 1]
-        case .previous:
-            guard index > 0 else { return }
-            tab = availableTabs[index - 1]
-        }
-    }
-
-    /// An icon per section in one compact, centred row, with the name of the one you're on
-    /// wiping out of its icon. Names never wrap. Once the header has scrolled away the strip
-    /// pins under the navigation bar on the page's own background, with a hairline between it
-    /// and the grid sliding underneath.
-    ///
-    /// Only the strip animates when the section changes. The grid swaps in one go — animating
-    /// it too is what made posts flash on every change.
+    // Fixed equal slots keep every label visible, even with the owner's sixth tab.
     private var tabBar: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 0) {
             ForEach(availableTabs, id: \.self) { t in
                 let selected = t == tab
                 Button {
-                    guard !selected else { return }
-                    tab = t
+                    selectSection(t)
                 } label: {
-                    HStack(spacing: 0) {
-                        Image(systemName: t.icon)
-                            .font(.subheadline.weight(.semibold))
-                        Text(t.label)
-                            .font(.footnote.weight(.semibold))
-                            .lineLimit(1)
-                            .fixedSize()
-                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { labelWidths[t] = $0 }
-                            .frame(width: selected ? labelWidths[t] : 0, alignment: .leading)
-                            .clipped()
-                            .padding(.leading, selected ? 5 : 0)
+                    VStack(spacing: 4) {
+                        Image(systemName: t.icon).font(.subheadline.weight(.semibold))
+                        Text(t.label).font(.caption.weight(selected ? .bold : .medium))
+                            .lineLimit(1).minimumScaleFactor(0.72)
                     }
-                    .foregroundStyle(selected ? .primary : .secondary)
-                    .padding(.bottom, 10)
+                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(selected ? Color.accentColor.opacity(0.13) : Color.clear)
                     .overlay(alignment: .bottom) {
-                        if selected {
-                            Capsule()
-                                .fill(Color.primary)
-                                .frame(height: 3)
-                                .matchedGeometryEffect(id: "profile-tab-underline", in: tabUnderline)
-                        }
+                        Capsule().fill(Color.accentColor).frame(height: 3)
+                            .padding(.horizontal, 5).opacity(selected ? 1 : 0)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.top, 10)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(t.label)
                 .accessibilityIdentifier("profile-tab-\(t.label.lowercased())")
-                .accessibilityAddTraits(selected ? [.isSelected] : [])
+                .accessibilityAddTraits(t == tab ? [.isSelected] : [])
             }
         }
         .frame(maxWidth: .infinity)
-        .animation(Self.sectionChange, value: tab)
-        // A strip this tight can't grow with the very largest text sizes without overlapping.
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .background(Color.canvas)
         .overlay(alignment: .bottom) { Divider() }
@@ -468,15 +762,6 @@ struct ProfileScreen: View {
                     .offset(x: 14, y: 38)
             }
             .padding(.bottom, 38)
-            // Fill the existing space beside the avatar when mutuals arrive.
-            // Inserting a new row below the bio shifted the whole grid.
-            .overlay(alignment: .bottomLeading) {
-                if let known = knownFollowers {
-                    knownFollowersRow(known)
-                        .padding(.leading, 102).padding(.trailing, 14)
-                        .frame(height: 38)
-                }
-            }
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -526,13 +811,8 @@ struct ProfileScreen: View {
 
                 if let desc = p.description, !desc.isEmpty {
                     PostTextView(text: desc, facets: nil, font: .subheadline)
-                } else if profile == nil, let opening, opening.details == nil {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Capsule().fill(.quaternary).frame(height: 10)
-                        Capsule().fill(.quaternary).frame(width: 150, height: 10)
-                    }
-                    .padding(.vertical, 4)
-                    .accessibilityHidden(true)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 if let website = p.website, let url = URL(string: website) {
@@ -550,6 +830,10 @@ struct ProfileScreen: View {
                             .foregroundStyle(.red)
                             .lineLimit(1)
                     }
+                }
+
+                if let row = mutuals(for: p) {
+                    knownFollowersRow(row, subject: p.did)
                 }
             }
             .padding(.horizontal, 14)
@@ -636,6 +920,7 @@ struct ProfileScreen: View {
             Divider()
             Button {
                 Task {
+                    opening?.invalidateReuse()
                     if p.viewer?.muted == true {
                         try? await session.withAuthRetry { t in try await BskyAPI.unmuteActor(t, actor: p.did) }
                     } else {
@@ -649,6 +934,7 @@ struct ProfileScreen: View {
             }
             Button(role: .destructive) {
                 Task {
+                    opening?.invalidateReuse()
                     if let blockUri = p.viewer?.blocking {
                         try? await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: blockUri) }
                     } else if let did = session.activeDid {
@@ -665,6 +951,7 @@ struct ProfileScreen: View {
 
     private func endLive() async {
         guard let did = session.activeDid else { return }
+        opening?.invalidateReuse()
         liveBusy = true
         defer { liveBusy = false }
         do {
@@ -679,49 +966,42 @@ struct ProfileScreen: View {
         }
     }
 
-    /// Mutuals appear alongside the avatar without displacing the profile grid.
-    private func loadKnownFollowers() async {
-        guard session.isLoggedIn, actor != session.activeDid else { knownFollowers = nil; return }
-        knownFollowers = try? await session.withAuthRetry { [actor] t in
-            try await BskyAPI.knownFollowers(t, actor: actor)
+    private func mutuals(for p: ProfileViewDetailed) -> ProfileMutuals? {
+        guard let viewer = session.active?.did, viewer != p.did,
+              viewer == (profile == nil ? opening?.viewer : profileViewer) else { return nil }
+        // The prepared profile already has this summary during a swipe. Use the
+        // very same data after arrival rather than inserting a second row later.
+        if let summary = p.viewer?.knownFollowers {
+            return ProfileMutuals(summary.followers, total: summary.count)
         }
+        guard let fallbackMutuals, fallbackMutuals.viewer == viewer,
+              fallbackMutuals.subject == p.did else { return nil }
+        return fallbackMutuals.row
     }
 
-    @ViewBuilder
-    private func knownFollowersRow(_ known: BskyAPI.KnownFollowers) -> some View {
-        let shown = Array(known.followers.prefix(3))
-        if !shown.isEmpty {
-            Button {
-                router.push(.followers(actor: actor))
-            } label: {
-                HStack(spacing: 6) {
-                    HStack(spacing: -6) {
-                        ForEach(shown) { follower in
-                            AvatarView(url: follower.avatar, size: 20)
-                                .overlay(Circle().stroke(.background, lineWidth: 1.5))
-                        }
+    private func knownFollowersRow(_ row: ProfileMutuals, subject: String) -> some View {
+        Button {
+            router.push(.followers(actor: subject))
+        } label: {
+            HStack(spacing: 10) {
+                HStack(spacing: -7) {
+                    ForEach(row.avatars) { follower in
+                        AvatarView(url: follower.avatar, size: 32)
+                            .overlay(Circle().strokeBorder(.background, lineWidth: 1.5))
                     }
-                    Text(knownFollowersText(known, shown: shown))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
                 }
+                .accessibilityHidden(true)
+                Text(row.label)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
-    }
-
-    private func knownFollowersText(_ known: BskyAPI.KnownFollowers, shown: [ProfileViewBasic]) -> String {
-        let names = shown.map(\.name)
-        // The API returns a page, not a total, so anything beyond the page is "others".
-        let extra = max(0, known.followers.count - names.count)
-        switch (names.count, extra) {
-        case (1, 0): return "Followed by \(names[0])"
-        case (2, 0): return "Followed by \(names[0]) and \(names[1])"
-        case (_, 0): return "Followed by \(names[0]), \(names[1]) and \(names[2])"
-        default: return "Followed by \(names.joined(separator: ", ")) and \(extra) \(extra == 1 ? "other" : "others")"
-        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("profile-known-followers")
     }
 
     private func openChat(_ p: ProfileViewDetailed) async {
@@ -731,49 +1011,49 @@ struct ProfileScreen: View {
         router.push(.convo(id: convo.id, title: p.name))
     }
 
-    private func feedGrid(width containerWidth: CGFloat) -> some View {
-        let visible = current.items.filter { item in
-            guard !interactions.isHidden(item.post.uri) else { return false }
-            // SFW hides flagged posts in every section; the post-type choice only in the
-            // sections it makes sense for.
-            if settings.hidesAsNsfw(item.post) { return false }
-            return !tab.followsPostTypeSetting || settings.showsPostType(item.post)
-        }
-        return Group {
-            if visible.isEmpty {
-                sectionPlaceholder
-            } else if tab.isSingleColumn {
-                LazyVStack(spacing: 4) {
-                    ForEach(visible) { item in
-                        ProfilePostRow(item: item)
-                            .background(PostSurface.card, ignoresSafeAreaEdges: [])
+    private struct ContinuationKey: Equatable {
+        let section: ProfileTab
+        let feedID: UUID
+        let cursor: String
+    }
+
+    private var continuationKey: ContinuationKey? {
+        guard let feed = sections[tab], feed.loaded,
+              let cursor = feed.continuation.demand(active: scenePhase == .active && previewBarHeight == nil,
+                                                     nearEnd: nearBottom.contains(tab), empty: feed.items.isEmpty,
+                                                     failed: feed.failure != nil) else { return nil }
+        return ContinuationKey(section: tab, feedID: feed.videoID, cursor: cursor)
+    }
+
+    private func feedGrid(width containerWidth: CGFloat, tab: ProfileTab) -> some View {
+        let current = feed(for: tab)
+        let preview = previewBarHeight != nil
+        return VStack(spacing: 0) {
+            ProfileCards(feed: current, section: tab, width: containerWidth, preview: preview) {
+                sectionPlaceholder(tab: tab, current: current)
+            }
+            .equatable()
+            if !preview {
+                if let failure = current.failure {
+                    VStack(spacing: 8) {
+                        Text(failure).font(.footnote).foregroundStyle(.secondary)
+                        Button("Retry") {
+                            Task { await loadFeed(tab, reset: !current.loaded || current.cursor == nil) }
+                        }
                     }
-                    Color.clear
-                        .frame(height: 1)
-                        .onAppear { loadMoreIfPossible() }
+                    .padding()
+                } else if current.loading || (current.cursor != nil && current.items.isEmpty) {
+                    ProgressView().frame(height: 44)
                 }
-                .padding(.bottom, 8)
-            } else {
-                MasonryColumns(items: visible,
-                               containerWidth: containerWidth,
-                               estimatedHeight: { item, w in
-                                   PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView)
-                               },
-                               onReachEnd: loadMoreIfPossible) { item, width in
-                    PostCardView(item: item, width: width, profilePreview: previewBarHeight != nil)
-                }
-                .padding(.vertical, 8)
             }
         }
-        .environment(\.profileVideos, ProfileVideoSource { [tab, viewer = session.activeDid] uri in
+        .environment(\.profileVideos, ProfileVideoSource(id: current.videoID) { [tab, viewer = session.activeDid] uri in
             await nextVideo(after: uri, in: tab, viewer: viewer)
         })
         // Never shorter than the screen below the strip: a short section can't drag a
         // scrolled-away header back into view when you switch to it.
-        .frame(maxWidth: .infinity, minHeight: max(visibleHeight - 44, 0), alignment: .top)
-        .background {
-            if !visible.isEmpty { Rectangle().fill(PostSurface.backdrop) }
-        }
+        .frame(maxWidth: .infinity, minHeight: minimumBodyHeight, alignment: .top)
+        .background(PostSurface.homeBackdrop, ignoresSafeAreaEdges: [])
     }
 
     private func nextVideo(after uri: String, in section: ProfileTab, viewer: String?) async -> PostView? {
@@ -783,8 +1063,9 @@ struct ProfileScreen: View {
         for pass in 0...1 {
             guard !Task.isCancelled, session.activeDid == viewer, generation == feedGeneration,
                   let state = sections[section],
-                  state.items.contains(where: { $0.post.uri == uri }) else { return nil }
-            if let post = ProfileVideoSelection.next(after: uri, in: state.items,
+                  let current = state.firstByURI[uri] else { return nil }
+            if let post = ProfileVideoSelection.next(after: current, in: state.items.lazy.map(\.item),
+                                                     firstByURI: state.firstByURI,
                                                      allowSensitive: settings.nsfw == .nsfw,
                                                      isHidden: { interactions.isHidden($0) }) {
                 return post
@@ -795,125 +1076,116 @@ struct ProfileScreen: View {
         return nil
     }
 
-    private func loadMoreIfPossible() {
-        guard previewBarHeight == nil, current.cursor != nil, !current.items.isEmpty else { return }
-        Task { await loadFeed(tab, reset: false) }
-    }
-
-    /// An empty section is never just blank: it's still looking, it can look further back, or
-    /// there's nothing there.
     @ViewBuilder
-    private var sectionPlaceholder: some View {
-        VStack(spacing: 14) {
-            if current.loading || !current.loaded {
-                ProgressView()
-            } else if current.cursor == nil {
-                ContentUnavailableView(tab == .posts && settings.mediaMode == .all ? "No posts" : tab.emptyTitle,
-                                       systemImage: tab.icon)
-            }
-            if !current.loading, current.loaded, current.cursor != nil {
-                Button("Look further back") {
-                    Task { await loadFeed(tab, reset: false) }
-                }
-                .buttonStyle(.bordered)
-            }
+    private func sectionPlaceholder(tab: ProfileTab, current: SectionFeed) -> some View {
+        if current.loaded && current.cursor == nil && current.failure == nil && !current.loading {
+            let empty = tab == .posts && !settings.mediaMode.isMediaOnly ? "No posts" : tab.emptyTitle
+            ContentUnavailableView(empty, systemImage: tab.icon)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 48)
+        } else if previewBarHeight != nil {
+            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 48)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 48)
     }
 
     // MARK: Data
 
     private func loadProfile(initial: ProfileArrival? = nil) async {
+        // Pull-to-refresh and account changes supersede the short return cache.
+        if initial == nil { opening?.invalidateReuse() }
+        let generation = feedGeneration
+        let subject = scope
         do {
+            let result: ProfileViewDetailed
             if let initial {
-                let result = try await initial.header()
-                guard !Task.isCancelled, opening === initial else { return }
-                profile = result
+                result = try await initial.header()
+                guard opening === initial else { return }
             } else {
-                profile = try await session.withAuthRetry { [actor] t in try await BskyAPI.profile(t, actor: actor) }
+                result = try await session.withAuthRetry { [actor] t in try await BskyAPI.profile(t, actor: actor) }
             }
+            guard !Task.isCancelled, generation == feedGeneration, loadedScope == subject, scope == subject else { return }
+            profileViewer = subject.viewer
+            profile = result
             error = nil
         } catch {
+            guard !Task.isCancelled, generation == feedGeneration, loadedScope == subject, scope == subject else { return }
             self.error = friendlyError(error)
         }
     }
 
-    /// Loads the sections either side of this one in the background, so a swipe usually lands
-    /// on posts that are already there.
-    private func prefetchNeighbors(initial: ProfileArrival? = nil) {
-        guard let index = availableTabs.firstIndex(of: tab) else { return }
-        for neighbor in [index - 1, index + 1] where availableTabs.indices.contains(neighbor) {
-            let section = availableTabs[neighbor]
-            if section == .boards {
-                if !boardsLoaded { Task { await loadBoards() } }
-            } else if sections[section] == nil {
-                Task { await loadFeed(section, reset: true, initial: initial) }
-            }
-        }
-    }
-
     private func loadFeed(_ section: ProfileTab, reset: Bool, initial: ProfileArrival? = nil) async {
-        guard section != .boards else { return }
-        var state = sections[section] ?? SectionFeed()
-        guard !state.loading else { return }
-        if reset { state = SectionFeed() }
-        state.loading = true
-        sections[section] = state
+        guard section != .boards, loadedScope == scope, !Task.isCancelled,
+              sections[section]?.loading != true else { return }
+        let cursor = reset ? nil : sections[section]?.cursor
+        guard reset || cursor != nil else { return }
 
+        let subject = scope
         let generation = feedGeneration
-        var seen = Set(state.items.map(\.id))
-        var fresh: [FeedViewPost] = []
-        var next = state.cursor
-        var failed = false
-        do {
-            if section == .likes {
-                let page: BskyAPI.FeedPage = try await session.withAuthRetry { [actor, next] t in
-                    try await BskyAPI.actorLikes(t, actor: actor, cursor: next)
-                }
-                fresh = page.feed.filter { !seen.contains($0.id) }
-                next = page.feed.isEmpty ? nil : page.cursor
-            } else {
-                // Every other section is a slice of the author feed, so one page rarely holds
-                // enough of it — an artist's Text section can be a handful of posts in a
-                // hundred. Keep pulling until it has a real page, or the feed runs out; a
-                // section that has found nothing yet gets to look much further.
-                let pageBudget = state.items.isEmpty ? 12 : 5
-                let textInPosts = settings.mediaMode == .all
-                for pass in 0..<pageBudget where fresh.count < 12 {
-                    try Task.checkCancellation()
-                    let page: BskyAPI.FeedPage
-                    // Posts and Text split the same posts_no_replies page.
-                    if pass == 0, section.filter == ProfileTab.posts.filter, let initial {
-                        page = try await initial.posts()
-                        guard opening === initial else { throw CancellationError() }
-                    } else {
-                        page = try await session.withAuthRetry { [actor, next] t in
-                            try await BskyAPI.authorFeed(t, actor: actor, filter: section.filter, cursor: next)
-                        }
-                    }
-                    let matching = page.feed.filter { section.matches($0, textInPosts: textInPosts) && !seen.contains($0.id) }
-                    matching.forEach { seen.insert($0.id) }
-                    fresh += matching
-                    next = page.cursor
-                    if page.feed.isEmpty || next == nil { break }
-                }
-            }
-        } catch {
-            failed = true
-            if reset { self.error = friendlyError(error) }
-        }
+        let request = UUID()
+        let mode = settings.mediaMode
+        let safeOnly = settings.nsfw == .sfw
+        let filter = section.filter(mode: mode)
+        var pending = sections[section] ?? SectionFeed()
+        pending.requestID = request
+        pending.failure = nil
+        pending.loading = true
+        sections[section] = pending
 
-        // Pull to refresh started over while this was out; its sections aren't ours to fill.
-        guard generation == feedGeneration else { return }
-        var updated = sections[section] ?? SectionFeed()
-        let known = Set(updated.items.map(\.id))
-        updated.items += fresh.filter { !known.contains($0.id) }
-        updated.cursor = failed ? nil : next
-        updated.loading = false
-        updated.loaded = true
-        if section == .posts { openingFeed = false }
-        sections[section] = updated
+        // A stale response cannot publish into a replacement feed, even when
+        // the viewer toggles a filter off and back on during the request.
+        func current() -> Bool {
+            generation == feedGeneration && loadedScope == subject && subject == scope &&
+                sections[section]?.requestID == request
+        }
+        defer {
+            if current() {
+                sections[section]?.loading = false
+                sections[section]?.requestID = nil
+            }
+        }
+        do {
+            let page: BskyAPI.FeedPage
+            if section == .likes {
+                page = try await session.withAuthRetry { [actor] t in
+                    try await BskyAPI.actorLikes(t, actor: actor, cursor: cursor)
+                }
+            } else if let cursor {
+                page = try await session.withAuthRetry { [actor] t in
+                    try await BskyAPI.authorFeed(t, actor: actor, filter: filter, cursor: cursor)
+                }
+            } else {
+                page = try await openingPage(section).value
+            }
+            guard current() else { return }
+            let rows: [ProfileRowData]
+            if section == .posts, reset, let initial, initial.page != nil,
+               initial.mode == mode, initial.safeOnly == safeOnly, initial.requestedFilter == filter {
+                rows = initial.rows
+            } else {
+                rows = try await section.prepare(page.feed, mode: mode, safeOnly: safeOnly)
+            }
+            try await pages.waitForIdle()
+            guard !Task.isCancelled, current() else { return }
+            // Apply the whole page in a single observable write. Copying the
+            // dictionary and the accumulated feed for each row stalls long feeds.
+            var result = reset ? SectionFeed() : pending
+            let oldCount = result.items.count
+            for row in rows where !interactions.isHidden(row.item.post.uri) && result.seen.insert(row.id).inserted {
+                let uri = row.item.post.uri
+                if result.firstByURI[uri] == nil { result.firstByURI[uri] = result.items.count }
+                result.items.append(row)
+            }
+            result.continuation.advance(to: page.cursor, added: result.items.count - oldCount)
+            result.loaded = true
+            result.loading = false
+            result.requestID = nil
+            sections[section] = result
+            if section == .posts { openingFeed = false }
+        } catch {
+            guard current(), !Task.isCancelled else { return }
+            if section == .posts { openingFeed = false }
+            sections[section]?.failure = friendlyError(error)
+        }
     }
 
     private func loadBoards(force: Bool = false) async {
@@ -949,16 +1221,10 @@ struct ProfileScreen: View {
 
     /// First saved post's thumbnail as the board cover.
     private func loadBoardCovers() async {
-        let firsts = boards.compactMap { b in b.items.first.map { (b.uri, $0) } }
-        let missing = firsts.filter { boardCovers[$0.0] == nil }
-        guard !missing.isEmpty else { return }
-        let posts = (try? await BskyAPI.posts(session.transport, uris: missing.map(\.1))) ?? []
-        let byUri = Dictionary(uniqueKeysWithValues: posts.map { ($0.uri, $0) })
-        for (boardUri, postUri) in missing {
-            if let post = byUri[postUri], let url = PostMedia.from(post)?.items.first?.thumbURL {
-                boardCovers[boardUri] = url
-            }
-        }
+        let request = BoardCoverRequest(boards, excluding: boardCovers)
+        let loaded = await request.load(session.transport)
+        guard !loaded.isEmpty else { return }
+        boardCovers.merge(loaded) { current, _ in current }
     }
 
     @ViewBuilder
@@ -999,7 +1265,7 @@ struct ProfileScreen: View {
                 .padding(.vertical, 8)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: max(visibleHeight - 44, 0), alignment: .top)
+        .frame(maxWidth: .infinity, minHeight: minimumBodyHeight, alignment: .top)
     }
 
     @ViewBuilder
@@ -1011,7 +1277,7 @@ struct ProfileScreen: View {
                 ContentUnavailableView("Couldn't load boards", systemImage: "exclamationmark.triangle",
                                        description: Text(boardsError))
             } else {
-                ContentUnavailableView(tab.emptyTitle, systemImage: tab.icon,
+                ContentUnavailableView(ProfileTab.boards.emptyTitle, systemImage: ProfileTab.boards.icon,
                                        description: Text(isMe
                                         ? "Save a post from the feed to create your first board."
                                         : "This user has no public boards."))
@@ -1019,6 +1285,70 @@ struct ProfileScreen: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 48)
+    }
+}
+
+private struct ProfileCards<Placeholder: View>: View, Equatable {
+    typealias Tab = ProfileScreen.ProfileTab
+    let feed: ProfileScreen.SectionFeed
+    let section: Tab
+    let width: CGFloat
+    let preview: Bool
+    var preload = MediaPreloader()
+    @ViewBuilder let placeholder: () -> Placeholder
+    @Environment(AppSettings.self) private var settings
+
+    // Within a feed generation rows are immutable and append-only. A reset
+    // replaces videoID even when refreshing the same number of posts.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.feed.videoID == rhs.feed.videoID &&
+        lhs.feed.items.count == rhs.feed.items.count && lhs.section == rhs.section &&
+        lhs.width == rhs.width && lhs.preview == rhs.preview &&
+        (!lhs.feed.items.isEmpty || (lhs.feed.loading == rhs.feed.loading &&
+            lhs.feed.loaded == rhs.feed.loaded && lhs.feed.failure == rhs.feed.failure &&
+            lhs.feed.cursor == rhs.feed.cursor))
+    }
+
+    var body: some View {
+        let mode = settings.mediaMode
+        let safeOnly = settings.nsfw == .sfw
+        let follows = section.followsPostTypeSetting
+        let hidden = InteractionStore.shared.hiddenURIs
+        let visible = feed.items.filter {
+            $0.visible(mode: mode, safeOnly: safeOnly, followsMode: follows)
+                && !hidden.contains($0.item.post.uri)
+        }
+        if visible.isEmpty {
+            placeholder()
+        } else {
+            VStack(spacing: 0) {
+                if section.isSingleColumn {
+                    LazyVStack(spacing: 0) {
+                        ForEach(visible.enumerated(), id: \.element.id) { index, row in
+                            ProfilePostRow(item: row.item)
+                                .onChange(of: preload.trigger(index: index, count: visible.count, width: 420,
+                                                             layout: .profile, enabled: !preview), initial: true) { _, trigger in
+                                    preload.update(trigger) { visible[$0].item.post }
+                                }
+                                .background(PostSurface.homePreview, ignoresSafeAreaEdges: [])
+                                .padding(.top, index == 0 || row.item.isConnected(to: visible[index - 1].item) ? 0 : 4)
+                        }
+                    }
+                    .onDisappear { preload.stop() }
+                    .environment(\.loadedThreadRoots, Set(visible.lazy.compactMap { $0.item.threadRootURI }))
+                    .padding(.bottom, 8)
+                } else {
+                    MasonryColumns(items: visible, containerWidth: width,
+                                   estimatedHeight: { row, w in
+                                       PostCardView.estimatedHeight(item: row.item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
+                                   }, onReachEnd: nil, appendScope: feed.videoID, packing: feed.packing,
+                                   preloadEnabled: !preview) { row, w in
+                        PostCardView(item: row.item, width: w, profilePreview: preview, profileCard: true)
+                    }
+                    .padding(.vertical, 8)
+                }
+            }
+        }
     }
 }
 
@@ -1333,6 +1663,234 @@ private struct ImagePickerRow: View {
         let (title, systemImage) = (self.title, self.systemImage)
         return PhotosPicker(selection: $selection, matching: .images) {
             Label(title, systemImage: systemImage)
+        }
+    }
+}
+
+/// Capture eligibility on touch down, before any scroll-position callbacks.
+struct ProfileReturn {
+    let eligible: Bool
+
+    init<ID: Hashable>(start: ID, first: ID?, album: Bool, fromPost: Bool) {
+        eligible = start == first && !album && fromPost
+    }
+
+    func accepts(_ delta: CGSize, velocity: CGFloat = 0) -> Bool {
+        guard eligible, velocity >= -100, delta.width > 1.5 * abs(delta.height) else { return false }
+        return delta.width >= 80 || (delta.width >= 24 && velocity > 560)
+    }
+}
+
+// Cancel horizontal displacement in the render layer only. The active
+// header and pinned strip stay stationary while both feeds move underneath.
+private extension View {
+    func fixedProfileChrome() -> some View {
+        visualEffect { content, proxy in
+            content.offset(x: -proxy.frame(in: .named("profile-pager")).minX)
+        }
+    }
+}
+
+@MainActor
+private final class ProfilePages {
+    typealias Tab = ProfileScreen.ProfileTab
+    private let views = NSMapTable<NSString, UIScrollView>.strongToWeakObjects()
+
+    func register(_ scroll: UIScrollView, for tab: Tab) {
+        scroll.delaysContentTouches = false
+        views.setObject(scroll, forKey: tab.rawValue as NSString)
+    }
+
+    func view(_ tab: Tab) -> UIScrollView? { views.object(forKey: tab.rawValue as NSString) }
+
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    var paging = false {
+        didSet {
+            guard !paging else { return }
+            let ready = waiting
+            waiting.removeAll()
+            for continuation in ready { continuation.resume() }
+        }
+    }
+
+    func waitForIdle() async throws {
+        while paging {
+            try Task.checkCancellation()
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        try Task.checkCancellation()
+    }
+
+    // Do this once at gesture start. No scroll-offset binding writes on each frame.
+    func align(_ target: Tab, from source: Tab, header: CGFloat) {
+        guard let current = view(source), let next = view(target), next !== current else { return }
+        let inset = next.adjustedContentInset
+        let y = ProfileSectionLayout.aligned(current: current.bounds.minY + current.adjustedContentInset.top,
+                                             previous: next.bounds.minY + inset.top, header: header,
+                                             height: next.contentSize.height,
+                                             viewport: next.bounds.height - inset.top - inset.bottom)
+        if abs(next.bounds.minY + inset.top - y) > 0.5 {
+            next.setContentOffset(CGPoint(x: next.contentOffset.x, y: y - inset.top), animated: false)
+        }
+    }
+}
+
+private struct ProfilePageLink: UIViewRepresentable {
+    let pages: ProfilePages
+    let section: ProfileScreen.ProfileTab
+
+    final class Probe: UIView {
+        var attach: ((UIScrollView) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            var node = superview
+            while let view = node, !(view is UIScrollView) { node = view.superview }
+            if let scroll = node as? UIScrollView { attach?(scroll) }
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.isUserInteractionEnabled = false
+        probe.attach = { [weak pages, section] scroll in pages?.register(scroll, for: section) }
+        return probe
+    }
+
+    func updateUIView(_ view: Probe, context: Context) {}
+}
+
+/// The native pager owns the entire drag and deceleration. This recognizer
+/// only reserves non-page gestures and the first page's return to a post.
+private struct ProfilePagerGate: UIViewRepresentable {
+    let pages: ProfilePages
+    let section: ProfileScreen.ProfileTab
+    let header: CGFloat
+    let strip: CGFloat
+    let origin: String?
+    let prime: (ProfileScreen.ProfileTab) -> Void
+    let pop: (String) -> Void
+
+    func makeUIView(context: Context) -> ProfilePageLink.Probe {
+        let probe = ProfilePageLink.Probe()
+        probe.isUserInteractionEnabled = false
+        probe.attach = { [weak coordinator = context.coordinator] in coordinator?.install($0) }
+        return probe
+    }
+
+    func updateUIView(_ view: ProfilePageLink.Probe, context: Context) {
+        context.coordinator.config = self
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    static func dismantleUIView(_ view: ProfilePageLink.Probe, coordinator: Coordinator) { coordinator.remove() }
+
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var config: ProfilePagerGate
+        private weak var scroll: UIScrollView?
+        private weak var pan: UIPanGestureRecognizer?
+        private weak var album: UIScrollView?
+        private var reserved = false
+        private var returning: String?
+
+        init(_ config: ProfilePagerGate) { self.config = config }
+
+        func install(_ owner: UIScrollView) {
+            if owner === scroll, pan != nil { return }
+            remove()
+            owner.bounces = false
+            owner.delaysContentTouches = false
+            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handle(_:)))
+            recognizer.maximumNumberOfTouches = 1
+            recognizer.allowedScrollTypesMask = .continuous
+            recognizer.delegate = self
+            recognizer.cancelsTouchesInView = false
+            recognizer.delaysTouchesBegan = false
+            recognizer.delaysTouchesEnded = false
+            owner.addGestureRecognizer(recognizer)
+            scroll = owner
+            pan = recognizer
+        }
+
+        func remove() {
+            if let pan { pan.view?.removeGestureRecognizer(pan) }
+            pan = nil
+            scroll = nil
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            returning = nil
+            album = nil
+            reserved = true
+            guard let scroll, let page = config.pages.view(config.section) else { return true }
+            let point = touch.location(in: page)
+            guard point.y >= max(config.header, page.bounds.minY + page.adjustedContentInset.top) + config.strip,
+                  touch.location(in: scroll).x - scroll.bounds.minX > 24,
+                  !SwipeToPopExemptions.shared.contains(touch.location(in: nil)) else { return true }
+            var node = touch.view
+            while let view = node, view !== page, view !== scroll {
+                if view is UISlider { return true }
+                if let inner = view as? UIScrollView,
+                   inner.contentSize.width > inner.bounds.width + 1 || inner.alwaysBounceHorizontal {
+                    album = inner
+                    break
+                }
+                node = view.superview
+            }
+            reserved = false
+            return true
+        }
+
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let scroll, let pan else { return false }
+            let v = pan.velocity(in: scroll)
+            if reserved || abs(v.x) <= abs(v.y) { return true }
+            if let album {
+                let left = -album.adjustedContentInset.left
+                let right = max(left, album.contentSize.width - album.bounds.width + album.adjustedContentInset.right)
+                if album.isDecelerating || (v.x > 0 ? album.contentOffset.x > left + 2 : album.contentOffset.x < right - 2) {
+                    return true
+                }
+            }
+            if v.x > 0 && config.section == .posts {
+                if album == nil { returning = config.origin }
+                return true
+            }
+            let tabs = ProfileScreen.ProfileTab.allCases
+            if let index = tabs.firstIndex(of: config.section) {
+                let destination = index + (v.x < 0 ? 1 : -1)
+                if tabs.indices.contains(destination) {
+                    let target = tabs[destination]
+                    config.pages.align(target, from: config.section, header: config.header)
+                    config.prime(target)
+                }
+            }
+            return false
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other === scroll?.panGestureRecognizer
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            other !== scroll?.panGestureRecognizer
+        }
+
+        @objc private func handle(_ gesture: UIPanGestureRecognizer) {
+            // The system's interactive pop already tracks the finger. Never
+            // race it with a second dismiss, even when the user reverses it.
+            guard gesture.state == .ended, let returning, returning == config.origin,
+                  let scroll, let controller = scroll.pushedController,
+                  let nav = controller.navigationController, nav.topViewController === controller,
+                  nav.transitionCoordinator == nil else { return }
+            let velocity = gesture.velocity(in: scroll.window).x
+            let delta = gesture.translation(in: scroll.window)
+            if ProfileReturn(start: config.section, first: .posts, album: album != nil, fromPost: true)
+                .accepts(CGSize(width: delta.x, height: delta.y), velocity: velocity) {
+                config.pop(returning)
+            }
         }
     }
 }
