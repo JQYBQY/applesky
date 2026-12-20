@@ -396,6 +396,7 @@ struct WatchButton: View {
     let post: PostView
     var overMedia = false
     var timeline = false
+    var floating = false
     var beforeLogin: () -> Void = {}
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -411,8 +412,8 @@ struct WatchButton: View {
                              baseline: ForumActivity(reply: root, at: Date()))
         } label: {
             Image(systemName: watched ? "bell.fill" : "bell")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(overMedia ? Color.white : (watched ? Color.accentColor : .secondary))
+                .font(.system(size: floating ? 20 : 17, weight: .medium))
+                .foregroundStyle(overMedia ? Color.white : (watched ? Color.accentColor : (floating ? .primary : .secondary)))
                 .frame(width: 34, height: timeline ? 30 : 34)
                 .background(Color.black.opacity(overMedia ? 0.58 : 0), in: Circle())
                 .frame(width: timeline ? 36 : 44, height: timeline ? 30 : 44).contentShape(Rectangle())

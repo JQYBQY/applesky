@@ -8,6 +8,7 @@ import XCTest
 final class SmokeTests: XCTestCase {
 
     var app: XCUIApplication!
+    private var openedPostWatch: XCUIElement { app.buttons["post-watch"].firstMatch }
 
     override func setUp() async throws {
         continueAfterFailure = false
@@ -95,7 +96,7 @@ final class SmokeTests: XCTestCase {
         for _ in 0..<4 {
             if let photo = images.allElementsBoundByIndex.first(where: { $0.isHittable && app.frame.contains($0.frame) }) {
                 photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 10))
+                XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 10))
                 return
             }
             app.swipeUp()
@@ -415,19 +416,22 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["Layout: Timeline"].firstMatch.waitForSelection(timeout: 5))
     }
 
-    func testOpenedPostMoreIsBesideWatchAndOpensPostActions() {
+    func testOpenedPostHasFloatingWatchAndMoreOpensPostActions() {
         app.buttons["Home"].firstMatch.tap()
         let card = app.buttons.matching(identifier: "feed-card").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 30))
         card.tap()
-        XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 15))
+        XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 15))
 
         let menus = app.buttons.matching(identifier: "post-more")
         let more = menus.firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 5))
         XCTAssertEqual(menus.count, 1)
-        let watch = app.buttons.matching(identifier: "Watch thread").allElementsBoundByIndex
-        XCTAssertTrue(watch.contains { abs($0.frame.midY - more.frame.midY) <= 2 && $0.frame.maxX <= more.frame.minX })
+        XCTAssertFalse(app.navigationBars.staticTexts["Post"].exists)
+        XCTAssertEqual(openedPostWatch.label, "Watch thread")
+        XCTAssertTrue(openedPostWatch.isHittable)
+        XCTAssertGreaterThan(openedPostWatch.frame.midX, app.frame.width * 0.8)
+        XCTAssertLessThan(openedPostWatch.frame.midY, more.frame.minY)
         more.tap()
         XCTAssertTrue(app.buttons["Copy link"].firstMatch.waitForExistence(timeout: 5))
         let open = app.buttons["Open in Bluesky"].firstMatch
@@ -442,7 +446,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["browser-grabber"].firstMatch.tap()
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         close.tap()
-        XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 5))
+        XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 5))
     }
 
     func testTimelineAndPhotosReplyOpenCommentsForGuests() throws {
@@ -821,7 +825,7 @@ final class SmokeTests: XCTestCase {
         app.swipeRight()
         XCTAssertTrue(app.buttons["home-pane-picker"].firstMatch.wait(for: \.label, toEqual: "Forum", timeout: 10))
         XCTAssertTrue(app.staticTexts["Sign in to Bluesky"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.navigationBars["Post"].exists)
+        XCTAssertFalse(openedPostWatch.exists)
         app.swipeLeft()
         XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 10))
     }
@@ -851,7 +855,7 @@ final class SmokeTests: XCTestCase {
         let card = app.buttons.matching(identifier: "feed-card").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 30), "Guest feed did not load any cards")
         card.tap()
-        XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 15), "Post did not open")
+        XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 15), "Post did not open")
 
         app.flick(left: true)
         XCTAssertTrue(app.buttons["profile-tab-posts"].waitForExistence(timeout: 15),
@@ -877,7 +881,7 @@ final class SmokeTests: XCTestCase {
         let card = app.buttons.matching(identifier: "feed-card").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 30))
         card.tap()
-        let post = app.navigationBars["Post"].firstMatch
+        let post = openedPostWatch
         XCTAssertTrue(post.waitForExistence(timeout: 10))
         let posts = app.buttons["profile-tab-posts"].firstMatch
         let text = app.buttons["profile-tab-text"].firstMatch
@@ -902,7 +906,7 @@ final class SmokeTests: XCTestCase {
         let card = app.buttons.matching(identifier: "feed-card").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 30))
         card.tap()
-        let post = app.navigationBars["Post"]
+        let post = openedPostWatch
         XCTAssertTrue(post.waitForExistence(timeout: 15))
         app.flick(left: true)
         let boards = app.buttons["profile-tab-boards"].firstMatch
@@ -930,7 +934,7 @@ final class SmokeTests: XCTestCase {
         let card = app.buttons.matching(identifier: "feed-card").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 30), "Guest feed did not load any cards")
         card.tap()
-        XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 15), "Post did not open")
+        XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 15), "Post did not open")
         app.flick(left: true)
         XCTAssertTrue(app.buttons["profile-tab-posts"].waitForExistence(timeout: 15), "Profile did not open")
 
@@ -977,7 +981,7 @@ final class SmokeTests: XCTestCase {
         let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
         let across = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
         edge.press(forDuration: 0.05, thenDragTo: across, withVelocity: .default, thenHoldForDuration: 0)
-        XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 10),
+        XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 10),
                       "The system's back swipe should leave the profile")
     }
 
@@ -1013,7 +1017,7 @@ final class SmokeTests: XCTestCase {
         let card = app.buttons.matching(identifier: "feed-card").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 30), "Guest feed did not load any cards")
         card.tap()
-        XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 15), "Post did not open")
+        XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 15), "Post did not open")
         app.flick(left: true)
         XCTAssertTrue(app.buttons["profile-tab-posts"].waitForExistence(timeout: 15), "Profile did not open")
 
@@ -1037,7 +1041,7 @@ final class SmokeTests: XCTestCase {
         let card = app.buttons.matching(identifier: "feed-card").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 30), "Guest feed did not load any cards")
         card.tap()
-        XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 15), "Post did not open")
+        XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 15), "Post did not open")
         app.flick(left: true)
         XCTAssertTrue(app.buttons["profile-tab-posts"].waitForExistence(timeout: 15), "Profile did not open")
 
@@ -1124,7 +1128,7 @@ final class SmokeTests: XCTestCase {
         card.doubleTap()
         XCTAssertTrue(app.textFields["Email or handle"].waitForExistence(timeout: 8),
                       "Double tap should offer a guest the sign-in sheet")
-        XCTAssertFalse(app.navigationBars["Post"].exists,
+        XCTAssertFalse(openedPostWatch.exists,
                        "Double tap must like, not open the post")
 
         // Dismiss the sheet and check the plain tap still navigates.
@@ -1132,7 +1136,7 @@ final class SmokeTests: XCTestCase {
         let backOnFeed = app.buttons["View settings"].waitForExistence(timeout: 10)
         XCTAssertTrue(backOnFeed, "Sheet should close back onto the feed")
         app.buttons.matching(identifier: "feed-card").firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Post"].waitForExistence(timeout: 15),
+        XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 15),
                       "A single tap should still open the post")
     }
 

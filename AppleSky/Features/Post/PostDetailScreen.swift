@@ -198,6 +198,8 @@ struct PostDetailScreen: View {
     @Namespace private var threadContent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var isStandalone: Bool { !commentsOnly && browserScroll == nil }
+
     var body: some View {
         Group {
             if thread != nil || compactHeader != nil {
@@ -208,13 +210,14 @@ struct PostDetailScreen: View {
                 ProgressView()
             }
         }
-        // The comments panel lives inside Home's own stack, where a title would become the back
-        // button's label on the next screen pushed.
-        .navigationTitle(commentsOnly ? "" : "Post")
+        // Keep the native Back button and interactive swipe while the post scrolls
+        // under the floating controls. Embedded drawers own their navigation.
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(isStandalone ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
             if isMyThread && !commentsOnly {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showingGate = true
                     } label: {
@@ -222,6 +225,14 @@ struct PostDetailScreen: View {
                     }
                     .accessibilityLabel("Reply controls")
                 }
+            }
+            if isStandalone, let post = focusedPost {
+                ToolbarItem(placement: .topBarTrailing) {
+                    WatchButton(post: post, floating: true)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .accessibilityIdentifier("post-watch")
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         .sheet(isPresented: $showingGate) {
@@ -343,7 +354,7 @@ struct PostDetailScreen: View {
                                     if commentsOnly {
                                         CommentsHeader(post: post)
                                     } else {
-                                        MainPostView(post: post,
+                                        MainPostView(post: post, showWatch: !isStandalone,
                                                      focusReply: drawerMoving ? nil : { replyFocused = true }) { media, index in
                                             lightboxMedia = LightboxSelection(media, start: index)
                                         }
@@ -369,6 +380,7 @@ struct PostDetailScreen: View {
                     .threadPostSurface()
                 }
                 .scrollPosition($readingPosition, anchor: .top)
+                .scrollEdgeEffectHidden(isStandalone, for: .top)
                 .threadBackdrop()
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
                     geometry.contentOffset.y + geometry.contentInsets.top
@@ -651,6 +663,7 @@ struct PostDetailScreen: View {
 /// The focused post: full media, text, stats row, action bar.
 struct MainPostView: View {
     let post: PostView
+    let showWatch: Bool
     /// Focuses the comment composer down in the tab bar band — the action row's reply
     /// button. Nil in previews and anywhere there is no composer to focus.
     var focusReply: (() -> Void)? = nil
@@ -674,7 +687,7 @@ struct MainPostView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                PostHeaderActions(post: post)
+                PostHeaderActions(post: post, showWatch: showWatch)
             }
 
             PostContents(post: post, openLightbox: openLightbox)
