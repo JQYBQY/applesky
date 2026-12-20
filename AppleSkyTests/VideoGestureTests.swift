@@ -9,17 +9,26 @@ struct VideoGestureTests {
         for drag: CGFloat in [-200, 0, 12, 31, .infinity, .nan] {
             let selection = hold.selection(down: drag)
             #expect(selection == nil)
-            #expect(hold.released(selection: selection, cancelled: false) == 1.25)
+            #expect(hold.released(selection: selection, cancelled: false, inReel: true) == 1)
         }
         for (i, speed) in ReelSpeedHold.choices.enumerated() {
             let selected = hold.selection(down: 32 + 32 * CGFloat(i))
             #expect(selected == speed)
-            #expect(hold.released(selection: selected, cancelled: false) == speed)
-            #expect(hold.released(selection: selected, cancelled: true) == 1.25)
+            #expect(hold.released(selection: selected, cancelled: false, inReel: true) == speed)
+            #expect(hold.released(selection: selected, cancelled: true, inReel: true) == 1.25)
         }
         #expect(hold.selection(down: 1000) == 0.5)
         #expect(hold.selection(down: 40) == 2)
         #expect(hold.selection(down: 10) == nil)
+    }
+
+    @Test func releasingSideHoldResetsEveryLockedReelSpeedOnly() {
+        for original in ReelSpeedHold.choices {
+            let hold = ReelSpeedHold(original: original)
+            #expect(hold.released(selection: nil, cancelled: false, inReel: true) == 1)
+            #expect(hold.released(selection: nil, cancelled: true, inReel: true) == original)
+            #expect(hold.released(selection: nil, cancelled: false, inReel: false) == original)
+        }
     }
 
     private func silentClip() throws -> URL {

@@ -24,8 +24,10 @@ struct ReelSpeedHold {
         return Self.choices[Int(index)]
     }
 
-    func released(selection: Float?, cancelled: Bool) -> Float {
-        cancelled ? original : selection ?? original
+    func released(selection: Float?, cancelled: Bool, inReel: Bool) -> Float {
+        // An interruption cancels the gesture. A deliberate release resets Reels.
+        if cancelled { return original }
+        return selection ?? (inReel ? 1 : original)
     }
 
     static func label(_ value: Float) -> String { String(format: "%g×", value) }

@@ -1563,7 +1563,7 @@ private struct HoldSpeedZone: View {
     private func finish(cancelled: Bool) {
         guard let hold else { return }
         self.hold = nil
-        let rate = hold.released(selection: selection, cancelled: cancelled || !video.boosting)
+        let rate = hold.released(selection: selection, cancelled: cancelled || !video.boosting, inReel: reel)
         selection = nil
         video.boosting = false
         video.boostLocked = false

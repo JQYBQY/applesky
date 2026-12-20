@@ -1,6 +1,15 @@
 import SwiftUI
 
 struct ConversationInbox {
+    enum Page: Hashable { case messages, requests }
+
+    func conversations(on page: Page) -> [ConvoView] {
+        switch page {
+        case .messages: accepted
+        case .requests: requests
+        }
+    }
+
     private(set) var requests: [ConvoView] = []
     private(set) var accepted: [ConvoView] = []
     var isEmpty: Bool { requests.isEmpty && accepted.isEmpty }
@@ -29,12 +38,10 @@ struct ChatListScreen: View {
     @State private var showingNewMessage = false
     /// Picked in the new-message sheet; opened once that sheet is out of the way.
     @State private var pendingConvo: ConvoView?
-    @State private var inbox: Inbox = .messages
+    @State private var inbox: ConversationInbox.Page = .messages
     @State private var allowIncoming: String?
     /// Requests currently being accepted or deleted.
     @State private var working: Set<String> = []
-
-    private enum Inbox: Hashable { case messages, requests }
 
     var body: some View {
         Group {
@@ -42,8 +49,6 @@ struct ChatListScreen: View {
                 SignInPrompt(feature: "Messages")
             } else if let error, convos.isEmpty {
                 ErrorRetryView(message: error) { await load() }
-            } else if convos.isEmpty && loading {
-                ProgressView()
             } else {
                 list
             }
@@ -82,37 +87,52 @@ struct ChatListScreen: View {
         router.push(.convo(id: convo.id, title: peerName(convo)))
     }
 
-    private var requests: [ConvoView] { convos.requests }
-    private var shown: [ConvoView] { inbox == .requests ? requests : convos.accepted }
-
     private var list: some View {
         VStack(spacing: 0) {
-            // Requests get their own side of the inbox the moment there are any, so they can't be
-            // missed among the conversations you already keep.
-            if !requests.isEmpty {
-                Picker("Inbox", selection: $inbox) {
-                    Text("Messages").tag(Inbox.messages)
-                    Text("Requests (\(requests.count))").tag(Inbox.requests)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
+            Picker("Inbox", selection: $inbox) {
+                Text("Messages").tag(ConversationInbox.Page.messages)
+                Text(convos.requests.isEmpty ? "Requests" : "Requests (\(convos.requests.count))")
+                    .tag(ConversationInbox.Page.requests)
             }
-            List {
-                if shown.isEmpty {
-                    emptyState
-                        .listRowSeparator(.hidden)
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+
+            GeometryReader { proxy in
+                TabView(selection: $inbox) {
+                    page(.messages).tag(ConversationInbox.Page.messages)
+                    page(.requests).tag(ConversationInbox.Page.requests)
                 }
-                ForEach(shown) { convo in row(convo) }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .contentMargins(.bottom, proxy.safeAreaInsets.bottom, for: .scrollContent)
+                .scrollEdgeEffectHidden(true, for: .bottom)
+                .ignoresSafeArea(.container, edges: .bottom)
             }
-            .listStyle(.plain)
-            .refreshable { await load() }
         }
     }
 
+    private func page(_ page: ConversationInbox.Page) -> some View {
+        // Both pages are visible during a swipe. Each keeps its own rows and scroll position.
+        let rows = convos.conversations(on: page)
+        return List {
+            ForEach(rows) { convo in row(convo) }
+        }
+        .listStyle(.plain)
+        .overlay {
+            if rows.isEmpty {
+                Group {
+                    if loading && convos.isEmpty { ProgressView() }
+                    else { emptyState(for: page) }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .refreshable { await load() }
+    }
+
     @ViewBuilder
-    private var emptyState: some View {
-        if inbox == .requests {
+    private func emptyState(for page: ConversationInbox.Page) -> some View {
+        if page == .requests {
             ContentUnavailableView("No message requests", systemImage: "tray",
                                    description: Text("Messages from people you don't follow wait here."))
         } else {
@@ -137,6 +157,7 @@ struct ChatListScreen: View {
                 preview(convo)
             }
             .buttonStyle(.plain)
+            .accessibilityActions { actions(for: convo) }
 
             // A request is answered here rather than behind a swipe, the way it is on Instagram.
             if convo.status == "request" {
@@ -152,20 +173,23 @@ struct ChatListScreen: View {
                 .padding(.leading, 54)
             }
         }
-        .swipeActions {
-            Button("Delete", role: .destructive) { Task { await leave(convo) } }
-            Button(convo.muted == true ? "Unmute" : "Mute") {
-                Task {
-                    try? await session.withChatRetry { t in
-                        try await BskyAPI.muteConvo(t, convoId: convo.id, mute: convo.muted != true)
-                    }
-                    await load()
+        // A horizontal gesture anywhere on a row belongs to the inbox pager.
+        .contextMenu { actions(for: convo) }
+    }
+
+    @ViewBuilder
+    private func actions(for convo: ConvoView) -> some View {
+        Button("Delete", role: .destructive) { Task { await leave(convo) } }
+        Button(convo.muted == true ? "Unmute" : "Mute") {
+            Task {
+                try? await session.withChatRetry { t in
+                    try await BskyAPI.muteConvo(t, convoId: convo.id, mute: convo.muted != true)
                 }
+                await load()
             }
-            if convo.status == "request" {
-                Button("Accept") { Task { await accept(convo) } }
-                    .tint(.green)
-            }
+        }
+        if convo.status == "request" {
+            Button("Accept") { Task { await accept(convo) } }
         }
     }
 
@@ -222,7 +246,6 @@ struct ChatListScreen: View {
         do {
             try await session.withChatRetry { t in try await BskyAPI.acceptConvo(t, convoId: convo.id) }
             await load()
-            if requests.isEmpty { inbox = .messages }
         } catch {
             self.error = friendlyError(error)
         }
@@ -239,7 +262,6 @@ struct ChatListScreen: View {
             return
         }
         convos.remove(id: convo.id)
-        if requests.isEmpty { inbox = .messages }
     }
 
     private func load() async {
