@@ -58,6 +58,8 @@ struct SettingsTests {
         defer { defaults.removePersistentDomain(forName: name) }
         let settings = AppSettings(defaults: defaults)
         #expect(settings.videoAutoplay)
+        #expect(settings.reelCaptions)
+        settings.reelCaptions = false
         #expect(!settings.videoAutoscroll)
         settings.videoAutoscroll = true
         #expect(!settings.flowAutoscroll)
@@ -65,6 +67,7 @@ struct SettingsTests {
         settings.flowAutoscroll = true
         let restored = AppSettings(defaults: defaults)
         #expect(!restored.videoAutoplay)
+        #expect(!restored.reelCaptions)
         #expect(restored.videoAutoscroll)
         #expect(restored.flowAutoscroll)
     }

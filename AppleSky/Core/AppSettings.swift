@@ -349,6 +349,10 @@ final class AppSettings {
         didSet { d.set(videoAutoplay, forKey: "videoAutoplay") }
     }
 
+    var reelCaptions: Bool {
+        didSet { d.set(reelCaptions, forKey: "reelCaptions") }
+    }
+
     /// Playing the current clip and scrolling away from it are independent choices.
     var videoAutoscroll: Bool {
         didSet { d.set(videoAutoscroll, forKey: "videoAutoscroll") }
@@ -370,6 +374,7 @@ final class AppSettings {
         let seen = d.stringArray(forKey: "seenPosts") ?? []
         history = SeenPostHistory(seen, capacity: Self.seenPostsMax)
         videoAutoplay = d.object(forKey: "videoAutoplay") as? Bool ?? true
+        reelCaptions = d.object(forKey: "reelCaptions") as? Bool ?? true
         videoAutoscroll = d.bool(forKey: "videoAutoscroll")
         flowAutoscroll = d.object(forKey: "flowAutoscroll") as? Bool ?? false
         // account-scoped defaults; loadAccountScoped() re-reads once the DID is known

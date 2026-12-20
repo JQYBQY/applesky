@@ -127,8 +127,8 @@ struct ImmersiveFeedPane: View {
                 topTrailingChrome
             }
             .homeSideControls()
-            .opacity(commentsFor == nil ? 1 : 0)
-            .allowsHitTesting(commentsFor == nil)
+            .opacity(commentsFor == nil && !OnePostImages.shared.fullscreenVideo ? 1 : 0)
+            .allowsHitTesting(commentsFor == nil && !OnePostImages.shared.fullscreenVideo)
         }
         .overlay(alignment: .top) { feedPanelLayer }
         .overlay(alignment: .bottom) { saveToastBanner }
@@ -342,6 +342,13 @@ struct ImmersiveFeedPane: View {
             if let post = current {
                 let visible = interactions.currentVersion(of: post)
                 Menu {
+                    if PostMedia.source(visible.embed)?.isVideo == true {
+                        Toggle(isOn: Binding(get: { settings.videoAutoscroll },
+                                             set: { settings.videoAutoscroll = $0 })) {
+                            Label("Auto-scroll", systemImage: "arrow.down.circle")
+                        }
+                        Divider()
+                    }
                     PostContextMenu(post: visible, compact: true, showWatch: true, beforeLogin: close)
                     if PostMedia.source(visible.embed)?.isVideo == true {
                         Divider()
@@ -543,8 +550,7 @@ private struct ImmersivePostPage: View {
     /// How long Flow holds on an image or text post before autoscroll moves on.
     private static let stillDwell: Duration = .seconds(4)
 
-    /// Stacked up from the bottom bar (which `bottomInset` already includes): the video's
-    /// control bar first, then the author, caption and action pills above it.
+    /// Keep the action pills just above the tab bar.
     private static let gap = ReelControlLayout.gap
     /// The player paints its black backing down to the top of the bottom bar.
     private var playerInset: CGFloat { bottomInset }
@@ -564,7 +570,7 @@ private struct ImmersivePostPage: View {
         let runTimer = isActive && flowAutoscroll && !hasVideoControls && !blurred
             && !compact && !zoomed && replyToFriend == nil
         let scrubbing = isActive && hasVideoControls && ActiveVideo.shared.playback?.scrubbing == true
-        let overlayBottom = playerInset + Self.gap + (hasVideoControls ? MinimalVideoPlayer.barHeight : 0)
+        let overlayBottom = playerInset + Self.gap
         return GeometryReader { geo in
             ZStack(alignment: .bottom) {
                 Color.black
@@ -792,16 +798,13 @@ private struct ImmersivePostPage: View {
                 }
 
                 if first.isVideo, !blurred, let playlist = first.playlistURL {
-                    // Videos are the thing you came to watch here, so they get the full
-                    // player: scrub, speed, mute, full screen. It takes the whole page
-                    // and pins its control bar along the bottom of the screen, with the
-                    // caption and pills lifted clear of it. No tap-to-lightbox over the
-                    // picture — that tap belongs to the controls.
+                    // Pinching hides the page chrome without replacing the playing layer.
                     MinimalVideoPlayer(url: playlist, aspect: first.aspect, playbackEnabled: isActive,
                                        primeFirstFrame: primeFirstFrame && ReelPreload.playlist(
                                            for: post, allowSensitive: settings.nsfw == .nsfw) == playlist,
                                        post: post, posterURL: first.thumbURL,
-                                       bottomInset: compact ? 0 : playerInset, fillsHeight: true,
+                                       bottomInset: compact || OnePostImages.shared.zoomedURI == post.uri ? 0 : playerInset,
+                                       fillsHeight: true,
                                        // Safe area + feed-picker pad (6) + height (40) + gap.
                                        boostTopInset: topInset + 56,
                                        onEnded: onFlowAdvance, collapseCaption: (compact || expandedCaption) ? {
@@ -900,6 +903,7 @@ final class OnePostImages {
     static let shared = OnePostImages()
 
     var zoomedURI: String?
+    var fullscreenVideo = false
     private var positions: [String: Int] = [:]
 
     func position(for uri: String?) -> Int {
@@ -915,7 +919,7 @@ extension EnvironmentValues {
     @Entry var reelTransform = VideoZoom()
 }
 
-/// The image or video scales independently of the control bar and captions.
+/// The image or video scales independently of the overlays.
 struct ReelPictureTransform: ViewModifier {
     @Environment(\.reelTransform) private var transform
 
@@ -942,7 +946,7 @@ private struct ReelZoomGesture: ViewModifier {
     func body(content: Content) -> some View {
         let h = compact ? ReelLayout.mediaHeight(sheetTop: sheet.top, topInset: topInset,
                                                   initial: initial, height: size.height) : size.height
-        let controls = video ? MinimalVideoPlayer.barHeight + (compact ? 0 : bottomInset) : 0
+        let controls = video && !compact && !pinching && zoom.scale <= 1 ? bottomInset : 0
         let viewport = CGSize(width: size.width, height: max(0, h - controls))
         let index = (media?.items.count ?? 0) > 1 ? OnePostImages.shared.position(for: uri) : 0
         let aspect = media.flatMap { $0.items.indices.contains(index) ? $0.items[index].aspect : nil } ?? 1
@@ -975,7 +979,9 @@ private struct ReelZoomGesture: ViewModifier {
                 }
             }
             .onChange(of: engaged) { _, on in setZoomed(on) }
-            .onChange(of: viewport) { if zoom.scale != 1 { zoom = VideoZoom() } }
+            // Entering fullscreen changes safe-area height during the pinch.
+            .onChange(of: viewport.width) { reset() }
+            .onChange(of: compact) { reset() }
             .onChange(of: enabled) { if !enabled { reset() } }
             .onChange(of: index) { reset() }
             .onDisappear { reset() }
@@ -985,6 +991,7 @@ private struct ReelZoomGesture: ViewModifier {
         let images = OnePostImages.shared
         guard value || images.zoomedURI == uri else { return }
         images.zoomedURI = value ? uri : nil
+        images.fullscreenVideo = value && video && !compact
         if video, ActiveVideo.shared.post?.uri == uri { ActiveVideo.shared.playback?.zoomed = value }
     }
 

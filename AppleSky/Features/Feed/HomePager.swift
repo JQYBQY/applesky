@@ -38,6 +38,10 @@ struct HomePager: View {
     private var current: HomePane { pane ?? router.homePane }
     private var zoomingMedia: Bool { current == .immersive && OnePostImages.shared.zoomedURI != nil }
 
+    private var hideReelChrome: Bool {
+        onePostCommentsOpen || (current == .immersive && OnePostImages.shared.fullscreenVideo)
+    }
+
     /// Whichever feed one-post mode is reading right now.
     private var immersiveStore: FeedStore? {
         settings.onePostHasOwnFeeds ? onePostStore : store
@@ -104,13 +108,14 @@ struct HomePager: View {
             post: current == .immersive && onePostAtLastImage && !onePostCommentsOpen && !zoomingMedia ? onePost : nil)
         .overlay(alignment: .top) {
             HomePanePicker(pane: current, panel: $feedPanel, forumFilter: $forumFilter, newBoard: $newBoard)
-                .opacity(onePostCommentsOpen ? 0 : 1)
-                .allowsHitTesting(!onePostCommentsOpen)
-                .accessibilityHidden(onePostCommentsOpen)
+                .opacity(hideReelChrome ? 0 : 1)
+                .allowsHitTesting(!hideReelChrome)
+                .accessibilityHidden(hideReelChrome)
         }
         .toolbar(.hidden, for: .navigationBar)
         // The comments panel runs to the bottom of the screen, where the tab bar would sit on it.
-        .toolbar(onePostCommentsOpen ? .hidden : .visible, for: .tabBar)
+        .toolbar(hideReelChrome ? .hidden : .visible, for: .tabBar)
+        .statusBarHidden(current == .immersive && OnePostImages.shared.fullscreenVideo)
         .ignoresSafeArea(edges: .horizontal)
         .onAppear {
             guard !restoredPane else { return }

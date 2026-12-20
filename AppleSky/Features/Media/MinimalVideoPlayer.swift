@@ -102,7 +102,7 @@ final class VideoPlayback {
     /// full-screen drag-to-close stands down while this is set, so the downward drag that
     /// locks the speed in never turns into a dismissal.
     var boosting = false
-    /// The hold has been dragged far enough that 2× will stick when the finger lifts.
+    /// The hold has crossed the lock threshold.
     var boostLocked = false
     var endBehavior: VideoEndBehavior = .replay
     private(set) var completions = 0
@@ -154,7 +154,7 @@ final class VideoPlayback {
         ReadingLog.shared.progress(tracked, seconds: current, duration: duration)
     }
 
-    func load(url: URL, autoplay: Bool, post: PostView? = nil) {
+    func load(url: URL, autoplay: Bool, post: PostView? = nil, reelCaptions: Bool? = nil) {
         let player = player(for: url)
         let existing = player.currentItem
         let matches = (existing?.asset as? AVURLAsset)?.url == url && existing?.status != .failed
@@ -195,9 +195,9 @@ final class VideoPlayback {
                     from: options, filteredAndSortedAccordingToPreferredLanguages: Locale.preferredLanguages)
                 guard let option = preferred.first ?? options.first else { return }
                 captionTrack = (group, option)
-                if let selected = item.currentMediaSelection.selectedMediaOption(in: group) {
-                    captionsOn = options.contains(selected)
-                }
+                let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+                captionsOn = selected.map(options.contains) ?? false
+                if let reelCaptions, captionsOn != reelCaptions { toggleCaptions() }
             }
         }
         // Always: `teardown()` pulls the observers when the view goes away, and the view can
@@ -274,7 +274,7 @@ final class VideoPlayback {
                         self.finished = true
                         ReadingLog.shared.progress(post, seconds: self.duration, duration: self.duration)
                     }
-                    if self.endBehavior == .replay || (self.zoomed && self.endBehavior == .advance) {
+                    if self.endBehavior == .replay || ((self.zoomed || self.boosting) && self.endBehavior == .advance) {
                         self.replayFromStart()
                     } else if self.endBehavior == .advance, self.duration > 0,
                               self.duration < 4, !self.shortClipReplayed {
@@ -674,14 +674,14 @@ extension View {
     }
 }
 
-/// Post detail and Flow share one player and a single row of controls.
+/// Post detail and Reels share a player. Only post detail needs a control row.
 /// The masonry feed keeps its silent autoplaying thumbnails.
 struct MinimalVideoPlayer: View {
     let url: URL
     let aspect: Double
     /// False while the post's media is still blurred — revealing it starts playback.
     var autoplay = true
-    /// Flow keeps the poster and control row mounted across pane changes.
+    /// Flow keeps the poster mounted across pane changes.
     var playbackEnabled = true
     var primeFirstFrame = false
     /// The post this video belongs to, so a double tap on the picture can like it.
@@ -705,6 +705,7 @@ struct MinimalVideoPlayer: View {
 
     static let barHeight: CGFloat = 52
 
+    @Environment(AppSettings.self) private var settings
     @State private var video = VideoPlayback()
     @State private var inlineLayer: AVPlayerLayer?
     @State private var fullScreen = false
@@ -740,7 +741,8 @@ struct MinimalVideoPlayer: View {
             case .prepare(let url):
                 video.prepareFirstFrame(url: url)
             case .play(let url):
-                video.load(url: url, autoplay: autoplay, post: post)
+                video.load(url: url, autoplay: autoplay, post: post,
+                           reelCaptions: fillsHeight ? settings.reelCaptions : nil)
                 ActiveVideo.shared.bind(video, url: url, post: post)
             }
         }
@@ -817,6 +819,14 @@ struct VideoStage: View {
     /// Tall enough to grab without looking, and it straddles the video's bottom edge so most
     /// of it lands on the black bar rather than stealing taps from the picture.
     private static let scrubZoneHeight: CGFloat = 34
+    private var isReel: Bool { fillsHeight && !isFullScreen }
+
+    private var scrubPadding: CGFloat {
+        if isReel {
+            return bottomInset + (reelActionsVisible ? ReelControlLayout.trackOffset - Self.scrubZoneHeight / 2 : 0)
+        }
+        return MinimalVideoPlayer.barHeight + bottomInset - Self.scrubZoneHeight / 2
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -829,21 +839,30 @@ struct VideoStage: View {
                     }
                 }
                 .transition(.identity)
-                VideoControlBar(video: video, isFullScreen: isFullScreen,
-                                onFullScreen: onFullScreen,
-                                context: context, showsAutoscroll: fillsHeight && onEnded != nil)
-                    .opacity(motion?.controlsOpacity ?? 1)
-                    .transaction { transaction in
-                        if fillsHeight && !isFullScreen { transaction.animation = nil }
-                    }
+                if !isReel {
+                    VideoControlBar(video: video, isFullScreen: isFullScreen,
+                                    onFullScreen: onFullScreen,
+                                    context: context, showsAutoscroll: fillsHeight && onEnded != nil)
+                        .opacity(motion?.controlsOpacity ?? 1)
+                }
                 if bottomInset > 0 { Color.black.frame(height: bottomInset) }
             }
-            VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight, inFlow: fillsHeight && !isFullScreen)
-                .padding(.bottom, MinimalVideoPlayer.barHeight + bottomInset
-                         + (reelActionsVisible ? ReelControlLayout.trackOffset : 0) - Self.scrubZoneHeight / 2)
-                .opacity(motion?.controlsOpacity ?? 1)
+            if !isReel || !video.zoomed {
+                VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight, inFlow: isReel)
+                    .padding(.bottom, scrubPadding)
+                    .opacity(motion?.controlsOpacity ?? 1)
+            }
         }
-        .overlay(alignment: .top) { boostChip }
+        .overlay(alignment: .top) {
+            if isReel {
+                if reelActionsVisible && playbackEnabled {
+                    ReelPlaybackIndicators(video: video)
+                        .padding(.top, boostTopInset)
+                }
+            } else {
+                boostChip
+            }
+        }
         // A borrowed player has two stages. Only the visible one owns its end action.
         .onChange(of: endBehavior, initial: true) { _, behavior in
             if let behavior { video.endBehavior = behavior }
@@ -880,7 +899,8 @@ struct VideoStage: View {
                     .clipped()
                     .background(.black)
                     .overlay { VideoPictureTaps(video: video, post: post, collapseCaption: collapseCaption) }
-                    .modifier(VideoSpeedZones(video: video))
+                    .modifier(VideoSpeedZones(video: video, reel: true, top: boostTopInset,
+                                              bottom: reelActionsVisible ? ReelControlLayout.trackOffset + 24 : 0))
             }
             .inlineVideoSource(inlineZoom)
             .overlay { pauseChrome }
@@ -1404,9 +1424,12 @@ struct VideoPinch: UIGestureRecognizerRepresentable {
     }
 }
 
-/// Both inline and fullscreen pictures support holding a side for 2×.
+/// Only a stationary press on a side of the picture can claim a speed drag.
 private struct VideoSpeedZones: ViewModifier {
     let video: VideoPlayback
+    var reel = false
+    var top: CGFloat = 0
+    var bottom: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
@@ -1415,71 +1438,136 @@ private struct VideoSpeedZones: ViewModifier {
                 // keeps its taps free. They don't take hits themselves — the hold lives
                 // on the screen's controller — so a tap can still pause.
                 GeometryReader { geo in
-                    HStack(spacing: geo.size.width * 0.2) {
-                        HoldSpeedZone(video: video)
-                            .frame(width: geo.size.width * 0.4)
-                        HoldSpeedZone(video: video)
-                            .frame(width: geo.size.width * 0.4)
+                    let width = geo.size.width * (reel ? 0.25 : 0.4)
+                    HStack(spacing: 0) {
+                        HoldSpeedZone(video: video, reel: reel).frame(width: width)
+                        Spacer(minLength: 0)
+                        HoldSpeedZone(video: video, reel: reel).frame(width: width)
                     }
+                    .padding(.top, top)
+                    .padding(.bottom, bottom)
                 }
                 .allowsHitTesting(false)
             }
     }
 }
 
-/// Press and hold this side of the picture to play at 2×. Keep holding and drag down:
-/// past a thumb's worth of travel the speed is locked — release and it stays. Release
-/// without the drag and the video drops back to whatever speed it was at.
+/// Idle indicators only occupy the corners. The guide appears after the hold
+/// wins, so regular paging, tapping and scrubbing have no speed affordance.
+private struct ReelPlaybackIndicators: View {
+    let video: VideoPlayback
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        if video.boosting {
+            VStack(spacing: 6) {
+                Label(ReelSpeedHold.label(video.speed),
+                      systemImage: video.boostLocked ? "lock.fill" : "forward.fill")
+                    .font(.headline.monospacedDigit())
+                Text(video.boostLocked ? "Release to lock" : "Drag down to choose speed")
+                    .font(.caption.weight(.medium))
+                if video.boostLocked {
+                    HStack(spacing: 6) {
+                        ForEach(ReelSpeedHold.choices, id: \.self) { rate in
+                            Text(ReelSpeedHold.label(rate))
+                                .font(.caption2.bold().monospacedDigit())
+                                .foregroundStyle(rate == video.speed ? Color.black : Color.white)
+                                .padding(.horizontal, 4).padding(.vertical, 3)
+                                .background(rate == video.speed ? Color.white : .clear, in: Capsule())
+                        }
+                    }
+                    .minimumScaleFactor(0.75).lineLimit(1)
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(12)
+            .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 18))
+            .allowsHitTesting(false)
+        } else if !video.scrubbing {
+            HStack(spacing: 0) {
+                if video.speed != 1 {
+                    Button { video.setSpeed(1) } label: {
+                        Text(ReelSpeedHold.label(video.speed))
+                            .font(.caption.bold().monospacedDigit())
+                            .padding(.horizontal, 10).frame(height: 30)
+                            .background(.black.opacity(0.6), in: Capsule())
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Reset playback speed to normal")
+                }
+                Spacer(minLength: 0)
+                if video.hasCaptions {
+                    Button {
+                        video.toggleCaptions()
+                        settings.reelCaptions = video.captionsOn
+                    } label: {
+                        Image(systemName: video.captionsOn ? "captions.bubble.fill" : "captions.bubble")
+                            .font(.system(size: 16, weight: .medium))
+                            .frame(width: 32, height: 32)
+                            .background(.black.opacity(0.6), in: Circle())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(video.captionsOn ? "Turn captions off" : "Turn captions on")
+                    .accessibilityIdentifier("video-subtitles")
+                }
+            }
+            .padding(.horizontal, 14)
+            .foregroundStyle(.white)
+            .buttonStyle(.plain)
+        }
+    }
+}
+
 private struct HoldSpeedZone: View {
     let video: VideoPlayback
-
-    static let boost: Float = 2
-    /// How far down the thumb has to travel while holding before the speed locks.
-    static let lockDistance: CGFloat = 52
-
-    @State private var active = false
-    @State private var locked = false
-    @State private var previousSpeed: Float = 1
+    let reel: Bool
+    @State private var hold: ReelSpeedHold?
+    @State private var selection: Float?
 
     var body: some View {
         Color.clear
-            // The hold lives on the screen's controller, answering only touches that start in
-            // this zone — see `HoldPress` for why it isn't a SwiftUI gesture.
             .background(HoldPress { state, translation in
                 switch state {
                 case .began:
-                    begin()
+                    guard hold == nil, video.playing, !video.zoomed, !video.scrubbing, !video.boosting else { return }
+                    hold = ReelSpeedHold(original: video.speed)
+                    selection = nil
+                    video.boosting = true
+                    video.boostLocked = false
+                    video.setSpeed(2)
                 case .changed:
-                    if active {
-                        locked = translation.height > Self.lockDistance
-                        video.boostLocked = locked
-                    }
-                case .ended, .cancelled, .failed:
-                    end()
+                    update(down: translation.height)
+                case .ended:
+                    finish(cancelled: false)
+                case .cancelled, .failed:
+                    finish(cancelled: true)
                 default:
                     break
                 }
             })
+            .onDisappear { finish(cancelled: true) }
+            .onChange(of: video.boosting) { if !video.boosting { finish(cancelled: true) } }
             .accessibilityHidden(true)
     }
 
-    private func begin() {
-        guard !active, video.playing, !video.zoomed else { return }
-        previousSpeed = video.speed
-        locked = false
-        active = true
-        video.boosting = true
-        video.boostLocked = false
-        video.setSpeed(Self.boost)
+    private func update(down: CGFloat) {
+        guard let hold, video.boosting else { return }
+        let next: Float? = reel ? hold.selection(down: down) : (down > 52 ? 2 : nil)
+        guard next != selection else { return }
+        selection = next
+        video.boostLocked = next != nil
+        video.setSpeed(next ?? 2)
+        if reel { UISelectionFeedbackGenerator().selectionChanged() }
     }
 
-    private func end() {
-        guard active else { return }
-        active = false
+    private func finish(cancelled: Bool) {
+        guard let hold else { return }
+        self.hold = nil
+        let rate = hold.released(selection: selection, cancelled: cancelled || !video.boosting)
+        selection = nil
         video.boosting = false
         video.boostLocked = false
-        video.setSpeed(locked ? Self.boost : previousSpeed)
-        locked = false
+        video.setSpeed(rate)
     }
 }
 

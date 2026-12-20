@@ -11,6 +11,26 @@ enum VideoSkip {
     }
 }
 
+/// A side hold previews 2×. Only dragging down deliberately arms a lock.
+struct ReelSpeedHold {
+    static let choices: [Float] = [2, 1.5, 1.25, 1, 0.75, 0.5]
+    static let threshold: CGFloat = 32
+    static let step: CGFloat = 32
+    let original: Float
+
+    func selection(down: CGFloat) -> Float? {
+        guard down.isFinite, down >= Self.threshold else { return nil }
+        let index = min(CGFloat(Self.choices.count - 1), (down - Self.threshold) / Self.step)
+        return Self.choices[Int(index)]
+    }
+
+    func released(selection: Float?, cancelled: Bool) -> Float {
+        cancelled ? original : selection ?? original
+    }
+
+    static func label(_ value: Float) -> String { String(format: "%g×", value) }
+}
+
 /// Reels keep their policy when the same video expands to fullscreen.
 enum VideoContext {
     case inline, reel, fullscreen

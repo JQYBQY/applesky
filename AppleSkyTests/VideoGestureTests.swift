@@ -4,6 +4,24 @@ import Testing
 @testable import AppleSky
 
 struct VideoGestureTests {
+    @Test func sideHoldRequiresDownwardTravelToLockSpeed() {
+        let hold = ReelSpeedHold(original: 1.25)
+        for drag: CGFloat in [-200, 0, 12, 31, .infinity, .nan] {
+            let selection = hold.selection(down: drag)
+            #expect(selection == nil)
+            #expect(hold.released(selection: selection, cancelled: false) == 1.25)
+        }
+        for (i, speed) in ReelSpeedHold.choices.enumerated() {
+            let selected = hold.selection(down: 32 + 32 * CGFloat(i))
+            #expect(selected == speed)
+            #expect(hold.released(selection: selected, cancelled: false) == speed)
+            #expect(hold.released(selection: selected, cancelled: true) == 1.25)
+        }
+        #expect(hold.selection(down: 1000) == 0.5)
+        #expect(hold.selection(down: 40) == 2)
+        #expect(hold.selection(down: 10) == nil)
+    }
+
     private func silentClip() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
