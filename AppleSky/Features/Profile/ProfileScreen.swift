@@ -421,6 +421,9 @@ struct ProfileScreen: View {
             }
         }
         .navigationTitle(displayedProfile?.name ?? "")
+        .onChange(of: profile?.did, initial: true) {
+            if let profile, !isMe { ReadingLog.shared.profile(profile.basic) }
+        }
         .onGeometryChange(for: Bool.self) { geometry in
             geometry.size.width > 0 && geometry.size.height > 0
         } action: { ready in
@@ -878,6 +881,10 @@ struct ProfileScreen: View {
 
     @ViewBuilder
     private func profileMenu(_ p: ProfileViewDetailed) -> some View {
+        if isMe {
+            Button("Private library", systemImage: "books.vertical") { router.push(.library(.home)) }
+            Divider()
+        }
         if session.isLoggedIn && !isMe {
             let following = interactions.followUri(for: p.basic) != nil
             Button {

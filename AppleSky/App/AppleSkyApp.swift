@@ -21,6 +21,8 @@ struct AppleSkyApp: App {
         let settings = AppSettings()
         PostSeed.shared.settings = settings
         settings.accountDid = session.active?.did
+        DiscoveryLibrary.shared.activate(session.activeDid)
+        ReadingLog.shared.activate(session.activeDid)
         let router = Router()
         router.restore(for: session.active?.did)
         _router = State(initialValue: router)
@@ -44,6 +46,8 @@ struct AppleSkyApp: App {
                     await ImageLoader.shared.trimDisk()
                 }
                 .onChange(of: session.active?.did) { _, did in
+                    DiscoveryLibrary.shared.activate(did)
+                    ReadingLog.shared.activate(did)
                     router.changeViewer(to: did)
                     settings.accountDid = did
                     InteractionStore.shared.activate(did: did)
@@ -54,6 +58,7 @@ struct AppleSkyApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { TranslationStore.shared.refreshLanguage() }
                     if phase == .background {
+                        ReadingLog.shared.flush()
                         session.syncVault()
                         ActivityAlerts.shared.enteredBackground(session.active?.did)
                     }

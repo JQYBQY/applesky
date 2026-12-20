@@ -107,7 +107,7 @@ struct FullscreenVideo: View {
         let player = VideoPlayback()
         if owned == nil, let original { original.player.pause() }
         owned?.teardown()
-        player.load(url: url, autoplay: context.autoplay(preference: settings.videoAutoplay))
+        player.load(url: url, autoplay: context.autoplay(preference: settings.videoAutoplay), post: current)
         owned = player
     }
 }

@@ -158,6 +158,7 @@ struct ImmersiveFeedPane: View {
             // Read means read: the post you just paged away from, never the one in front of you.
             if let old, let left = store.shownItem(id: old) {
                 settings.markSeen(left.post.uri)
+                ReadingLog.shared.post(left.post)
                 session.viewedSubscription(left.post.uri)
             }
             guard let new, let idx = store.positions.byID[new] else { return }
@@ -303,7 +304,7 @@ struct ImmersiveFeedPane: View {
         .glassEffect(.regular.interactive(), in: .circle)
         .padding(.leading, 14)
         .padding(.top, 6)
-        .accessibilityLabel("Close Flow")
+        .accessibilityLabel("Close Reels")
         .accessibilityValue(currentId.flatMap { id in
             store.positions.byID[id].map { "Post \($0 + 1)" }
         } ?? "Post 1")

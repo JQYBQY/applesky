@@ -80,7 +80,7 @@ struct PostInfoScreen: View {
                       : "arrow.down.circle")
             }
         } header: {
-            Text("Flow")
+            Text("Reels")
         } footer: {
             Text("Reels always start automatically. Turn on auto-scroll to move to the next video when it ends. Photos and text have their own timer.")
         }

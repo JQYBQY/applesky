@@ -1,0 +1,106 @@
+import SwiftUI
+
+enum LibraryRoute: Hashable {
+    case home, history, drafts, interests, edit(Interest)
+}
+
+struct LibraryView: View {
+    let page: LibraryRoute
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        switch page {
+        case .interests: InterestList()
+        case .edit(let idea): InterestEditor(idea)
+        case .home:
+            List {
+                Section("On this iPhone") {
+                    Button("Recently viewed", systemImage: "clock.arrow.circlepath") { router.push(.library(.history)) }
+                    Button("Drafts", systemImage: "doc.text") { router.push(.library(.drafts)) }
+                }
+                Section("Collections") {
+                    Button("Saved posts", systemImage: "bookmark") { router.push(.bookmarks) }
+                    Button("Pins", systemImage: "rectangle.stack") { router.push(.boards) }
+                    Button("Watching", systemImage: "bell") { router.openForum(.watched) }
+                }
+            }.navigationTitle("Private library")
+        case .drafts:
+            List {
+                ForEach(DraftStore.shared.drafts) { draft in
+                    Button { router.composeRequest = ComposeRequest(draft: draft) } label: {
+                        VStack(alignment: .leading) {
+                            Text(draft.preview).lineLimit(3)
+                            Text(draft.savedAt, style: .relative).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }.navigationTitle("Drafts")
+            .overlay { if DraftStore.shared.drafts.isEmpty { ContentUnavailableView("No drafts", systemImage: "doc") } }
+        case .history: HistoryView()
+        }
+    }
+}
+
+struct VisitRow: View {
+    let item: Visit
+    @Environment(Router.self) private var router
+    var body: some View {
+        Button {
+            switch item.kind {
+            case .post, .video: router.push(.post(uri: item.target))
+            case .profile: router.push(.profile(actor: item.target))
+            case .link:
+                if let url = URL(string: item.target) { router.openBrowser(url: url, post: nil) }
+            }
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title).font(.subheadline.bold()).lineLimit(1)
+                    if !item.detail.isEmpty { Text(item.detail).lineLimit(2).font(.subheadline) }
+                    HStack {
+                        if let seconds = item.seconds {
+                            Text("Resume at \(seconds / 60):\(String(format: "%02d", seconds % 60))").foregroundStyle(.tint)
+                        }
+                        Text(item.date, style: .relative)
+                    }.font(.caption).foregroundStyle(.secondary)
+                }
+            } icon: { Image(systemName: item.symbol).foregroundStyle(.tint) }
+        }.buttonStyle(.plain)
+    }
+}
+
+private struct HistoryView: View {
+    @State private var log = ReadingLog.shared
+    @State private var query = ""
+    @State private var category = "All"
+    @State private var clearing = false
+    private let options = ["All", "Continue watching", "Posts", "Videos", "Profiles", "Links"]
+
+    var body: some View {
+        @Bindable var log = log
+        let rows = log.recent.filter { item in
+            (category == "All" || (category == "Continue watching" && item.seconds != nil)
+             || category.lowercased() == item.kind.rawValue + "s") &&
+            (query.isEmpty || (item.title + " " + item.detail).localizedCaseInsensitiveContains(query))
+        }
+        List {
+            Picker("Show", selection: $category) {
+                ForEach(options, id: \.self) { Text($0) }
+            }
+            if log.paused { Text("History is paused").foregroundStyle(.secondary) }
+            if rows.isEmpty { ContentUnavailableView("Nothing here yet", systemImage: "clock") }
+            ForEach(rows) { VisitRow(item: $0) }
+        }
+        .navigationTitle("Recently viewed")
+        .searchable(text: $query, prompt: "Search history")
+        .toolbar {
+            Menu("History settings", systemImage: "ellipsis.circle") {
+                Toggle("Pause history", isOn: $log.paused)
+                Button("Clear history", role: .destructive) { clearing = true }
+            }
+        }
+        .confirmationDialog("Clear history and playback positions for this account?", isPresented: $clearing, titleVisibility: .visible) {
+            Button("Clear history", role: .destructive) { log.clear() }
+        } message: { Text("Your saved posts and Hide read posts setting will stay the same.") }
+    }
+}

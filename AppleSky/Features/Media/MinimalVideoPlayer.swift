@@ -142,13 +142,30 @@ final class VideoPlayback {
         }
     }
 
-    func load(url: URL, autoplay: Bool) {
+    @ObservationIgnored private var tracked: PostView?
+    @ObservationIgnored private var owner: String?
+    @ObservationIgnored private var checkpoint = 0
+    @ObservationIgnored private var resume: Int?
+    @ObservationIgnored private var finished = false
+
+    private func savePosition() {
+        guard let tracked, ReadingLog.shared.owner == owner, !finished else { return }
+        ReadingLog.shared.progress(tracked, seconds: current, duration: duration)
+    }
+
+    func load(url: URL, autoplay: Bool, post: PostView? = nil) {
         let player = player(for: url)
         let existing = player.currentItem
         let matches = (existing?.asset as? AVURLAsset)?.url == url && existing?.status != .failed
         if !matches || configuredItem !== existing {
             captionsTask?.cancel()
             let item = (matches ? existing : nil) ?? VideoPlaybackManager.shared.makeItem(for: url)
+            savePosition()
+            tracked = post
+            owner = ReadingLog.shared.owner
+            finished = false
+            checkpoint = 0
+            resume = post.flatMap { ReadingLog.shared.paused ? nil : ReadingLog.shared.records["video" + $0.uri]?.seconds }
             current = 0
             duration = 0
             shortClipReplayed = false
@@ -208,6 +225,10 @@ final class VideoPlayback {
                     guard let self, let current = self.backingPlayer?.currentItem,
                           ObjectIdentifier(current) == observed, self.duration != seconds else { return }
                     self.duration = seconds
+                    if let resume = self.resume {
+                        self.resume = nil
+                        if self.current < 2, Double(resume) < seconds - 2 { self.seek(to: Double(resume)) }
+                    }
                 }
             }
         }
@@ -244,6 +265,10 @@ final class VideoPlayback {
                 Task { @MainActor in
                     guard let self, let currentItem = self.backingPlayer?.currentItem,
                           ObjectIdentifier(currentItem) == observed else { return }
+                    if let post = self.tracked, self.owner == ReadingLog.shared.owner {
+                        self.finished = true
+                        ReadingLog.shared.progress(post, seconds: self.duration, duration: self.duration)
+                    }
                     if self.endBehavior == .replay || (self.zoomed && self.endBehavior == .advance) {
                         self.replayFromStart()
                     } else if self.endBehavior == .advance, self.duration > 0,
@@ -269,7 +294,13 @@ final class VideoPlayback {
                     guard let self, self.configuredItem.map(ObjectIdentifier.init) == observed,
                           !self.scrubbing, !self.seekInFlight else { return }
                     let seconds = time.seconds
-                    if seconds.isFinite, self.current != seconds { self.current = seconds }
+                    if seconds.isFinite, self.current != seconds {
+                        self.current = seconds
+                        if self.tracked != nil && abs(Int(seconds) - self.checkpoint) >= 5 {
+                            self.checkpoint = Int(seconds)
+                            self.savePosition()
+                        }
+                    }
                 }
             }
         }
@@ -551,6 +582,7 @@ final class VideoPlayback {
     }
 
     func teardown() {
+        savePosition()
         removeObservers()
         scrubbing = false
         boosting = false
@@ -681,7 +713,7 @@ struct MinimalVideoPlayer: View {
                 video.prepareFirstFrame(url: url)
             case .play(let url):
                 ActiveVideo.shared.bind(video, url: url, post: post)
-                video.load(url: url, autoplay: autoplay)
+                video.load(url: url, autoplay: autoplay, post: post)
             }
         }
         .onDisappear {

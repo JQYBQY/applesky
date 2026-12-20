@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum ForumFilter: String, CaseIterable {
-    case all = "All", watched = "Watched", upvoted = "Upvoted", unread = "Unread", pinned = "Pinned"
+    case all = "Discover", watched = "Watching", upvoted = "Upvoted", unread = "Unread", pinned = "Pinned"
 }
 
 struct ForumFilterPicker: View {
@@ -11,7 +11,7 @@ struct ForumFilterPicker: View {
     var body: some View {
         Picker("Show threads", selection: $filter) {
             ForEach(discover ? ForumFilter.allCases : [.all, .unread, .pinned], id: \.self) { option in
-                Text(option.rawValue).tag(option)
+                Text(!discover && option == .all ? "All" : option.rawValue).tag(option)
             }
         }
     }
@@ -455,7 +455,7 @@ private struct ForumPane: View {
     @State private var discovery = ForumDiscovery()
     @State private var ballot = ForumBallot()
     @State private var community: String?
-    @State private var sort: ForumOrder = .mix
+    private var sort: ForumOrder { router.forumOrder }
     @State private var submitted = ""
     @State private var communitiesOpen = false
     @State private var communityAction: CommunityAction?
@@ -606,9 +606,14 @@ private struct ForumPane: View {
             } else {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
-                        Button { communitiesOpen = true } label: {
-                            Text(filter == .all ? "Communities" : filter.rawValue)
-                                .foregroundStyle(.primary)
+                        ForEach([ForumFilter.all, .watched, .unread], id: \.self) { choice in
+                            Button(choice.rawValue) { filter = choice }
+                                .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                                .tint(filter == choice ? Color.accentColor : Color.secondary)
+                            if choice == .all {
+                                Button("Communities") { communitiesOpen = true }
+                                    .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(Color.secondary)
+                            }
                         }
                         ForEach(watch.interests.joined, id: \.self) { tag in
                             Button { browse(tag) } label: {
@@ -633,22 +638,6 @@ private struct ForumPane: View {
         .padding(.horizontal, 12)
     }
 
-    private var orderMenu: some View {
-        Menu {
-            Picker("Sort discussions", selection: $sort) {
-                ForEach(ForumOrder.allCases, id: \.self) { option in
-                    Label(option.rawValue, systemImage: option.icon).tag(option)
-                }
-            }
-            Divider()
-            Button("How Forum works", systemImage: "info.circle") { explain = true }
-        } label: {
-            Image(systemName: sort.icon).frame(width: 44, height: 44)
-        }
-        .accessibilityLabel("Sort discussions")
-        .accessibilityValue(sort.rawValue)
-    }
-
     private var header: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -660,17 +649,10 @@ private struct ForumPane: View {
                 }.accessibilityLabel(searching ? "Close search" : "Search threads")
                 if loading || (exploring && discovery.busy) { ProgressView().controlSize(.small) }
                 Spacer()
-                if embedded {
-                    orderMenu
-                } else {
-                    Button { most.toggle() } label: {
-                        Image(systemName: most ? "trophy.fill" : "trophy").frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel(most ? "Show latest replies" : "Show most replies")
-                    .accessibilityAddTraits(most ? .isSelected : [])
-                }
                 Menu {
-                    if !embedded {
+                    if embedded {
+                        Button("How Forum works", systemImage: "info.circle") { explain = true }
+                    } else {
                         Picker("Sort by", selection: $most) {
                             Label("Latest replies", systemImage: "clock").tag(false)
                             Label("Most replies", systemImage: "trophy").tag(true)
@@ -680,9 +662,6 @@ private struct ForumPane: View {
                     Button("Mark all read", systemImage: "checkmark.circle") {
                         watch.markSeen(displayed.map(\.snapshot))
                     }.disabled(loading || !displayed.contains { watch.isUnread($0.id) })
-                    if embedded {
-                        Button("Watched Threads", systemImage: "bell") { router.push(.savedThreads) }
-                    }
                 } label: {
                     Image(systemName: "ellipsis").fontWeight(.semibold).frame(width: 44, height: 44)
                 }.accessibilityLabel(embedded ? "Forum tools" : "Watch list tools")
@@ -694,7 +673,7 @@ private struct ForumPane: View {
                         ForumFilterPicker(filter: $filter, discover: false)
                     } label: {
                         HStack(spacing: 5) {
-                            Text(filter.rawValue).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                            Text(filter == .all ? "All" : filter.rawValue).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
                             Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
                         }
                         .foregroundStyle(.primary).frame(minHeight: 44).contentShape(Rectangle())
@@ -795,6 +774,12 @@ private struct ForumPane: View {
             guard !voteRoots.isEmpty else { return }
             await ballot.refresh(voteRoots, watch: watch, session: session)
         }
+        .onChange(of: router.showCommunities && embedded && isActive, initial: true) {
+            if router.showCommunities && embedded && isActive {
+                communitiesOpen = true
+                router.showCommunities = false
+            }
+        }
         .sheet(isPresented: $communitiesOpen, onDismiss: {
             defer { communityAction = nil }
             guard session.forum === watch, let action = communityAction else { return }
@@ -811,7 +796,7 @@ private struct ForumPane: View {
             }
         }
         .alert("How Forum works", isPresented: $explain) { Button("OK") {} } message: {
-            Text("Mixed rotates watched threads, popular posts, joined hashtags, recent activity and older ideas. Revisit shows the oldest results first. Score is Bluesky likes minus public Coves downvotes. A lock marks an old private downvote. Open Thread highlights to find past solutions and projects, or watch the discussion to follow new replies.")
+            Text("Mixed rotates watched threads, popular posts, joined hashtags, recent activity and older ideas. Revisit shows the oldest results first. Score is Bluesky likes minus public Coves downvotes. A lock marks an old private downvote. Open a discussion’s category buttons to find past solutions and projects, or watch the discussion to follow new replies.")
         }
         .onChange(of: filter) { _, value in
             heldOrder = []

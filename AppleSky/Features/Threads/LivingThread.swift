@@ -74,7 +74,7 @@ struct ThreadContribution: Identifiable {
             }.first
             var kinds = Set<Kind>()
             for link in links {
-                if TangledProject(link) != nil { kinds.insert(.project) }
+                if TangledProject(link) != nil || (ThreadSource.path(link, hosts: ["github.com", "gitlab.com", "codeberg.org"])?.count ?? 0) >= 2 { kinds.insert(.project) }
                 else if LichenPage(link) != nil { kinds.insert(.wiki) }
                 else { kinds.insert(.resource) }
             }
@@ -99,7 +99,7 @@ struct LivingThread: View {
     let entries: [ThreadContribution]
     let jump: (String) -> Void
     let add: ((String) -> Void)?
-    @State private var kind: Kind?
+    @State var kind: Kind?
     @State private var query = ""
     @State private var oldest = false
     @State private var projectLink = ""

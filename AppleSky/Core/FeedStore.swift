@@ -172,7 +172,16 @@ final class FeedStore {
     }
 
     /// The feeds switched on for this store.
-    private var entries: [FeedMixEntry] { settings.activeFeeds(for: channel) }
+    private static let ideasID = "local:followed-ideas"
+    private var queries: [String] = []
+    private var entries: [FeedMixEntry] {
+        var result = settings.activeFeeds(for: channel)
+        if !queries.isEmpty {
+            let local = FeedSource(kind: .custom, label: "Your interests", uri: Self.ideasID)
+            result.append(FeedMixEntry(source: local, weight: DiscoveryLibrary.shared.prefs.strength))
+        }
+        return result
+    }
 
     private func key(_ source: FeedSource) -> String { source.id }
 
@@ -355,6 +364,8 @@ final class FeedStore {
         reachedEnd = false
         emptyRetryCount = 0
         bottomRetryPending = false
+        let library = DiscoveryLibrary.shared
+        queries = channel == .home && viewerDid != nil && viewerDid == library.viewer ? library.nextRotation() : []
         loadedMix = mixSignature
     }
 
@@ -427,7 +438,7 @@ final class FeedStore {
                     // a media-only filter instead of quietly shrinking.
                     pending[result.key, default: []] += filter(page.feed)
                     // No cursor, or a page with nothing in it, is the end of that source.
-                    if let cursor = page.cursor, cursor != cursors[result.key], !page.feed.isEmpty {
+                    if let cursor = page.cursor, cursor != cursors[result.key], !page.feed.isEmpty || result.key == Self.ideasID {
                         cursors[result.key] = cursor
                     } else {
                         exhausted.insert(result.key)
@@ -499,6 +510,14 @@ final class FeedStore {
     private func page(_ source: FeedSource, cursor: String?) async throws -> BskyAPI.FeedPage {
         guard isCurrentViewer else { throw CancellationError() }
         let limit = Self.fetchLimit
+        if source.id == Self.ideasID {
+            let index = Int(cursor ?? "") ?? 0
+            guard queries.indices.contains(index) else { return BskyAPI.FeedPage(cursor: nil, feed: []) }
+            let query = queries[index]
+            let next = index + 1 < queries.count ? String(index + 1) : nil
+            let matches = try await DiscoverySearch.posts(query, session: session, settings: settings)
+            return BskyAPI.FeedPage(cursor: next, feed: matches.map { FeedViewPost(post: $0) })
+        }
         if source.kind == .orbit {
             let ranked = try await OrbitTrending.load(session: session, settings: settings)
             let visible = OrbitTrending.visible(ranked, settings: settings)
@@ -543,7 +562,7 @@ final class FeedStore {
         var queues: [Queue] = entries.compactMap { entry in
             let id = key(entry.source)
             guard let posts = pending[id], !posts.isEmpty, keys.insert(id).inserted else { return nil }
-            return Queue(key: id, weight: Double(max(1, entry.weight)), posts: posts, score: served[id] ?? 0)
+            return Queue(key: id, weight: Double(max(1, entry.weight)) * (id == Self.ideasID ? 0.2 : 1), posts: posts, score: served[id] ?? 0)
         }
         var out: [FeedViewPost] = []
         out.reserveCapacity(Self.pageTarget)
@@ -874,6 +893,8 @@ final class FeedStore {
             if post.author.viewer?.muted == true || post.author.viewer?.blocking != nil { return false }
             // The eye panel's Posts and Content choices.
             if !settings.shows(post) { return false }
+            if channel == .home && viewerDid == DiscoveryLibrary.shared.viewer &&
+                DiscoveryLibrary.shared.excluded(post) { return false }
             // Skip previously read posts when the filter is enabled.
             if hideSeen && settings.hasSeen(post.uri) {
                 skippedReadPosts = true

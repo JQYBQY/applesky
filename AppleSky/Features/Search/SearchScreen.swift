@@ -100,6 +100,7 @@ struct SearchScreen: View {
 
     private var results: some View {
         VStack(spacing: 0) {
+            if session.isLoggedIn { SearchActions(query: query) }
             if !actors.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
@@ -170,6 +171,8 @@ struct SearchScreen: View {
 
     private var discover: some View {
         List {
+            if session.isLoggedIn { DiscoveryHub() }
+            Button("Recently viewed", systemImage: "clock.arrow.circlepath") { router.push(.library(.history)) }
             if !trends.isEmpty {
                 Section("Trending Topics") {
                     ForEach(trends.prefix(topicLimit)) { trend in
@@ -452,6 +455,7 @@ struct SearchResultsScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if session.isLoggedIn { SearchActions(query: tag.map { "#" + $0 } ?? query) }
             sortBar
             ZStack {
                 // Keep both panes alive so a swipe back to a loaded sort doesn't flash empty.

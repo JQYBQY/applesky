@@ -315,6 +315,7 @@ struct PostCardView: View {
         // Visibility changes only need the stable ID, never a reconciled post.
         let uri = item.post.uri
         settings.markSeen(uri)
+        ReadingLog.shared.post(item.post)
         session.viewedSubscription(uri)
         if !readHere { readHere = true }
     }
@@ -924,15 +925,51 @@ struct PostContextMenu: View {
             }
             Divider()
         }
-        if !grid {
+        if !compact {
             QuotePostButton(post: post, beforeLogin: beforeLogin)
         }
+        if session.isLoggedIn {
+            Menu("Discover", systemImage: "sparkles") {
+                Button("Follow topic", systemImage: "plus.circle") { router.followIdea(Interest.seed(post), literal: true) }
+                Button("More like this", systemImage: "hand.thumbsup") {
+                    let seed = Interest.seed(post)
+                    router.push(.library(.edit(Interest(name: seed, queries: [seed], frequency: 3))))
+                }
+                Menu("Less like this", systemImage: "hand.thumbsdown") {
+                    ForEach(Interest.unique([Interest.seed(post)] + post.text.split(whereSeparator: \.isWhitespace)
+                        .filter { $0.hasPrefix("#") }.map(String.init)), id: \.self) { term in
+                        Button("Hide “\(term)” from Home") {
+                            let library = DiscoveryLibrary.shared
+                            if !library.prefs.excluded.contains(term) { library.prefs.excluded.append(term); library.revision += 1 }
+                        }
+                    }
+                }
+            }
+        }
+        Menu("Explore", systemImage: "magnifyingglass") { exploration }
+        Menu("Post tools", systemImage: "wrench") {
+            if !post.text.isEmpty {
+                Button("Copy text", systemImage: "doc.on.doc") { UIPasteboard.general.string = post.text }
+                #if !targetEnvironment(macCatalyst)
+                Button("Translate", systemImage: "translate") { router.translationText = post.text }
+                #endif
+            }
+            Button { router.openInfo(post) } label: { Label("Post info", systemImage: "info.circle") }
+        }
+        external
+        if session.isLoggedIn {
+            Divider()
+            if post.author.did == session.activeDid { management }
+            else { Menu("Moderation", systemImage: "shield") { moderation } }
+        }
+    }
+
+    @ViewBuilder private var exploration: some View {
         Button {
             router.push(.quotes(uri: post.uri))
         } label: {
             Label("View quotes", systemImage: "text.quote")
         }
-        Button { router.openInfo(post) } label: { Label("Post info", systemImage: "info.circle") }
         FindRelatedButton(post: post)
         if let primary = linkURLs.first {
             Button {
@@ -966,6 +1003,9 @@ struct PostContextMenu: View {
                       systemImage: "magnifyingglass")
             }
         }
+    }
+
+    @ViewBuilder private var external: some View {
         if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
             if !grid && !compact {
                 Button("Share", systemImage: "square.and.arrow.up") {
@@ -973,66 +1013,63 @@ struct PostContextMenu: View {
                         owner: session.activeDid, version: session.generation)
                 }
             }
-            if !grid {
-                Button { UIPasteboard.general.url = url } label: { Label("Copy link", systemImage: "link") }
-            }
             Button("Open in Bluesky", systemImage: "safari") {
                 router.openBrowser(url: url, post: post)
             }
         }
-        if session.isLoggedIn {
-            Divider()
-            if post.author.did == session.activeDid {
-                Button {
-                    Task { await togglePin() }
-                } label: {
-                    Label(post.viewer?.pinned == true ? "Unpin from profile" : "Pin to profile",
-                          systemImage: post.viewer?.pinned == true ? "pin.slash" : "pin")
-                }
-                Button(role: .destructive) {
-                    Task {
-                        interactions.hide(post.uri)
-                        try? await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: post.uri) }
-                    }
-                } label: {
-                    Label("Delete post", systemImage: "trash")
-                }
-            } else {
-                Button {
-                    Task {
-                        let root = post.record?.reply?.root.uri ?? post.uri
-                        try? await session.withAuthRetry { t in try await BskyAPI.muteThread(t, root: root) }
-                    }
-                } label: {
-                    Label("Mute thread", systemImage: "speaker.slash")
-                }
-                Menu {
-                    ForEach([("Spam", "com.atproto.moderation.defs#reasonSpam"),
-                             ("Harassment", "com.atproto.moderation.defs#reasonRude"),
-                             ("Misleading", "com.atproto.moderation.defs#reasonMisleading"),
-                             ("Other", "com.atproto.moderation.defs#reasonOther")], id: \.0) { label, reason in
-                        Button(label) {
-                            Task { try? await session.withAuthRetry { t in
-                                try await BskyAPI.reportPost(t, uri: post.uri, cid: post.cid, reasonType: reason)
-                            } }
-                        }
-                    }
-                } label: {
-                    Label("Report post", systemImage: "flag")
-                }
-                Button(role: .destructive) {
-                    Task {
-                        interactions.hide(post.uri)
-                        interactions.matches.exclude(author: post.author.did)
-                        guard let did = session.activeDid else { return }
-                        _ = try? await session.withAuthRetry { t in
-                            try await BskyAPI.block(t, did: did, subject: post.author.did)
-                        }
-                    }
-                } label: {
-                    Label("Block @\(post.author.handle)", systemImage: "hand.raised")
+    }
+
+    @ViewBuilder private var management: some View {
+        Button {
+            Task { await togglePin() }
+        } label: {
+            Label(post.viewer?.pinned == true ? "Unpin from profile" : "Pin to profile",
+                  systemImage: post.viewer?.pinned == true ? "pin.slash" : "pin")
+        }
+        Button(role: .destructive) {
+            Task {
+                interactions.hide(post.uri)
+                try? await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: post.uri) }
+            }
+        } label: {
+            Label("Delete post", systemImage: "trash")
+        }
+    }
+
+    @ViewBuilder private var moderation: some View {
+        Button {
+            Task {
+                let root = post.record?.reply?.root.uri ?? post.uri
+                try? await session.withAuthRetry { t in try await BskyAPI.muteThread(t, root: root) }
+            }
+        } label: {
+            Label("Mute thread", systemImage: "speaker.slash")
+        }
+        Menu {
+            ForEach([("Spam", "com.atproto.moderation.defs#reasonSpam"),
+                     ("Harassment", "com.atproto.moderation.defs#reasonRude"),
+                     ("Misleading", "com.atproto.moderation.defs#reasonMisleading"),
+                     ("Other", "com.atproto.moderation.defs#reasonOther")], id: \.0) { label, reason in
+                Button(label) {
+                    Task { try? await session.withAuthRetry { t in
+                        try await BskyAPI.reportPost(t, uri: post.uri, cid: post.cid, reasonType: reason)
+                    } }
                 }
             }
+        } label: {
+            Label("Report post", systemImage: "flag")
+        }
+        Button(role: .destructive) {
+            Task {
+                interactions.hide(post.uri)
+                interactions.matches.exclude(author: post.author.did)
+                guard let did = session.activeDid else { return }
+                _ = try? await session.withAuthRetry { t in
+                    try await BskyAPI.block(t, did: did, subject: post.author.did)
+                }
+            }
+        } label: {
+            Label("Block @\(post.author.handle)", systemImage: "hand.raised")
         }
     }
 

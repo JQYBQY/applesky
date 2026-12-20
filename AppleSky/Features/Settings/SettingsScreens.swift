@@ -252,13 +252,13 @@ struct FeedManagerScreen: View {
             Section {
                 Picker("Section", selection: $channel) {
                     Text("Home").tag(FeedChannel.home)
-                    Text("Flow").tag(FeedChannel.onePost)
+                    Text("Reels").tag(FeedChannel.onePost)
                 }
                 .pickerStyle(.segmented)
             } footer: {
                 Text(channel == .home
                      ? "Home blends feeds into the masonry. Two feeds are 50/50 until you nudge one."
-                     : "Flow keeps its own feeds. Changes here stick across launches.")
+                     : "Reels keep its own feeds. Changes here stick across launches.")
             }
 
             Section("Mix") {

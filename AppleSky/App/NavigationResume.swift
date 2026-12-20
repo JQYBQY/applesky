@@ -66,7 +66,7 @@ enum SavedScreen: Codable, Equatable {
         case .bookmarks: self = .bookmarks
         case .notificationSettings: self = .notificationSettings
         case .translationSettings: self = .translationSettings
-        case .linkPosts, .appPasswords: return nil
+        case .linkPosts, .appPasswords, .library: return nil
         }
     }
 

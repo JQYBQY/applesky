@@ -40,9 +40,6 @@ struct BoardsScreen: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 4) {
                         if session.isLoggedIn {
-                            Button { router.push(.savedThreads) } label: {
-                                Image(systemName: "bell").frame(width: 44, height: 44)
-                            }.accessibilityLabel("Watched Threads")
                             Spacer(minLength: 0)
                             Button { creationPresented.wrappedValue = true } label: {
                                 Image(systemName: "plus").frame(width: 44, height: 44)
@@ -96,15 +93,8 @@ struct BoardsScreen: View {
 
     private var standalone: some View {
         boardContent
-        .navigationTitle("Boards")
+        .navigationTitle(isMine ? "Pins" : "Boards")
         .toolbar {
-            if isMine {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Watched Threads", systemImage: "bell") {
-                        router.push(.savedThreads)
-                    }
-                }
-            }
             if isMine && session.isLoggedIn {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("New board", systemImage: "plus") { showingNew = true }

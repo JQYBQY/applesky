@@ -1,4 +1,5 @@
 import SwiftUI
+import Translation
 
 /// Root tabs along an Instagram-style bottom bar: Home, Search, New post, Messages and
 /// your Profile. It's the system tab bar, so every screen — pushed ones included — insets its
@@ -37,6 +38,10 @@ struct RootView: View {
         .onChange(of: session.endedSession) { _, ended in
             if ended != nil { router.showingLogin = true }
         }
+        #if !targetEnvironment(macCatalyst)
+        .translationPresentation(isPresented: Binding(get: { router.translationText != nil },
+            set: { if !$0 { router.translationText = nil } }), text: router.translationText ?? "")
+        #endif
         .sheet(isPresented: $router.showingAccountPanel) { AccountPanel() }
         .sheet(isPresented: $router.showingAccountSwitcher) {
             AccountSwitcherSheet()

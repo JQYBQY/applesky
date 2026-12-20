@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Everything that can be pushed onto a navigation stack.
 enum Destination: Hashable {
+    case library(LibraryRoute)
     case post(uri: String, videos: ProfileVideoSource? = nil)
     case profile(actor: String, arrival: ProfileArrival? = nil)
     case tag(String)
@@ -43,6 +44,19 @@ final class Router {
     var tab: AppTab = .home
     var sidebar: SidebarItem? = .home
     var homePane: HomePane = .feed
+    var forumOrder = ForumOrder.mix
+    var forumRequest: UUID?
+    var forumSelection = ForumFilter.all
+    var showCommunities = false
+    func openForum(_ filter: ForumFilter, communities: Bool = false) {
+        tab = .home
+        sidebar = .home
+        homePath.removeAll()
+        homePane = .threads
+        forumSelection = filter
+        showCommunities = communities
+        forumRequest = UUID()
+    }
     var feedItem: String?
     var flowItem: String?
     @ObservationIgnored var pendingFeedItem: String?
@@ -124,6 +138,9 @@ final class Router {
         guard did != viewer else { return }
         NavigationResume.clear()
         viewer = did
+        forumRequest = nil
+        showCommunities = false
+        translationText = nil
         gridShareRequest = nil
         postEdit = nil
         gridShareDirectory.clear()
@@ -144,6 +161,7 @@ final class Router {
     }
 
     /// Sheets presented app-wide.
+    var translationText: String?
     var showingLogin = false
     /// The composer is one screen for everything — new posts, replies, quotes, drafts and
     /// anything shared in from another app. Non-nil means it's up.
@@ -187,6 +205,7 @@ final class Router {
 
     /// Open a web link inside the app, keeping the sharing post docked below it.
     func openBrowser(url: URL, post: PostView?) {
+        ReadingLog.shared.link(url)
         let request = BrowserRequest(url: url, post: post)
         // A sheet and a full-screen cover can't both come up from RootView in one turn.
         guard postInfoRequest != nil else {
@@ -271,6 +290,7 @@ struct DestinationView: View {
 
     var body: some View {
         switch destination {
+        case .library(let page): LibraryView(page: page)
         case .post(let uri, let videos):
             PostDetailScreen(uri: uri, compactHeader: PostSeed.shared.post(for: uri))
                 .environment(\.profileVideos, videos)

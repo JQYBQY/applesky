@@ -117,7 +117,7 @@ struct FeedScreen: View {
     private func content(topSpacing: CGFloat) -> some View {
         @Bindable var router = router
         let items = store.shownItems
-        let mixing = settings.isMixingFeeds()
+        let mixing = settings.isMixingFeeds() || !DiscoveryLibrary.shared.prefs.interests.isEmpty
         // Keep the pull gesture's scroll view mounted when the last visible
         // posts are filtered out locally, or SwiftUI cancels the network task.
         if store.isLoading && items.isEmpty && store.items.isEmpty && !store.refreshingPlaceholder {

@@ -62,6 +62,10 @@ struct HomePanePicker: View {
             } else {
                 Menu {
                     if pane == .threads {
+                        Picker("Sort discussions", selection: Binding(get: { router.forumOrder }, set: { router.forumOrder = $0 })) {
+                            ForEach(ForumOrder.allCases, id: \.self) { Label($0.rawValue, systemImage: $0.icon).tag($0) }
+                        }
+                        Divider()
                         ForumFilterPicker(filter: $forumFilter)
                     } else {
                         Button("New board", systemImage: "plus") { newBoard = true }

@@ -61,6 +61,7 @@ private struct ForumReader: View {
     @State private var request = UUID()
     @State private var lightbox: LightboxSelection?
     @State private var showingCollection = false
+    @State private var selectedKind: ThreadContributionKind?
     @State private var draft: String?
     @State private var destination: String?
 
@@ -118,7 +119,7 @@ private struct ForumReader: View {
                             NavigationStack {
                                 LivingThread(root: root, entries: ThreadContribution.collect(root: root.uri, posts: topic.posts.compactMap(visible)),
                                              jump: { destination = $0; showingCollection = false },
-                                             add: root.viewer?.replyDisabled == true ? nil : { text in draft = text; showingCollection = false })
+                                             add: root.viewer?.replyDisabled == true ? nil : { text in draft = text; showingCollection = false }, kind: selectedKind)
                                     .toolbar {
                                         ToolbarItem(placement: .confirmationAction) {
                                             Button("Done") { showingCollection = false }
@@ -174,18 +175,24 @@ private struct ForumReader: View {
                 }
             }
             .font(.subheadline.weight(.semibold))
-            Button { showingCollection = true } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "books.vertical.fill").font(.title3)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Thread highlights").font(.subheadline.bold())
-                        Text("Find solutions, updates and links shared in this discussion.").font(.caption).foregroundStyle(.secondary)
+            let highlights = ThreadContribution.collect(root: root.uri, posts: topic.posts.compactMap(visible))
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(ThreadContributionKind.allCases, id: \.self) { kind in
+                        let total = highlights.count { $0.categories.contains(kind) }
+                        if total > 0 {
+                            Button("\(total) \(total == 1 ? kind.rawValue : kind.title)", systemImage: kind.icon) {
+                                selectedKind = kind
+                                showingCollection = true
+                            }
+                        }
                     }
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption.bold())
-                }
-                .padding(12).background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-            }
+                    Button(highlights.isEmpty ? "Add a resource or solution" : "All highlights", systemImage: "books.vertical") {
+                        selectedKind = nil
+                        showingCollection = true
+                    }
+                }.buttonStyle(.bordered).buttonBorderShape(.capsule).font(.subheadline)
+            }.scrollIndicators(.hidden)
             .accessibilityIdentifier("forum-living-thread")
         }
         .padding(.horizontal, 6).padding(.vertical, 10)

@@ -241,6 +241,9 @@ struct PostDetailScreen: View {
         .onChange(of: focusedPost?.uri, initial: true) { _, viewed in
             if let viewed, viewed == uri { session.viewedSubscription(viewed) }
         }
+        .onChange(of: thread?.post?.uri, initial: true) {
+            if let post = thread?.post { ReadingLog.shared.post(post) }
+        }
         .task(id: uri) {
             let generation = session.generation
             // A quick round trip via the author should preserve the live thread

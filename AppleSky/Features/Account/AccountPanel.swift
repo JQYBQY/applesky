@@ -22,28 +22,16 @@ struct AccountToolbarButton: View {
     }
 }
 
-/// Sheet behind the avatar button: your profile, accounts, messages, settings, and
-/// a preview of recent notifications.
+/// Account switching and settings. Only Notifications acknowledges new activity.
 struct AccountPanel: View {
-    @Environment(AppSettings.self) private var settings
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
-
-    @State private var notificationGroups: [NotificationGroup] = []
-    @State private var subjects: [String: PostView] = [:]
-    @State private var loading = true
-    @State private var profile: ProfileViewDetailed?
-
-    private static let previewCount = 12
 
     var body: some View {
         NavigationStack {
             List {
                 accountSection
-                if session.isLoggedIn {
-                    notificationsSection
-                }
                 utilitySection
             }
             .listStyle(.insetGrouped)
@@ -52,7 +40,6 @@ struct AccountPanel: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
-            .task(id: session.activeDid) { await load() }
         }
         .presentationDetents([.medium, .large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
@@ -64,37 +51,15 @@ struct AccountPanel: View {
     private var accountSection: some View {
         if let account = session.active {
             Section {
-                Button {
-                    router.pushDismissingSheets(.profile(actor: account.did))
-                } label: {
-                    HStack(spacing: 12) {
-                        AvatarView(url: profile?.avatar ?? account.avatar, size: 48)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(profile?.name ?? account.handle)
-                                .font(.headline)
-                            Text("@\(account.handle)")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            Text("View profile")
-                                .font(.caption)
-                                .foregroundStyle(Color.accentColor)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.vertical, 4)
+                HStack {
+                    AvatarView(url: account.avatar, size: 36)
+                    Text("@\(account.handle)").font(.headline)
                 }
-                .buttonStyle(.plain)
 
                 if session.accounts.count > 1 {
                     ForEach(session.accounts.filter { $0.did != account.did }) { other in
                         Button {
-                            session.setActive(other.did)
-                            InteractionStore.shared.reset()
-                            BoardsStore.shared.reset()
-                            Task { await load() }
+                            session.switchAccount(to: other.did)
                         } label: {
                             HStack(spacing: 10) {
                                 AvatarView(url: other.avatar, size: 28)
@@ -119,53 +84,10 @@ struct AccountPanel: View {
         }
     }
 
-    // MARK: Recent notifications
-
-    @ViewBuilder
-    private var notificationsSection: some View {
-        Section {
-            if loading && notificationGroups.isEmpty {
-                HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
-            } else if notificationGroups.isEmpty {
-                Text("No notifications yet").foregroundStyle(.secondary)
-            } else {
-                NotificationRows(groups: notificationGroups, subjects: subjects, compact: true) {
-                    router.pushDismissingSheets($0)
-                }
-                Button {
-                    router.pushDismissingSheets(.notifications)
-                } label: {
-                    Label("See all notifications", systemImage: "bell")
-                        .font(.subheadline)
-                }
-            }
-        } header: {
-            Text("Recent notifications")
-        }
-    }
-
-    // MARK: Messages / settings
-
     private var utilitySection: some View {
         Section {
-            // Boards lost its tab when Home became the feed and its two panes.
-            Button {
-                router.pushDismissingSheets(.boards)
-            } label: {
-                Label("Boards", systemImage: "rectangle.stack")
-            }
-            Button {
-                router.pushDismissingSheets(.savedThreads)
-            } label: {
-                Label("Watched Threads", systemImage: "bell")
-            }
-            if session.isLoggedIn {
-                Button {
-                    router.pushDismissingSheets(.messages)
-                } label: {
-                    Label("Messages", systemImage: "bubble.left.and.bubble.right")
-                }
-            }
+            Button("Private library", systemImage: "books.vertical") { router.pushDismissingSheets(.library(.home)) }
+            Button("Pins", systemImage: "rectangle.stack") { router.pushDismissingSheets(.boards) }
             Button {
                 router.pushDismissingSheets(.settings)
             } label: {
@@ -177,7 +99,6 @@ struct AccountPanel: View {
                         await session.logout(did: did)
                         InteractionStore.shared.reset()
                         BoardsStore.shared.reset()
-                        await load()
                     }
                 } label: {
                     Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
@@ -199,31 +120,6 @@ struct AccountPanel: View {
         .buttonStyle(.plain)
     }
 
-    private func load() async {
-        notificationGroups = []
-        subjects = [:]
-        profile = nil
-        loading = false
-        guard let did = session.activeDid else { return }
-        loading = true
-        defer { if !Task.isCancelled { loading = false } }
-        let page = try? await session.withAuthRetry { t in
-            try await BskyAPI.notifications(t, limit: Self.previewCount)
-        }
-        guard !Task.isCancelled, session.activeDid == did else { return }
-        let notifications = Array((page?.notifications ?? []).prefix(Self.previewCount))
-        session.notificationReads.rememberSubscriptions(notifications, alreadySeen: settings.hasSeen)
-        notificationGroups = NotificationGroup.group(notifications, bundlePosts: true)
-        let posts = await session.notificationPreviews(for: notifications.filter { $0.reason != "subscribed-post" })
-        guard !Task.isCancelled, session.activeDid == did else { return }
-        for post in posts { subjects[post.uri] = post }
-        let account = try? await session.withAuthRetry { t in try await BskyAPI.profile(t, actor: did) }
-        guard !Task.isCancelled, session.activeDid == did else { return }
-        profile = account
-        // Opening the panel counts as seeing them, matching the notifications screen.
-        session.notificationReads.clearBadge()
-        try? await session.withAuthRetry { t in try await BskyAPI.updateSeenNotifications(t) }
-    }
 }
 
 extension SessionStore {

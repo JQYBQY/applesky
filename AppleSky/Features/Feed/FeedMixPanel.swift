@@ -1,13 +1,6 @@
 import SwiftUI
 
-/// The feed switcher, opened from the button at the top of the feed. It stays open while
-/// you use it (the button stays put behind it), and every feed is one fixed-size row: name
-/// centred, − and + on either side.
-///
-/// + switches a feed on at the same share as everything else already on — two feeds are
-/// 50/50, three are a third each — and pressing it again is what pushes one feed above the
-/// others. − walks it back and eventually switches it off. Tapping the name makes it the
-/// only feed. Each row shows the share it's actually getting.
+/// Keep precise blend controls one tap away from the feed list.
 struct FeedMixPanel: View {
     let feeds: [FeedSource]
     let onChange: () -> Void
@@ -23,12 +16,13 @@ struct FeedMixPanel: View {
     @Environment(AppSettings.self) private var settings
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
+    @State private var editing = false
     @State private var showingAddFeed = false
 
     private static let rowHeight: CGFloat = 46
     private static let rowSpacing: CGFloat = 6
     /// More feeds than fit can be reached by scrolling within the panel.
-    private static let maxVisibleRows = 6
+    private static let maxVisibleRows = 5
 
     private var listHeight: CGFloat {
         let rows = min(CGFloat(feeds.count), CGFloat(Self.maxVisibleRows))
@@ -38,10 +32,29 @@ struct FeedMixPanel: View {
     var body: some View {
         let shares = FeedShares(settings.activeFeeds(for: channel))
         VStack(spacing: 6) {
+            HStack {
+                Text("Your feeds").font(.headline)
+                Spacer()
+                Button(editing ? "Done" : "Edit mix") { editing.toggle() }
+            }.padding(.horizontal, 8).frame(minHeight: 36)
             ScrollView {
                 VStack(spacing: Self.rowSpacing) {
                     ForEach(feeds) { feed in
-                        row(feed, shares: shares)
+                        if editing { row(feed, shares: shares) }
+                        else {
+                            Button {
+                                settings.toggleFeed(feed, in: channel)
+                                onChange()
+                            } label: {
+                                HStack {
+                                    FeedBadge(source: feed, size: 22)
+                                    Text(feed.label).lineLimit(1).foregroundStyle(.primary)
+                                    Spacer()
+                                    if shares.share(feed) > 0 { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                                }.padding(.horizontal, 10).frame(height: Self.rowHeight).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            .accessibilityValue(shares.share(feed) > 0 ? "On" : "Off")
+                        }
                     }
                 }
             }
@@ -141,11 +154,17 @@ struct FeedMixPanel: View {
     private var extras: some View {
         VStack(spacing: 2) {
             if let openPane {
-                extraRow("Saved Boards", "rectangle.stack") { close(); openPane(.boards) }
-                HStack(spacing: 4) {
+                HStack(spacing: 0) {
+                    extraRow("Pins", "rectangle.stack") { close(); openPane(.boards) }
                     extraRow("Forum", "bubble.left.and.bubble.right") { close(); openPane(.threads) }
-                    extraRow("Flow", "play.rectangle") { close(); openPane(.immersive) }
+                    extraRow("Reels", "play.rectangle") { close(); openPane(.immersive) }
                 }
+            }
+            Divider()
+            if session.isLoggedIn && !onePostMode {
+                extraRow("Follow an idea", "sparkles") { close(); router.followIdea() }
+                extraRow("Tune Home", "slider.horizontal.3") { close(); router.push(.library(.interests)) }
+                Divider()
             }
             extraRow("Add a feed", "plus.circle") {
                 showingAddFeed = true
@@ -165,7 +184,7 @@ struct FeedMixPanel: View {
                 .font(.footnote)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: 32)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 5)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

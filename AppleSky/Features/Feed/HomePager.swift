@@ -27,6 +27,7 @@ struct HomePager: View {
     @State private var pane: HomePane? = .feed
     @State private var restoredPane = false
     @State private var feedPanel: FeedChannel?
+    @State private var paging = false
     @State private var forumFilter: ForumFilter = .all
     @State private var newBoard = false
     /// Which post one-post mode is on; re-synced to the feed each time you head there.
@@ -81,6 +82,19 @@ struct HomePager: View {
             .background(NoEdgeBounce(inFlow: current == .immersive))
         }
         .scrollTargetBehavior(.paging)
+        .onScrollPhaseChange { _, phase in paging = phase != .idle }
+        .overlay(alignment: .top) {
+            if paging {
+                HStack(spacing: 5) {
+                    ForEach(HomePane.allCases, id: \.self) { page in
+                        Capsule().fill(.primary.opacity(page == current ? 1 : 0.3))
+                            .frame(width: page == current ? 14 : 5, height: 5)
+                    }
+                }
+                .padding(7).background(.regularMaterial, in: Capsule()).padding(.top, 46)
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         // Four pages have no middle page. Put the first frame on Home, then restore by ID.
         .defaultScrollAnchor(UnitPoint(x: HomePane.feed.initialFraction, y: 0.5), for: .initialOffset)
         .scrollPosition(id: $pane, anchor: .center)
@@ -106,6 +120,9 @@ struct HomePager: View {
         }
         .onChange(of: canPrimeReels, initial: true) { _, ready in
             if ready, onePostStore == nil { reloadOnePostFeed() }
+        }
+        .onChange(of: DiscoveryLibrary.shared.revision) {
+            if let store { Task { await store.refresh() } }
         }
         .onChange(of: settings.nsfw) { reloadOnePostFeed() }
         .onChange(of: settings.hideSeen) { reloadOnePostFeed() }
@@ -145,6 +162,12 @@ struct HomePager: View {
         }
         // Tapping Home again: out of any pushed screen, back to the feed pane. The feed
         // itself scrolls to the top.
+        .onChange(of: router.forumRequest, initial: true) {
+            guard router.forumRequest != nil else { return }
+            forumFilter = router.forumSelection
+            move(to: .threads)
+            router.forumRequest = nil
+        }
         .onChange(of: router.homeRetapSignal) {
             router.homePath.removeAll()
             router.pendingFeedItem = nil

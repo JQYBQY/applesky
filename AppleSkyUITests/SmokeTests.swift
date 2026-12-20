@@ -72,10 +72,10 @@ final class SmokeTests: XCTestCase {
     func testBoardsReachableFromAccountPanel() {
         app.buttons["Profile"].firstMatch.tap()
         app.buttons["Account"].firstMatch.tap()
-        let boards = app.buttons["Boards"].firstMatch
+        let boards = app.buttons["Pins"].firstMatch
         XCTAssertTrue(boards.waitForExistence(timeout: 10), "Boards missing from the account panel")
         boards.tap()
-        XCTAssertTrue(app.navigationBars["Boards"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.navigationBars["Pins"].waitForExistence(timeout: 10),
                       "Boards should open from the account panel")
         // Guest: Boards prompts to sign in.
         XCTAssertTrue(app.staticTexts["Sign in to Bluesky"].waitForExistence(timeout: 5),
@@ -433,7 +433,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertGreaterThan(openedPostWatch.frame.midX, app.frame.width * 0.8)
         XCTAssertLessThan(openedPostWatch.frame.midY, more.frame.minY)
         more.tap()
-        XCTAssertTrue(app.buttons["Copy link"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Post tools"].firstMatch.waitForExistence(timeout: 5))
         let open = app.buttons["Open in Bluesky"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         open.tap()
@@ -503,7 +503,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertEqual(more.frame.midY, watch.frame.midY, accuracy: 2)
         XCTAssertGreaterThanOrEqual(more.frame.minX, watch.frame.maxX)
         more.tap()
-        XCTAssertTrue(app.buttons["Copy link"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Post tools"].firstMatch.waitForExistence(timeout: 5))
     }
 
     func testTimelineShareShowsCopyAndExportActionsInOneCompactRow() throws {
@@ -726,9 +726,9 @@ final class SmokeTests: XCTestCase {
         app.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(app.buttons.matching(identifier: "feed-card").firstMatch.waitForExistence(timeout: 30))
         app.swipeLeft()
-        let close = app.buttons["Close Flow"].firstMatch
+        let close = app.buttons["Close Reels"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 10),
-                      "Swiping left should land on Flow")
+                      "Swiping left should land on Reels")
         XCTAssertFalse(app.staticTexts["Nothing to show"].exists, "First entry must not flash the empty feed")
         XCTAssertTrue(app.buttons["Reply"].firstMatch.waitForExistence(timeout: 10))
         for label in ["Reply", "Repost", "Like", "Save to board", "Share"] {
@@ -755,7 +755,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 30))
         app.swipeLeft()
-        XCTAssertTrue(app.buttons["Close Flow"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Close Reels"].firstMatch.waitForExistence(timeout: 10))
         let expand = app.buttons["Full screen"].firstMatch
         guard expand.waitForExistence(timeout: 8) else { throw XCTSkip("First Flow post has no video") }
         let auto = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Autoplay'")).firstMatch
@@ -798,7 +798,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 30))
         app.swipeLeft()
-        let close = app.buttons["Close Flow"].firstMatch
+        let close = app.buttons["Close Reels"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 10))
         let speed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Playback speed'")).firstMatch
         guard speed.waitForExistence(timeout: 8) else { throw XCTSkip("No video on the first guest page") }
@@ -885,7 +885,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "feed-card").firstMatch.waitForExistence(timeout: 30),
                       "Guest feed did not load any cards")
         app.flick(left: true)
-        XCTAssertTrue(app.buttons["Close Flow"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.buttons["Close Reels"].waitForExistence(timeout: 10),
                       "First swipe should land on one-post mode")
 
         app.flick(left: true)
@@ -1010,7 +1010,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "feed-card").firstMatch.waitForExistence(timeout: 30),
                       "Guest feed did not load any cards")
         app.swipeLeft()
-        XCTAssertTrue(app.buttons["Close Flow"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.buttons["Close Reels"].waitForExistence(timeout: 10),
                       "Should be in one-post mode")
         let speed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Playback speed'")).firstMatch
         guard speed.waitForExistence(timeout: 8) else {
@@ -1024,7 +1024,7 @@ final class SmokeTests: XCTestCase {
         start.press(forDuration: 0.8, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
 
         XCTAssertTrue(speed.label.contains("2"), "Hold then drag down should lock 2× (was \(normal), now \(speed.label))")
-        XCTAssertTrue(app.buttons["Close Flow"].exists, "A hold must not also swipe away")
+        XCTAssertTrue(app.buttons["Close Reels"].exists, "A hold must not also swipe away")
     }
 
     /// Scrolling a profile carries the header away but the section strip stays pinned at the
@@ -1076,13 +1076,13 @@ final class SmokeTests: XCTestCase {
     }
 
     /// A multi-image post in one-post mode swipes through its images. Past the last image a left
-    /// swipe opens the author; back on the first, Close Flow returns to the feed.
+    /// swipe opens the author; back on the first, Close Reels returns to the feed.
     func testOnePostModeSwipesThroughImages() throws {
         app.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(app.buttons.matching(identifier: "feed-card").firstMatch.waitForExistence(timeout: 30),
                       "Guest feed did not load any cards")
         app.swipeLeft()
-        XCTAssertTrue(app.buttons["Close Flow"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.buttons["Close Reels"].waitForExistence(timeout: 10),
                       "Should be in one-post mode")
 
         // Page down until a post with more than one image comes up.
@@ -1131,7 +1131,7 @@ final class SmokeTests: XCTestCase {
                           "Should reach image \(n) of \(total)")
         }
         settle()
-        app.buttons["Close Flow"].tap()
+        app.buttons["Close Reels"].tap()
         XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 10))
     }
 
