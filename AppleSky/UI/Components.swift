@@ -344,51 +344,48 @@ struct QuickReplyBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 8) {
-                AvatarView(url: session.active?.avatar, size: 28)
-                HStack(spacing: 8) {
-                    TextField(isForum ? "Write a reply…" : "Write a comment…", text: $text, axis: .vertical)
-                        .focused($focused)
-                        .accessibilityLabel(isForum ? "Reply to \(post.author.name)" : "Write a comment")
-                        .disabled(isForum && busy)
-                        .lineLimit(1...4)
-                        .textFieldStyle(.plain)
-                    Button {
-                        router.compose(replyingTo: post, text: text, forum: isForum)
-                    } label: {
-                        Image(systemName: "photo.badge.plus")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
+            HStack(spacing: 8) {
+                TextField(isForum ? "Write a reply…" : "Write a comment…", text: $text, axis: .vertical)
+                    .focused($focused)
+                    .accessibilityLabel(isForum ? "Reply to \(post.author.name)" : "Write a comment")
                     .disabled(isForum && busy)
-                    .accessibilityLabel("Reply with media")
-                    Button {
-                        Task { await send() }
-                    } label: {
-                        Group {
-                            if busy {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.up.circle.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.45))
-                            }
-                        }
+                    .lineLimit(1...4)
+                    .textFieldStyle(.plain)
+                Button {
+                    router.compose(replyingTo: post, text: text, forum: isForum)
+                } label: {
+                    Image(systemName: "photo.badge.plus")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                         .frame(width: 28, height: 28)
                         .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .accessibilityLabel(needsReview ? "Review post breaks" : (isForum ? "Send reply" : "Send comment"))
                 }
-                .padding(.leading, 12)
-                .padding(.trailing, 4)
-                .padding(.vertical, 4)
-                .background(.quaternary.opacity(0.5), in: Capsule())
+                .buttonStyle(.plain)
+                .disabled(isForum && busy)
+                .accessibilityLabel("Reply with media")
+                Button {
+                    Task { await send() }
+                } label: {
+                    Group {
+                        if busy {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.45))
+                        }
+                    }
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel(needsReview ? "Review post breaks" : (isForum ? "Send reply" : "Send comment"))
             }
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+            .padding(.vertical, 4)
+            .background(.quaternary.opacity(0.5), in: Capsule())
             if needsReview {
                 Button("Review Bluesky post breaks", systemImage: "text.insert") {
                     router.compose(replyingTo: post, text: text, forum: true)

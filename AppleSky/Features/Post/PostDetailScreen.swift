@@ -557,77 +557,47 @@ struct PostDetailScreen: View {
     /// the field itself, so the whole thing is one target under a thumb.
     private func replyBar(_ post: PostView) -> some View {
         let canSend = !replyBusy && !replyText.trimmingCharacters(in: .whitespaces).isEmpty
-        return HStack(alignment: .center, spacing: 10) {
-            accountSwitcher
-            HStack(spacing: 10) {
-                TextField("Write a comment…", text: $replyText, axis: .vertical)
-                    .focused($replyFocused)
-                    .lineLimit(1...4)
-                    .textFieldStyle(.plain)
-                Button {
-                    router.compose(replyingTo: post, text: replyText)
-                    replyText = ""
-                    replyFocused = false
-                } label: {
-                    Image(systemName: "photo.badge.plus")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Reply with media")
-                Button {
-                    Task { await sendReply(to: post) }
-                } label: {
-                    Group {
-                        if replyBusy {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
-                        }
-                    }
+        return HStack(spacing: 10) {
+            TextField("Write a comment…", text: $replyText, axis: .vertical)
+                .focused($replyFocused)
+                .lineLimit(1...4)
+                .textFieldStyle(.plain)
+            Button {
+                router.compose(replyingTo: post, text: replyText)
+                replyText = ""
+                replyFocused = false
+            } label: {
+                Image(systemName: "photo.badge.plus")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                     .frame(width: 30, height: 30)
                     .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .accessibilityLabel("Send comment")
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 6)
-            .padding(.vertical, 5)
-            .glassEffect(in: Capsule())
-        }
-    }
-
-    /// Active account's avatar. Tap to pick which signed-in account the comment is posted as.
-    private var accountSwitcher: some View {
-        Menu {
-            ForEach(session.accounts) { account in
-                Button {
-                    if account.did != session.activeDid {
-                        session.switchAccount(to: account.did)
-                    }
-                } label: {
-                    if account.did == session.activeDid {
-                        Label("@\(account.handle)", systemImage: "checkmark")
+            .buttonStyle(.plain)
+            .accessibilityLabel("Reply with media")
+            Button {
+                Task { await sendReply(to: post) }
+            } label: {
+                Group {
+                    if replyBusy {
+                        ProgressView().controlSize(.small)
                     } else {
-                        Text("@\(account.handle)")
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
                     }
                 }
+                .frame(width: 30, height: 30)
+                .contentShape(Circle())
             }
-            Divider()
-            Button("Add account", systemImage: "plus") {
-                router.showingLogin = true
-            }
-        } label: {
-            AvatarView(url: session.active?.avatar, size: 36)
-                .accessibilityLabel(session.active.map { "Commenting as @\($0.handle). Switch account." }
-                                    ?? "Switch account")
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .accessibilityLabel("Send comment")
         }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 5)
+        .glassEffect(in: Capsule())
     }
 
     /// How the comments are ordered, right above them. Changing it re-sorts on the spot and,
