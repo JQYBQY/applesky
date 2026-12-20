@@ -15,6 +15,7 @@ struct DiscoveryHub: View {
     var body: some View {
         let q = selected.flatMap { interests.contains($0) ? $0 : nil } ?? interests.first
         Section {
+            Button("Catch Up", systemImage: "clock.badge.checkmark") { router.push(.library(.catchUp)) }
             Button("Follow an idea", systemImage: "sparkles") { router.followIdea() }
             Button("Tune Home", systemImage: "slider.horizontal.3") { router.push(.library(.interests)) }
             Button("Explore communities", systemImage: "person.3") { router.openForum(.all, communities: true) }

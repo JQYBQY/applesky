@@ -40,6 +40,8 @@ struct BoardsScreen: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 4) {
                         if session.isLoggedIn {
+                            Button("Smart boards", systemImage: "square.stack.3d.up") { router.push(.library(.boards)) }
+                                .labelStyle(.iconOnly).frame(width: 44, height: 44)
                             Spacer(minLength: 0)
                             Button { creationPresented.wrappedValue = true } label: {
                                 Image(systemName: "plus").frame(width: 44, height: 44)
@@ -228,6 +230,7 @@ struct BoardDetailScreen: View {
             if isMine, let board {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        Button("Private note", systemImage: "note.text") { router.push(.library(.note(board.uri, board.title))) }
                         Button("Rename", systemImage: "pencil") {
                             renameText = board.title
                             renaming = true

@@ -21,6 +21,7 @@ struct AppleSkyApp: App {
         let settings = AppSettings()
         PostSeed.shared.settings = settings
         settings.accountDid = session.active?.did
+        Notebook.shared.activate(session.activeDid)
         DiscoveryLibrary.shared.activate(session.activeDid)
         ReadingLog.shared.activate(session.activeDid)
         let router = Router()
@@ -46,6 +47,7 @@ struct AppleSkyApp: App {
                     await ImageLoader.shared.trimDisk()
                 }
                 .onChange(of: session.active?.did) { _, did in
+                    Notebook.shared.activate(did)
                     DiscoveryLibrary.shared.activate(did)
                     ReadingLog.shared.activate(did)
                     router.changeViewer(to: did)

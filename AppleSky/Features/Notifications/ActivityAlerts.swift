@@ -9,6 +9,7 @@ final class ActivityAlerts: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let identifier = "art.purplesky.applesky.activity"
     private let center = UNUserNotificationCenter.current()
     private let scheduler = BGTaskScheduler.shared
+    var reminderFor: String?
     var openFor: String?
 
     private func key(_ did: String) -> String { "localActivitySince." + did }
@@ -81,6 +82,10 @@ final class ActivityAlerts: NSObject, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                              didReceive response: UNNotificationResponse) async {
         let request = response.notification.request
+        if request.identifier.hasPrefix("AppleSky.reminder."), let did = request.content.userInfo["account"] as? String {
+            await MainActor.run { self.reminderFor = did }
+            return
+        }
         guard request.identifier == Self.identifier, let did = request.content.userInfo["account"] as? String else { return }
         await MainActor.run { self.openFor = did }
     }

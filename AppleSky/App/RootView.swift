@@ -47,6 +47,15 @@ struct RootView: View {
             AccountSwitcherSheet()
                 .presentationDetents([.medium, .large])
         }
+        .alert("Private library", isPresented: Binding(get: { Notebook.shared.message != nil || DiscoveryLibrary.shared.error != nil },
+            set: { if !$0 { Notebook.shared.message = nil; DiscoveryLibrary.shared.error = nil } })) {
+            Button("OK") {}
+        } message: { Text(Notebook.shared.message ?? DiscoveryLibrary.shared.error ?? "") }
+        .onChange(of: ActivityAlerts.shared.reminderFor, initial: true) { _, did in
+            guard let did else { return }
+            ActivityAlerts.shared.reminderFor = nil
+            if did == session.activeDid { router.push(.library(.reminders)) }
+        }
         .overlay(alignment: .top) { OfflineBanner() }
         .overlay { AccountSwitchFeedback(switchedTo: $switchedTo) }
         .onChange(of: ActivityAlerts.shared.openFor, initial: true) { _, did in

@@ -5,6 +5,8 @@ struct InterestEditor: View {
     @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
     @State private var idea: Interest
+    @State private var repository: String
+    @State private var people: String
     @State private var terms: String
     @State private var sample: [PostView] = []
     @State private var status = ""
@@ -14,6 +16,8 @@ struct InterestEditor: View {
 
     init(_ idea: Interest) {
         editing = DiscoveryLibrary.shared.prefs.interests.contains { $0.id == idea.id }
+        _repository = State(initialValue: idea.repository ?? "")
+        _people = State(initialValue: idea.contributors.joined(separator: ", "))
         _idea = State(initialValue: idea)
         _terms = State(initialValue: idea.queries.joined(separator: ", "))
     }
@@ -38,6 +42,23 @@ struct InterestEditor: View {
                 }
             } footer: {
                 Text("Separate searches with commas. Only the search terms are sent to Bluesky when previewing or finding matches.")
+            }
+            Section {
+                Toggle("Track as a project", isOn: $idea.project)
+                if idea.project {
+                    TextField("https://github.com/owner/repo", text: $repository)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    if !repository.isEmpty && normalizedRepository == nil { Text("Enter a public HTTPS repository URL.").foregroundStyle(.red) }
+                    TextField("Contributor handles, comma separated", text: $people)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    ForEach(idea.threads, id: \.self) { root in
+                        Button("Remove thread \(root.split(separator: "/").last ?? "")", role: .destructive) {
+                            idea.threads.removeAll { $0 == root }
+                        }
+                    }
+                }
+            } footer: {
+                if idea.project { Text("Catch Up checks recent posts by these contributors, GitHub releases, Tangled issues and pull requests, or Bluesky mentions for other repository links.") }
             }
             Section {
                 Button("Preview matches", systemImage: "magnifyingglass") {
@@ -70,12 +91,23 @@ struct InterestEditor: View {
         .onDisappear { previewTask?.cancel(); loading = false }
         .toolbar {
             Button(editing ? "Save" : "Follow") {
+                idea.repository = idea.project ? normalizedRepository : nil
+                idea.contributors = idea.project ? Interest.unique(people.replacingOccurrences(of: "@", with: "").components(separatedBy: ",")) : []
+                if !idea.project { idea.threads = [] }
                 idea.queries = searches
-                if idea.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { idea.name = searches[0] }
+                if idea.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { idea.name = searches.first ?? idea.repository ?? "Project" }
                 DiscoveryLibrary.shared.save(idea)
                 dismiss()
-            }.disabled(searches.isEmpty)
+            }.disabled((searches.isEmpty && (!idea.project || normalizedRepository == nil)) ||
+                        (idea.project && !repository.isEmpty && normalizedRepository == nil))
         }
+    }
+
+    private var normalizedRepository: String? {
+        guard let url = URL(string: repository), let host = url.host,
+              let parts = ThreadSource.path(url, hosts: ["github.com", "tangled.org", "tangled.sh", "gitlab.com", "codeberg.org"]), parts.count >= 2 else { return nil }
+        if host.hasPrefix("tangled") { return TangledProject(url)?.url.absoluteString }
+        return "https://" + host + "/" + parts.prefix(2).joined(separator: "/")
     }
 }
 

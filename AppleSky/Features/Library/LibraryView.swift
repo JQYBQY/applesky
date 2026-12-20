@@ -1,6 +1,8 @@
 import SwiftUI
 
 enum LibraryRoute: Hashable {
+    case boards, smart(UUID), notes, note(String, String), reminders
+    case catchUp
     case home, history, drafts, interests, edit(Interest)
 }
 
@@ -10,15 +12,26 @@ struct LibraryView: View {
 
     var body: some View {
         switch page {
+        case .boards: SmartBoardsView()
+        case .smart(let id): SmartBoardDetail(id: id)
+        case .notes: NotesList()
+        case .note(let id, let label): NoteEditor(id: id, label: label)
+        case .reminders: RemindersList()
+        case .catchUp: CatchUpView()
         case .interests: InterestList()
         case .edit(let idea): InterestEditor(idea)
         case .home:
             List {
                 Section("On this iPhone") {
                     Button("Recently viewed", systemImage: "clock.arrow.circlepath") { router.push(.library(.history)) }
+                    Button("Private notes", systemImage: "note.text") { router.push(.library(.notes)) }
+                    Button("Reminders", systemImage: "clock.badge") { router.push(.library(.reminders)) }
+                    Button("Smart boards", systemImage: "square.stack.3d.up") { router.push(.library(.boards)) }
                     Button("Drafts", systemImage: "doc.text") { router.push(.library(.drafts)) }
                 }
                 Section("Collections") {
+                    Button("Catch Up", systemImage: "clock.badge.checkmark") { router.push(.library(.catchUp)) }
+                    Button("Interests and projects", systemImage: "sparkles") { router.push(.library(.interests)) }
                     Button("Saved posts", systemImage: "bookmark") { router.push(.bookmarks) }
                     Button("Pins", systemImage: "rectangle.stack") { router.push(.boards) }
                     Button("Watching", systemImage: "bell") { router.openForum(.watched) }

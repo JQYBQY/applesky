@@ -44,6 +44,7 @@ struct Interest: Identifiable, Codable, Hashable, Sendable {
 
 struct Preferences: Codable, Sendable {
     var interests: [Interest] = []
+    var caughtUp: Date?
     var saved: [String] = []
     var excluded: [String] = []
     var mixIn = true

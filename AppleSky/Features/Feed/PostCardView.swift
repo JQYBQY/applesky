@@ -931,6 +931,24 @@ struct PostContextMenu: View {
         if session.isLoggedIn {
             Menu("Discover", systemImage: "sparkles") {
                 Button("Follow topic", systemImage: "plus.circle") { router.followIdea(Interest.seed(post), literal: true) }
+                Button("Track project", systemImage: "hammer") {
+                    let seed = Interest.seed(post)
+                    let link = ProjectLinks.inPost(post).first
+                    router.push(.library(.edit(Interest(name: link?.lastPathComponent ?? seed, queries: [seed],
+                        project: true, repository: link?.absoluteString, contributors: [post.author.handle], threads: [post.forumRoot]))))
+                }
+                let projects = DiscoveryLibrary.shared.prefs.interests.filter(\.project)
+                if !projects.isEmpty {
+                    Menu("Add discussion to project") {
+                        ForEach(projects) { project in
+                            Button(project.name) {
+                                var updated = project
+                                updated.threads = Interest.unique(project.threads + [post.forumRoot])
+                                DiscoveryLibrary.shared.save(updated)
+                            }.disabled(project.threads.contains(post.forumRoot))
+                        }
+                    }
+                }
                 Button("More like this", systemImage: "hand.thumbsup") {
                     let seed = Interest.seed(post)
                     router.push(.library(.edit(Interest(name: seed, queries: [seed], frequency: 3))))
@@ -943,6 +961,19 @@ struct PostContextMenu: View {
                             if !library.prefs.excluded.contains(term) { library.prefs.excluded.append(term); library.revision += 1 }
                         }
                     }
+                }
+            }
+        }
+        if session.isLoggedIn {
+            Menu("Save", systemImage: "bookmark") {
+                Button(bookmarked ? "Remove from saved posts" : "Save post", systemImage: "bookmark") {
+                    Task { await toggleBookmark() }
+                }
+                Button("Private note", systemImage: "note.text") { router.push(.library(.note(post.uri, "@" + post.author.handle))) }
+                Menu("Remind me", systemImage: "clock") {
+                    Button("Tomorrow") { remind(days: 1) }
+                    Button("Next week") { remind(days: 7) }
+                    Button("When the thread gets a reply") { remind(days: nil) }
                 }
             }
         }
@@ -1073,6 +1104,13 @@ struct PostContextMenu: View {
         }
     }
 
+    private func remind(days: Int?) {
+        let due = days.flatMap { Calendar.current.date(byAdding: .day, value: $0, to: Date()) }
+        let reminder = PostReminder(item: .entry(post), root: post.forumRoot, due: due)
+        let did = session.activeDid
+        Task { if did == Notebook.shared.owner { await Notebook.shared.schedule(reminder) } }
+    }
+
     /// Bluesky's private bookmark, which is a server-side flag rather than a record — so
     /// the only local state to keep is whether this session has flipped it.
     private var bookmarked: Bool { bookmarkOverride ?? (post.viewer?.bookmarked == true) }
@@ -1090,6 +1128,7 @@ struct PostContextMenu: View {
             }
         } catch {
             bookmarkOverride = !next
+            Notebook.shared.message = "Couldn’t update saved posts. Try again."
         }
     }
 

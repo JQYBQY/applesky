@@ -1001,6 +1001,7 @@ private struct ForumPane: View {
                               summary.activity.ids.contains(p.uri) else { return nil }
                         return p.uri
                     })
+                    Notebook.shared.receivedReply(root: root, date: summary.activity.date, viewer: session.activeDid)
                     watch.receive(summary.activity, for: ticket, ownIDs: ownIDs)
                     guard let snapshot = watch.snapshot(ticket) else { continue }
                     let thread = SavedThread(root: post, summary: summary)

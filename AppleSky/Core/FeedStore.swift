@@ -233,6 +233,7 @@ final class FeedStore {
                 items = page
                 itemsMix = mixSignature
             }
+            if !Notebook.shared.data.boards.isEmpty { Notebook.shared.collect(page.map(\.post), for: viewerDid) }
             InteractionStore.shared.reconcile(with: page.lazy.map(\.post))
             if !settings.textOnly { prefetchMedia(page) }
         } catch {
@@ -279,6 +280,7 @@ final class FeedStore {
             let page = try await loadPage(gen)
             guard gen == generation else { return }
             appendPage(page)
+            if !Notebook.shared.data.boards.isEmpty { Notebook.shared.collect(page.map(\.post), for: viewerDid) }
             if page.isEmpty && !pageInterrupted {
                 // Nothing arrived and the feed isn't over: the bottom sentinel won't fire
                 // again by itself, so take another swing at it ourselves.
