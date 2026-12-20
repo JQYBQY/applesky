@@ -333,6 +333,7 @@ private struct ForumMedia: View {
                                     .frame(width: width, height: proxy.size.height)
                                     .background(.secondary.opacity(0.08))
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .feedPinch(item, blurred: blurred, fit: true)
                                     .id(position)
                             }
                         }
@@ -383,6 +384,7 @@ private struct ForumMedia: View {
                         }
                     }
                     .frame(width: proxy.size.width, height: proxy.size.height)
+                    .feedPinch(item, blurred: blurred, fit: true)
                 }
             }
             .clipped()

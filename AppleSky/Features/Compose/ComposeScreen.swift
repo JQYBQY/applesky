@@ -602,8 +602,12 @@ struct ComposeScreen: View {
 
     private func progressBar(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(message).font(.caption2).foregroundStyle(.secondary)
-            ProgressView(value: uploadProgress)
+            HStack(spacing: 8) {
+                if posting { SendingIndicator() }
+                else { ProgressView().controlSize(.small) }
+                Text(message).font(.subheadline.weight(.medium))
+            }
+            if uploadProgress > 0 { ProgressView(value: uploadProgress) }
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 4)
@@ -961,6 +965,8 @@ struct ComposeScreen: View {
             publishingAccount = did
         }
         posting = true
+        uploadProgress = 0
+        busyMessage = request.replyingTo == nil ? "Publishing post…" : "Sending reply…"
         defer { posting = false; busyMessage = nil }
         error = nil
 
@@ -1099,7 +1105,11 @@ struct ComposeScreen: View {
         let res = try await session.withAuthRetry { [record] t in
             try await BskyAPI.createRecord(t, repo: did, collection: "app.bsky.feed.post", record: .object(record))
         }
-        return StrongRef(uri: res.uri, cid: res.cid)
+        let ref = StrongRef(uri: res.uri, cid: res.cid)
+        if let author = session.active, author.did == did {
+            session.liveReplies.confirm(ref, record: record, author: author)
+        }
+        return ref
     }
 
     /// Exactly one of images / video / external, per the lexicon.
@@ -1111,7 +1121,8 @@ struct ComposeScreen: View {
                                                     filename: video.url.lastPathComponent) { p in
                 uploadProgress = p
             }
-            busyMessage = nil
+            busyMessage = request.replyingTo == nil ? "Publishing post…" : "Sending reply…"
+            uploadProgress = 0
             var embed: [String: JSONValue] = [
                 "$type": .string("app.bsky.embed.video"),
                 "video": blob,
@@ -1145,7 +1156,8 @@ struct ComposeScreen: View {
                 blobs.append((blob, img))
                 uploadProgress = Double(i + 1) / Double(images.count)
             }
-            busyMessage = nil
+            busyMessage = request.replyingTo == nil ? "Publishing post…" : "Sending reply…"
+            uploadProgress = 0
 
             func ratio(_ img: ComposeImage) -> JSONValue {
                 let w = max(Int(img.pixelSize.width), 1)

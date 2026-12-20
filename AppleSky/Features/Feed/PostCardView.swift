@@ -75,6 +75,7 @@ struct PostCardView: View {
     @State private var readHere = false
     @State private var lightbox: LightboxSelection?
     @State private var zoomFrame = PostZoomFrame()
+    @Environment(\.zoomNamespace) private var cardNamespace
     @Namespace private var videoZoom
     @State private var commentsFor: PostView?
     @State private var artPage: Int? = 0
@@ -279,7 +280,13 @@ struct PostCardView: View {
                 } else if usesListLayout {
                     listRow
                 } else {
-                    cardLabel
+                    Group {
+                        if let cardNamespace {
+                            cardLabel.matchedTransitionSource(id: zoomFrame.cardID, in: cardNamespace) { source in
+                                source.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                        } else { cardLabel }
+                    }
                         .contentShape(Rectangle())
                         .onTapGesture(perform: openPost)
                         .accessibilityIdentifier("feed-card")
@@ -322,7 +329,7 @@ struct PostCardView: View {
 
     private func openPost() {
         markRead()
-        zoomFrame.capture(post.uri)
+        zoomFrame.capture(post.uri, direct: cardNamespace != nil && !usesListLayout && !usesArtLayout)
         router.open(post, videos: profileVideos)
     }
 
@@ -537,6 +544,7 @@ struct PostCardView: View {
         }
         .frame(width: width, height: height)
         .clipped().contentShape(Rectangle())
+        .feedPinch(image, blurred: blurred, fit: true)
         .postVideoSource(image.isVideo, index: index, in: videoZoom)
         .onTapGesture { openPreview(image, at: index) }
         .doubleTapToLike(post, enabled: !blurred)
@@ -780,6 +788,7 @@ struct PostCardView: View {
         // Preview videos lead to the conversation. Images still open the gallery.
         listMediaItem(item, index: index, of: count, width: width, height: height)
             .contentShape(Rectangle())
+            .feedPinch(item, blurred: blurred)
             .postVideoSource(item.isVideo, index: index, in: videoZoom)
             .onTapGesture { openPreview(item, at: index) }
             .doubleTapToLike(post, enabled: !blurred)
@@ -818,6 +827,7 @@ struct PostCardView: View {
                 .frame(width: width, height: Self.height(aspect: item.aspect, width: width))
                 .clipped()
                 .contentShape(Rectangle())
+                .feedPinch(item, blurred: blurred)
                 .onTapGesture { openPreview(item, at: i) }
             }
         }

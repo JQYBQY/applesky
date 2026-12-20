@@ -13,6 +13,7 @@ final class PostZoomAnchors {
     /// Only a pinned source needs to redraw the stack.
     @ObservationIgnored private(set) var frames: [String: CGRect] = [:]
     @ObservationIgnored private var frameOrder: [String] = []
+    @ObservationIgnored var cardSources: [String: UUID] = [:]
     private var pinnedFrameRevision = 0
     /// Posts currently on a navigation path (or still finishing their dismiss zoom).
     private(set) var pinned: Set<String> = []
@@ -72,6 +73,7 @@ final class PostZoomAnchors {
             unpinTasks[uri] = nil
             // Drop the frame once nothing needs it — otherwise pinned→unpinned entries
             // linger in `frames` after falling out of the LRU window.
+            cardSources[uri] = nil
             frames.removeValue(forKey: uri)
             frameOrder.removeAll { $0 == uri }
         }
@@ -120,7 +122,7 @@ struct ZoomNavigationStack<Root: View>: View {
                 .navigationDestination(for: Destination.self) { destination in
                     DestinationView(destination: destination)
                         .environment(\.zoomNamespace, zoom)
-                        .modifier(PostZoomIfPost(destination: destination, rootItem: rootItem))
+                        .modifier(PostZoomIfPost(destination: destination, rootItem: rootItem, zoom: zoom))
                 }
         }
         .modifier(ProfileSlideLayer(path: path))
@@ -163,9 +165,11 @@ extension View {
 /// This also disambiguates a post shown more than once in the same feed.
 @MainActor
 final class PostZoomFrame {
+    let cardID = UUID()
     weak var view: UIView?
 
-    func capture(_ uri: String) {
+    func capture(_ uri: String, direct: Bool = false) {
+        PostZoomAnchors.shared.cardSources[uri] = direct ? cardID : nil
         guard let view, let window = view.window else { return }
         PostZoomAnchors.shared.report(uri, frame: view.convert(view.bounds, to: window))
     }
@@ -187,11 +191,13 @@ private struct PostZoomProbe: UIViewRepresentable {
 private struct PostZoomIfPost: ViewModifier {
     let destination: Destination
     let rootItem: SidebarItem
-    @Environment(\.zoomNamespace) private var zoom
+    let zoom: Namespace.ID
     private var anchors = PostZoomAnchors.shared
 
     func body(content: Content) -> some View {
-        if case .post(let uri, _) = destination, let zoom, anchors.hasFrame(for: uri) {
+        if case .post(let uri, _) = destination, let id = anchors.cardSources[uri] {
+            content.navigationTransition(.zoom(sourceID: id, in: zoom))
+        } else if case .post(let uri, _) = destination, anchors.hasFrame(for: uri) {
             content.navigationTransition(.zoom(sourceID: uri, in: zoom))
         } else {
             content.background {

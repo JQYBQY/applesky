@@ -204,7 +204,8 @@ struct EditHistorySheet: View {
         NavigationStack {
             Group {
                 if !versions.isEmpty {
-                    List(versions, id: \.cid) { version in
+                    List(versions.indices, id: \.self) { i in
+                        let version = versions[i]
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 AvatarView(url: version.author.avatar, size: 32)
@@ -215,17 +216,21 @@ struct EditHistorySheet: View {
                             if let date = (version.editedAt ?? version.indexedAt).flatMap(parseISODate) {
                                 Text(date.formatted(date: .abbreviated, time: .standard)).font(.caption).foregroundStyle(.secondary)
                             }
-                            Text(verbatim: version.text).textSelection(.enabled)
-                            if let languages = version.record?.langs, !languages.isEmpty {
-                                Text(languages.joined(separator: ", ")).font(.caption)
-                            }
-                            if let labels = version.record?.labels?.values, !labels.isEmpty {
-                                Text(labels.map(\.val).joined(separator: ", ")).font(.caption)
-                            }
-                            let items = PostMedia.from(version)?.items ?? []
-                            ForEach(items.indices, id: \.self) { index in
-                                if let alt = items[index].alt, !alt.isEmpty {
-                                    Text("Alt \(index + 1) · \(alt)").font(.footnote).foregroundStyle(.secondary)
+                            if i + 1 < versions.count {
+                                EditComparison(previous: versions[i + 1], current: version)
+                            } else {
+                                Text(verbatim: version.text).textSelection(.enabled)
+                                if let languages = version.record?.langs, !languages.isEmpty {
+                                    Text(languages.joined(separator: ", ")).font(.caption)
+                                }
+                                if let labels = version.record?.labels?.values, !labels.isEmpty {
+                                    Text(labels.map(\.val).joined(separator: ", ")).font(.caption)
+                                }
+                                let items = PostMedia.from(version)?.items ?? []
+                                ForEach(items.indices, id: \.self) { index in
+                                    if let alt = items[index].alt, !alt.isEmpty {
+                                        Text("Alt \(index + 1) · \(alt)").font(.footnote).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                             HStack {
@@ -252,7 +257,11 @@ struct EditHistorySheet: View {
             let result = try await session.withAuthRetry { [post] t in
                 try await BskyAPI.versions(t, uri: post.uri)
             }
-            if !Task.isCancelled { versions = result }
+            if !Task.isCancelled {
+                versions = result.sorted {
+                    ($0.editedAt.flatMap(parseISODate) ?? .distantPast) > ($1.editedAt.flatMap(parseISODate) ?? .distantPast)
+                }
+            }
         } catch {
             if !Task.isCancelled { self.error = friendlyError(error) }
         }

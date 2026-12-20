@@ -175,7 +175,14 @@ struct PostDetailScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
+    @Environment(\.dismiss) private var dismiss
     @State private var thread: ThreadView?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var incoming: ThreadView?
+    @State private var unread = Set<String>()
+    @State private var revealReply: String?
+    @State private var sendFailure: String?
+    @State private var revision = 0
     @State private var lastVisit: (uri: String, generation: Int, at: ContinuousClock.Instant)?
     @State private var error: String?
     @State private var replyText = ""
@@ -244,6 +251,43 @@ struct PostDetailScreen: View {
         .onChange(of: thread?.post?.uri, initial: true) {
             if let post = thread?.post { ReadingLog.shared.post(post) }
         }
+        .task(id: scenePhase == .active && !drawerMoving ? "\(uri)-\(session.generation)" : nil) {
+            guard scenePhase == .active, !drawerMoving else { return }
+            await monitorReplies()
+        }
+        .task(id: session.liveReplies.published?.uri) {
+            guard let reply = session.liveReplies.published, reply.record?.embed != nil,
+                  let parent = reply.record?.reply?.parent.uri,
+                  parent == uri || thread.map({ LiveReplies.ids($0).contains(parent) }) == true else { return }
+            let generation = session.generation
+            // Fetch just the newly indexed child to replace its temporary media label.
+            for delay in [1, 2, 5] {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard generation == session.generation, !Task.isCancelled else { return }
+                guard let indexed = try? await session.withAuthRetry({ t in
+                    try await BskyAPI.posts(t, uris: [reply.uri]).first
+                }), indexed.uri == reply.uri, indexed.cid == reply.cid, indexed.embed != nil,
+                   !Task.isCancelled, generation == session.generation, let thread else { continue }
+                self.thread = LiveReplies.inserting(indexed, into: thread, replacingPreview: true)
+                if let incoming { self.incoming = LiveReplies.inserting(indexed, into: incoming, replacingPreview: true) }
+                break
+            }
+        }
+        .onChange(of: session.liveReplies.published?.uri) {
+            guard let reply = session.liveReplies.published, let post = focusedPost,
+                  let ref = reply.record?.reply else { return }
+            let base = thread ?? ThreadView()
+            if thread == nil { base.post = post }
+            let updated = session.liveReplies.merging(into: base, serverSnapshot: false)
+            guard updated !== base else { return }
+            thread = updated
+            if let incoming { self.incoming = session.liveReplies.merging(into: incoming, serverSnapshot: false) }
+            collapsed.remove(ref.parent.uri)
+            revealReply = reply.uri
+        }
+        .alert("Couldn’t send reply", isPresented: Binding(get: { sendFailure != nil }, set: { if !$0 { sendFailure = nil } })) {
+            Button("OK") { sendFailure = nil }
+        } message: { Text(sendFailure ?? "") }
         .task(id: uri) {
             let generation = session.generation
             // A quick round trip via the author should preserve the live thread
@@ -307,7 +351,10 @@ struct PostDetailScreen: View {
             if thread == nil, !commentsOnly, fetched.parent != nil, !readingPosition.isPositionedByUser {
                 readingPosition.scrollTo(id: "main", anchor: .top)
             }
-            thread = fetched
+            revision &+= 1
+            incoming = nil
+            unread.removeAll()
+            thread = session.liveReplies.merging(into: fetched)
             // Fresh viewer state: drop any optimistic like/repost the server has already
             // answered, and any whose write never landed.
             var fresh = fetched.earlierPosts
@@ -317,6 +364,72 @@ struct PostDetailScreen: View {
         } catch {
             self.error = friendlyError(error)
         }
+    }
+
+    // Only fetch while this thread is visible. Stage new rows separately so
+    // sorting and variable-height media cannot displace a reader mid-scroll.
+    private func monitorReplies() async {
+        let generation = session.generation
+        var delay = 16
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard !Task.isCancelled, generation == session.generation else { return }
+            guard thread != nil, NetworkMonitor.shared.isOnline else { continue }
+            let start = revision
+            do {
+                let fetched = try await session.withAuthRetry { [uri] t in
+                    try await BskyAPI.thread(t, uri: uri, parentHeight: 0)
+                }
+                guard !Task.isCancelled, generation == session.generation, start == revision,
+                      let thread, fetched.post?.uri == uri else { continue }
+                delay = 16
+                fetched.parent = thread.parent
+                let updated = session.liveReplies.merging(into: fetched)
+                let known = LiveReplies.ids(thread)
+                let returned = LiveReplies.ids(updated)
+                let added = returned.subtracting(known)
+                if !added.isEmpty, let post = thread.post {
+                    let root = post.record?.reply?.root.uri ?? post.uri
+                    if let owner = ATUri(root)?.did {
+                        let record = await BskyAPI.threadgateRecord(session.transport, did: owner, postUri: root)
+                        guard !Task.isCancelled, generation == session.generation, start == revision, self.thread === thread else { continue }
+                        hiddenReplies = Set(record.hiddenReplies)
+                    }
+                }
+                let candidates = added.isEmpty ? [] : replyCacheRows(updated).filter { row in
+                    guard let post = row.node.post else { return false }
+                    return added.contains(post.uri) && !settings.hidesAsNsfw(post) &&
+                        post.author.viewer?.muted != true && post.author.viewer?.blocking == nil
+                }
+                unread = Set(candidates.compactMap { $0.node.post?.uri })
+                incoming = unread.isEmpty ? nil : updated
+                if unread.isEmpty, needsHydration(thread), known.isSubset(of: returned) { self.thread = updated }
+            } catch {
+                delay = min(delay * 2, 120)
+            }
+        }
+    }
+
+    private func needsHydration(_ node: ThreadView) -> Bool {
+        if let post = node.post, post.author.did == session.activeDid,
+           post.record?.embed != nil, post.embed == nil, post.viewer == nil { return true }
+        return node.replies?.contains(where: needsHydration) == true
+    }
+
+    private func replyCacheRows(_ snapshot: ThreadView) -> [ThreadReplyLayout.Row] {
+        ThreadReplyLayout.Cache().layout(for: snapshot, options: .init(
+            sort: threadSort, hidden: interactions.hiddenURIs, hiddenByOwner: hiddenReplies,
+            showingHidden: showingHidden, collapsed: collapsed)).rows
+    }
+
+    private func showIncoming() {
+        guard let incoming else { return }
+        revealReply = replyCacheRows(incoming).first(where: { unread.contains($0.node.post?.uri ?? "") })?.node.post?.uri
+        thread = incoming
+        interactions.reconcileReplies(in: incoming)
+        self.incoming = nil
+        unread.removeAll()
+        revision &+= 1
     }
 
     // MARK: Layout
@@ -367,7 +480,7 @@ struct PostDetailScreen: View {
                             Divider()
                             if let layout {
                                 commentSortRow
-                                replies(layout)
+                                replies(layout, jump: videoJump(for: focused, proxy: proxy))
                             } else if let error {
                                 ErrorRetryView(message: error) { await load() }
                             } else {
@@ -401,12 +514,54 @@ struct PostDetailScreen: View {
                         nextTopCommentButton(ids: topIds, proxy: proxy)
                     }
                 }
+                .overlay(alignment: .top) {
+                    if !unread.isEmpty {
+                        ReplyUpdatesButton(count: unread.count, show: showIncoming)
+                    }
+                }
+                .task(id: revealReply) {
+                    guard let target = revealReply,
+                          let row = layout?.rows.first(where: { $0.node.post?.uri == target }) else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(row.id, anchor: .center) }
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    revealReply = nil
+                }
                 .onChange(of: uri) { _, _ in
                     jumps.reset()
                     readingPosition = ScrollPosition(id: "main", anchor: .top)
                 }
                 .onChange(of: threadSort) { jumps.resumeManualScroll() }
                 .onChange(of: topIds) { _, ids in jumps.retain(ids) }
+            }
+        }
+    }
+
+    private func videoJump(for post: PostView?, proxy: ScrollViewProxy) -> ((Double) -> Void)? {
+        guard let post, !settings.textOnly, !settings.hidesAsNsfw(post),
+              !(settings.nsfw == .blurred && ContentLabels.isNsfw(post)),
+              PostMedia.from(post)?.items.first?.playlistURL != nil else { return nil }
+        return { seconds in
+            replyFocused = false
+            let active = ActiveVideo.shared
+            if commentsOnly {
+                if active.post?.uri == post.uri {
+                    active.jump(to: seconds, uri: post.uri)
+                    dismiss()
+                } else {
+                    active.jump(to: seconds, uri: post.uri, onNextLoad: true)
+                    router.open(post)
+                }
+            } else {
+                active.jump(to: seconds, uri: post.uri)
+                proxy.scrollTo("main", anchor: .top)
+                Task { @MainActor in
+                    await Task.yield()
+                    withAnimation(reduceMotion ? nil : .snappy) {
+                        proxy.scrollTo("movie-" + post.uri, anchor: .center)
+                    }
+                }
             }
         }
     }
@@ -446,7 +601,7 @@ struct PostDetailScreen: View {
     }
 
     @ViewBuilder
-    private func replies(_ layout: ThreadReplyLayout) -> some View {
+    private func replies(_ layout: ThreadReplyLayout, jump: ((Double) -> Void)?) -> some View {
         ForEach(layout.rows) { row in
             // One lazy stack child per reply, regardless of nesting depth.
             VStack(alignment: .leading, spacing: 0) {
@@ -462,7 +617,7 @@ struct PostDetailScreen: View {
                                            if row.collapsed { collapsed.remove(post.uri) }
                                            else { collapsed.insert(post.uri) }
                                        }
-                                   })
+                                   }, jump: jump)
                         .opacity(row.hiddenByOwner ? 0.45 : 1)
                     Divider().padding(.leading, 52 + CGFloat(row.indent) * 16)
                     if row.continues { continueThreadRow(post, indent: row.indent) }
@@ -475,6 +630,7 @@ struct PostDetailScreen: View {
                     } action: { top in jumps.record(row.id, at: top) }
                 }
             }
+            .background(row.node.post?.uri == revealReply ? Color.accentColor.opacity(0.10) : .clear, in: .rect(cornerRadius: 12))
             .id(row.id)
         }
         if !hiddenReplies.isEmpty {
@@ -571,10 +727,11 @@ struct PostDetailScreen: View {
     /// composer, carrying whatever is already typed. The image and send buttons sit inside
     /// the field itself, so the whole thing is one target under a thumb.
     private func replyBar(_ post: PostView) -> some View {
-        let canSend = !replyBusy && !replyText.trimmingCharacters(in: .whitespaces).isEmpty
+        let canSend = !replyBusy && !replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(spacing: 10) {
             TextField("Write a comment…", text: $replyText, axis: .vertical)
                 .focused($replyFocused)
+                .disabled(replyBusy)
                 .lineLimit(1...4)
                 .textFieldStyle(.plain)
             Button {
@@ -589,13 +746,14 @@ struct PostDetailScreen: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .disabled(replyBusy)
             .accessibilityLabel("Reply with media")
             Button {
                 Task { await sendReply(to: post) }
             } label: {
                 Group {
                     if replyBusy {
-                        ProgressView().controlSize(.small)
+                        SendingIndicator()
                     } else {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.title3)
@@ -611,8 +769,9 @@ struct PostDetailScreen: View {
         }
         .padding(.leading, 14)
         .padding(.trailing, 6)
-        .padding(.vertical, 5)
-        .glassEffect(in: Capsule())
+        .padding(.vertical, 8)
+        .clipShape(.rect(cornerRadius: 22))
+        .glassEffect(in: .rect(cornerRadius: 22))
     }
 
     /// How the comments are ordered, right above them. Changing it re-sorts on the spot and,
@@ -656,9 +815,9 @@ struct PostDetailScreen: View {
         do {
             try await PostReply.send(replyText, to: post, session: session)
             replyText = ""
-            await load()
+            replyFocused = false
         } catch {
-            self.error = friendlyError(error)
+            sendFailure = friendlyError(error)
         }
     }
 }
@@ -718,6 +877,7 @@ struct MainPostView: View {
 struct PostContents: View {
     let post: PostView
     var inForum = false
+    var jump: ((Double) -> Void)? = nil
     let openLightbox: (PostMedia, Int) -> Void
     @Environment(AppSettings.self) private var settings
     @State private var revealed = false
@@ -731,7 +891,7 @@ struct PostContents: View {
         if !text.isEmpty {
             PostTextView(text: text, facets: post.record?.facets, font: .body,
                          sourcePost: post,
-                         translationID: post.uri, translationLangs: post.record?.langs)
+                         translationID: post.uri, translationLangs: post.record?.langs, jump: jump)
         }
         if !settings.textOnly, let media { mediaGallery(media) }
         if let quoted = post.embed?.quotedRecord { QuotedPostCard(record: quoted, showFullText: true) }
@@ -753,6 +913,7 @@ struct PostContents: View {
                         galleryItem(media, index: i, item: item) {
                             MinimalVideoPlayer(url: url, aspect: item.aspect, autoplay: !inForum && !blurred,
                                                post: post, posterURL: item.thumbURL)
+                                .id("movie-" + post.uri)
                         }
                     } else {
                         galleryItem(media, index: i, item: item) {
@@ -767,6 +928,7 @@ struct PostContents: View {
                                             showsPlaceholder: false)
                             }
                             .aspectRatio(item.aspect, contentMode: .fit)
+                            .feedPinch(item, blurred: blurred, fit: true)
                             // Tap only — a Button here fired on release for swipes the
                             // scroll view didn't claim, opening the viewer mid-scroll.
                             // A real tap still falls through once double-tap-to-like
@@ -858,6 +1020,7 @@ struct CompactPostRow: View {
     var hiddenByOwner = false
     var onToggleHidden: (() -> Void)? = nil
     var onToggleCollapse: (() -> Void)? = nil
+    var jump: ((Double) -> Void)? = nil
 
     @Environment(Router.self) private var router
     @Environment(SessionStore.self) private var session
@@ -966,7 +1129,12 @@ struct CompactPostRow: View {
             if !text.isEmpty {
                 PostTextView(text: text, facets: post.record?.facets,
                              font: .body, sourcePost: post,
-                             translationID: post.uri, translationLangs: post.record?.langs)
+                             translationID: post.uri, translationLangs: post.record?.langs, jump: jump)
+            }
+            if !settings.textOnly, post.embed == nil, post.record?.embed != nil,
+               post.uri == session.liveReplies.published?.uri {
+                Label("Reply sent · Loading preview…", systemImage: "checkmark.circle")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             if !settings.textOnly, let first = PostMedia.source(post.embed)?.first {
                 let thumbnail = ThreadThumbnailFrame(aspect: first.aspect) {

@@ -145,6 +145,7 @@ final class VideoPlayback {
     @ObservationIgnored private var tracked: PostView?
     @ObservationIgnored private var owner: String?
     @ObservationIgnored private var checkpoint = 0
+    @ObservationIgnored private var requestedTime: Double?
     @ObservationIgnored private var resume: Int?
     @ObservationIgnored private var finished = false
 
@@ -161,6 +162,7 @@ final class VideoPlayback {
             captionsTask?.cancel()
             let item = (matches ? existing : nil) ?? VideoPlaybackManager.shared.makeItem(for: url)
             savePosition()
+            requestedTime = nil
             tracked = post
             owner = ReadingLog.shared.owner
             finished = false
@@ -225,7 +227,10 @@ final class VideoPlayback {
                     guard let self, let current = self.backingPlayer?.currentItem,
                           ObjectIdentifier(current) == observed, self.duration != seconds else { return }
                     self.duration = seconds
-                    if let resume = self.resume {
+                    if let requestedTime = self.requestedTime {
+                        self.requestedTime = nil
+                        self.seek(to: min(requestedTime, max(0, seconds - 0.1)))
+                    } else if let resume = self.resume {
                         self.resume = nil
                         if self.current < 2, Double(resume) < seconds - 2 { self.seek(to: Double(resume)) }
                     }
@@ -399,6 +404,13 @@ final class VideoPlayback {
         enqueueSeek(to: current, tolerance: .zero)
         if resumeAfterScrub { play() }
         resumeAfterScrub = false
+    }
+
+    func playFromComment(_ seconds: Double) {
+        resume = nil
+        if duration > 0 { seek(to: min(seconds, max(0, duration - 0.1))) }
+        else { requestedTime = seconds }
+        play()
     }
 
     func seek(to seconds: Double) {
@@ -605,7 +617,22 @@ final class ActiveVideo {
     private(set) var url: URL?
     private(set) var post: PostView?
 
+    @ObservationIgnored private var pending: (uri: String, time: Double, deadline: ContinuousClock.Instant)?
+
+    func jump(to seconds: Double, uri: String, onNextLoad: Bool = false) {
+        if !onNextLoad, post?.uri == uri, let playback {
+            pending = nil
+            playback.playFromComment(seconds)
+        } else {
+            pending = (uri, seconds, .now + .seconds(15))
+        }
+    }
+
     func bind(_ playback: VideoPlayback, url: URL, post: PostView?) {
+        if let pending, post?.uri == pending.uri {
+            self.pending = nil
+            if pending.deadline > .now { playback.playFromComment(pending.time) }
+        }
         self.playback = playback
         self.url = url
         self.post = post
@@ -674,6 +701,7 @@ struct MinimalVideoPlayer: View {
     /// Only the active Flow page can advance its pager.
     var onEnded: (() -> Void)? = nil
     var collapseCaption: (() -> Void)? = nil
+    var reelActionsVisible = false
 
     static let barHeight: CGFloat = 52
 
@@ -700,7 +728,7 @@ struct MinimalVideoPlayer: View {
                    inlineZoom: (url, videoZoom), pictureBlocked: !autoplay || fullScreen,
                    playbackEnabled: playbackEnabled, primeFirstFrame: primeFirstFrame,
                    boostTopInset: boostTopInset, post: post, posterURL: posterURL,
-                   onEnded: onEnded, collapseCaption: collapseCaption, onLayer: { inlineLayer = $0 })
+                   onEnded: onEnded, collapseCaption: collapseCaption, reelActionsVisible: reelActionsVisible, onLayer: { inlineLayer = $0 })
         .allowsHitTesting(playbackEnabled)
         .accessibilityHidden(!playbackEnabled)
         .task(id: request) {
@@ -712,8 +740,8 @@ struct MinimalVideoPlayer: View {
             case .prepare(let url):
                 video.prepareFirstFrame(url: url)
             case .play(let url):
-                ActiveVideo.shared.bind(video, url: url, post: post)
                 video.load(url: url, autoplay: autoplay, post: post)
+                ActiveVideo.shared.bind(video, url: url, post: post)
             }
         }
         .onDisappear {
@@ -781,13 +809,14 @@ struct VideoStage: View {
     var motion: MediaDismissal? = nil
     var onEnded: (() -> Void)? = nil
     var collapseCaption: (() -> Void)? = nil
+    var reelActionsVisible = false
     var onLayer: (AVPlayerLayer) -> Void = { _ in }
 
     @State private var frameReady = FrameReadiness()
 
     /// Tall enough to grab without looking, and it straddles the video's bottom edge so most
     /// of it lands on the black bar rather than stealing taps from the picture.
-    private static let scrubZoneHeight: CGFloat = 28
+    private static let scrubZoneHeight: CGFloat = 34
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -811,7 +840,7 @@ struct VideoStage: View {
             }
             VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight, inFlow: fillsHeight && !isFullScreen)
                 .padding(.bottom, MinimalVideoPlayer.barHeight + bottomInset
-                         - Self.scrubZoneHeight / 2)
+                         + (reelActionsVisible ? ReelControlLayout.trackOffset : 0) - Self.scrubZoneHeight / 2)
                 .opacity(motion?.controlsOpacity ?? 1)
         }
         .overlay(alignment: .top) { boostChip }
@@ -840,7 +869,6 @@ struct VideoStage: View {
             onLayer(view.playerLayer)
         }
             .aspectRatio(aspect, contentMode: .fit)
-            .overlay(alignment: .bottom) { scrubTime }
             .overlay { poster }
 
         if fillsHeight && !isFullScreen {
@@ -956,28 +984,7 @@ struct VideoStage: View {
         }
     }
 
-    /// While you drag, the elapsed / total pair floats over the picture — the bar's own time
-    /// label steps aside for it.
-    @ViewBuilder
-    private var scrubTime: some View {
-        // A transparent clock still observes every player tick. Only create
-        // the label during a scrub, and use the already-rounded display time.
-        ZStack {
-            if video.scrubbing {
-                GeometryReader { geo in
-                    Text("\(timeLabel(Double(video.elapsedSecond))) / \(timeLabel(video.duration))")
-                        .font(.system(size: 20, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.4), radius: 6)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        .padding(.bottom, min(96, geo.size.height / 2))
-                }
-                .transition(.opacity)
-            }
-        }
-        .allowsHitTesting(false)
-        .animation(.easeOut(duration: 0.12), value: video.scrubbing)
-    }
+
 }
 
 /// Let vertical pans reach Flow even when a swipe starts on the timeline.
@@ -1030,6 +1037,13 @@ private struct VideoProgressFill: View {
 
 /// The line across the bottom of the picture. A hairline while you watch; it swells into a
 /// grabbable capsule the moment you touch it, and stays anchored to the video's bottom edge.
+enum ReelControlLayout {
+    static let actionHeight: CGFloat = 44
+    static let gap: CGFloat = 8
+    static let trackSpace: CGFloat = 34
+    static var trackOffset: CGFloat { gap + actionHeight + trackSpace / 2 }
+}
+
 private struct VideoScrubBar: View {
     let video: VideoPlayback
     let zoneHeight: CGFloat
@@ -1039,15 +1053,23 @@ private struct VideoScrubBar: View {
 
     var body: some View {
         GeometryReader { geo in
-            let bar = VStack(spacing: 0) {
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.3))
-                    VideoProgressFill(video: video, width: geo.size.width, minimum: barHeight)
+            let width = max(1, geo.size.width)
+            let bar = ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.3)).frame(height: barHeight)
+                VideoProgressFill(video: video, width: width, minimum: barHeight)
+                    .frame(height: barHeight)
+                if video.scrubbing {
+                    let x = width * min(1, max(0, video.current / max(0.01, video.duration)))
+                    Circle().fill(.white).frame(width: 23, height: 23)
+                        .shadow(radius: 3).offset(x: min(width - 23, max(0, x - 11.5)))
+                    Text(timeLabel(video.current)).font(.headline.monospacedDigit())
+                        .foregroundStyle(.white).frame(width: 88, height: 36)
+                        .background(.black.opacity(0.85), in: Capsule())
+                        .offset(x: max(0, min(width - 88, x - 44)), y: -40)
+                        .allowsHitTesting(false)
                 }
-                .frame(height: barHeight)
-                .frame(height: zoneHeight / 2, alignment: .bottom)
-                Color.clear.frame(height: zoneHeight / 2)
             }
+            .frame(width: width, height: zoneHeight)
             .contentShape(.rect)
             .animation(.snappy(duration: 0.14), value: video.scrubbing)
             if inFlow {
@@ -1203,7 +1225,7 @@ private struct VideoControlBar: View {
         .opacity(video.scrubbing ? 0.38 : 1)
         .animation(.easeOut(duration: 0.14), value: video.scrubbing)
         .overlay(alignment: .bottom) {
-            if let scrollNotice {
+            if let scrollNotice, isFullScreen {
                 Text(scrollNotice)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)

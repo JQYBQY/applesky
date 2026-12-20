@@ -72,6 +72,7 @@ struct ImmersiveFeedPane: View {
     @State private var sheetPosition = ReelSheetPosition()
     @State private var lightbox: LightboxSelection?
     @State private var saveToast: String?
+    @State private var scrollNotice: String?
 
     private var items: [FeedViewPost] { store.shownItems }
 
@@ -131,6 +132,23 @@ struct ImmersiveFeedPane: View {
         }
         .overlay(alignment: .top) { feedPanelLayer }
         .overlay(alignment: .bottom) { saveToastBanner }
+        .onChange(of: settings.videoAutoscroll) { _, enabled in
+            guard isActive, commentsFor == nil else { return }
+            scrollNotice = enabled ? "Auto-scroll on · Next post after video" : "Auto-scroll off"
+        }
+        .overlay(alignment: .top) {
+            if let scrollNotice {
+                Text(scrollNotice).font(.footnote.weight(.semibold)).foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.black.opacity(0.85), in: Capsule())
+                    .padding(.top, 70).allowsHitTesting(false)
+                    .task(id: scrollNotice) {
+                        do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
+                        self.scrollNotice = nil
+                    }
+            }
+        }
         // Dark only inside this pane — `preferredColorScheme` would repaint the whole app.
         .environment(\.colorScheme, .dark)
         .onChange(of: commentsFor == nil) { _, closed in commentsOpen = !closed }
@@ -375,8 +393,9 @@ struct PostCommentsSheet: View {
     var position: ReelSheetPosition? = nil
 
     var body: some View {
+        let keepVideoVisible = position != nil || PostMedia.source(post.embed)?.first?.playlistURL != nil
         PresentedThread(post: post)
-            .presentationDetents([initial, .large])
+            .presentationDetents(keepVideoVisible ? [initial] : [initial, .large])
             .presentationDragIndicator(.visible)
             .presentationContentInteraction(.scrolls)
             .presentationBackgroundInteraction(position == nil ? .disabled : .enabled(upThrough: initial))
@@ -526,7 +545,7 @@ private struct ImmersivePostPage: View {
 
     /// Stacked up from the bottom bar (which `bottomInset` already includes): the video's
     /// control bar first, then the author, caption and action pills above it.
-    private static let gap: CGFloat = 8
+    private static let gap = ReelControlLayout.gap
     /// The player paints its black backing down to the top of the bottom bar.
     private var playerInset: CGFloat { bottomInset }
 
@@ -544,6 +563,7 @@ private struct ImmersivePostPage: View {
         let zoomed = isActive && OnePostImages.shared.zoomedURI == post.uri
         let runTimer = isActive && flowAutoscroll && !hasVideoControls && !blurred
             && !compact && !zoomed && replyToFriend == nil
+        let scrubbing = isActive && hasVideoControls && ActiveVideo.shared.playback?.scrubbing == true
         let overlayBottom = playerInset + Self.gap + (hasVideoControls ? MinimalVideoPlayer.barHeight : 0)
         return GeometryReader { geo in
             ZStack(alignment: .bottom) {
@@ -562,7 +582,7 @@ private struct ImmersivePostPage: View {
                 .frame(maxHeight: .infinity, alignment: .top)
 
                 Group {
-                    scrim
+                    scrim.opacity(scrubbing ? 0 : 1)
 
                     // Who posted, what they wrote, then the action pills under that.
                     VStack(alignment: .leading, spacing: 10) {
@@ -587,13 +607,13 @@ private struct ImmersivePostPage: View {
                         }
                         authorRow
                         caption(hasMedia: media != nil)
-                        actionBar
+                        actionBar.padding(.top, hasVideoControls ? ReelControlLayout.trackSpace : 0)
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, overlayBottom)
                 }
-                .opacity(compact || zoomed ? 0 : 1)
-                .allowsHitTesting(!compact && !zoomed)
+                .opacity(compact || zoomed || scrubbing ? 0 : 1)
+                .allowsHitTesting(!compact && !zoomed && !scrubbing)
             }
             .modifier(ReelZoomGesture(uri: post.uri, media: media, video: hasVideoControls,
                                       active: isActive && !blurred, compact: compact,
@@ -787,7 +807,7 @@ private struct ImmersivePostPage: View {
                                        onEnded: onFlowAdvance, collapseCaption: (compact || expandedCaption) ? {
                                            if compact { closeComments() }
                                            withAnimation(.snappy) { expandedCaption = false }
-                                       } : nil)
+                                       } : nil, reelActionsVisible: !compact && OnePostImages.shared.zoomedURI != post.uri)
                         .frame(width: geo.size.width, height: geo.size.height)
                 } else if media.items.count > 1, !first.isVideo {
                     OnePostCarousel(postUri: post.uri, items: media.items, size: geo.size,

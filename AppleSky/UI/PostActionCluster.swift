@@ -52,7 +52,7 @@ struct PostActionCluster: View {
     let onReply: () -> Void
     /// Runs before the login sheet is presented, so a full-screen pane can step aside first.
     var beforeLogin: () -> Void = {}
-    /// Reels uses three flexible capsules and two circular actions. Counts stay available to VoiceOver.
+    /// Reels shows compact totals for the actions with public counts.
     var pills = false
     /// Comments, one-column and profile lists use quieter icons.
     var compact = false
@@ -167,6 +167,7 @@ struct PostActionCluster: View {
 
     private var bookmarkItem: some View {
         item(isSaved ? "bookmark.fill" : "bookmark",
+             count: pills ? post.bookmarkCount : nil,
              tint: isSaved ? Color.accentColor : nil,
              label: isSaved ? "Saved to board" : "Save to board") {
             guard signedIn else { return }
@@ -260,12 +261,24 @@ struct PostActionCluster: View {
         } else if browserDock {
             BrowserActionLabel(system: system, count: compactCount(count))
         } else if pills {
-            Image(systemName: system)
-                .font(.system(size: 20, weight: .medium))
-                .frame(minWidth: 44, maxWidth: count == nil ? 44 : .infinity)
-                .frame(height: 44)
-                .background(Color(white: 0.105), in: Capsule())
-                .contentShape(Rectangle())
+            let icon = Image(systemName: system).font(.system(size: 19, weight: .medium))
+            Group {
+                if let count {
+                    let number = Text(count == 0 ? "0" : compactCount(count))
+                        .font(.caption.weight(.semibold).monospacedDigit()).lineLimit(1)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) { icon; number }.fixedSize()
+                        VStack(spacing: 1) { icon; number.minimumScaleFactor(0.65) }
+                    }
+                } else { icon }
+            }
+            .shadow(color: .black.opacity(0.55), radius: 2)
+            .padding(.horizontal, 5)
+            .frame(minWidth: 44, maxWidth: count == nil ? 44 : .infinity)
+            .frame(height: ReelControlLayout.actionHeight)
+            .background(.white.opacity(0.16), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
+            .contentShape(Rectangle())
         } else {
             actionContents(system, count: count, tint: tint)
                 .frame(minWidth: 32, maxWidth: count == nil ? 44 : .infinity, minHeight: 44)

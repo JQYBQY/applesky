@@ -58,6 +58,21 @@ struct ProfileAssociated: Codable, Hashable, Sendable {
     }
 }
 
+struct ProfileLink: Codable, Hashable, Sendable {
+    var url: String?
+    var title: String?
+    var icon: String?
+    var labels: [ATLabel]?
+
+    var destination: URL? {
+        guard let url, let target = URL(string: url),
+              let scheme = target.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              target.host?.isEmpty == false, target.user == nil, target.password == nil,
+              labels?.contains(where: { ["!hide", "!takedown"].contains($0.val) }) != true else { return nil }
+        return target
+    }
+}
+
 struct ProfileViewDetailed: Codable, Hashable, Identifiable, Sendable {
     var did: String
     var handle: String
@@ -65,6 +80,7 @@ struct ProfileViewDetailed: Codable, Hashable, Identifiable, Sendable {
     var description: String?
     var pronouns: String?
     var website: String?
+    var links: [ProfileLink]?
     var avatar: String?
     var banner: String?
     var pinnedPost: StrongRef?
@@ -405,6 +421,7 @@ struct PostView: Codable, Hashable, Identifiable, Sendable {
     var repostCount: Int?
     var likeCount: Int?
     var quoteCount: Int?
+    var bookmarkCount: Int?
     var indexedAt: String?
     var editedAt: String?
     var labels: [ATLabel]?

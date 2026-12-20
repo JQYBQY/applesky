@@ -334,6 +334,7 @@ final class SessionStore {
         return posts
     }
 
+    let liveReplies = LiveReplies()
     /// Bumped whenever auth state changes so dependent views can reload.
     private(set) var generation = 0
     /// Remembered accounts, most recent first. Each entry starts an OAuth flow.
@@ -528,6 +529,7 @@ final class SessionStore {
             forum?.invalidate()
             forum = did.map { ForumWatch(account: $0) }
         }
+        if activeDid != did { liveReplies.clear() }
         activeDid = did
         UserDefaults.standard.set(did, forKey: "activeDid")
         if let did {

@@ -833,18 +833,12 @@ struct ProfileScreen: View {
                 .font(.subheadline)
 
                 if let desc = p.description, !desc.isEmpty {
-                    PostTextView(text: desc, facets: nil, font: .subheadline)
+                    PostTextView(text: desc, facets: RichText.localFacets(in: desc), font: .subheadline)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                if let website = p.website, let url = URL(string: website) {
-                    Link(destination: url) {
-                        Label(url.host() ?? website, systemImage: "link")
-                            .font(.subheadline)
-                            .lineLimit(1)
-                    }
-                }
+                ProfileLinkRow(profile: p)
 
                 if p.status?.isLive == true, let liveURL = p.status?.liveURL {
                     Link(destination: liveURL) {

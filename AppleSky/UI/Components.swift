@@ -315,6 +315,9 @@ enum PostReply {
             try await BskyAPI.createRecord(t, repo: did, collection: "app.bsky.feed.post",
                                            record: .object(record))
         }
+        if let author = session.active, author.did == did {
+            session.liveReplies.confirm(StrongRef(uri: created.uri, cid: created.cid), record: record, author: author)
+        }
         session.watchAfterReply(ticket, account: did, reply: created.uri, sentAt: sentAt)
     }
 }
@@ -348,7 +351,7 @@ struct QuickReplyBar: View {
                 TextField(isForum ? "Write a reply…" : "Write a comment…", text: $text, axis: .vertical)
                     .focused($focused)
                     .accessibilityLabel(isForum ? "Reply to \(post.author.name)" : "Write a comment")
-                    .disabled(isForum && busy)
+                    .disabled(busy)
                     .lineLimit(1...4)
                     .textFieldStyle(.plain)
                 Button {
@@ -361,14 +364,14 @@ struct QuickReplyBar: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .disabled(isForum && busy)
+                .disabled(busy)
                 .accessibilityLabel("Reply with media")
                 Button {
                     Task { await send() }
                 } label: {
                     Group {
                         if busy {
-                            ProgressView().controlSize(.small)
+                            SendingIndicator()
                         } else {
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.title3)
@@ -384,8 +387,9 @@ struct QuickReplyBar: View {
             }
             .padding(.leading, 12)
             .padding(.trailing, 4)
-            .padding(.vertical, 4)
-            .background(.quaternary.opacity(0.5), in: Capsule())
+            .padding(.vertical, 8)
+            .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 20))
+            .clipShape(.rect(cornerRadius: 20))
             if needsReview {
                 Button("Review Bluesky post breaks", systemImage: "text.insert") {
                     router.compose(replyingTo: post, text: text, forum: true)

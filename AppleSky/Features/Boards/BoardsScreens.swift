@@ -119,6 +119,7 @@ struct BoardsScreen: View {
                             BoardCoverFrame {
                                 if let cover = covers[board.uri] {
                                     CachedImage(url: cover, targetWidth: 200)
+                                        .modifier(PhotoPinchSource(url: cover))
                                 } else {
                                     Image(systemName: "rectangle.stack").font(.title2).foregroundStyle(.secondary)
                                 }

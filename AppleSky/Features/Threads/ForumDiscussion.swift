@@ -7,7 +7,11 @@ struct ForumTranscript: Equatable {
     let contributions: [String: Int]
 
     init(root: PostView, summary: ForumSummary<ThreadView>) {
-        posts = [root] + summary.newestFirst.reversed().compactMap(\.post)
+        self.init(posts: [root] + summary.newestFirst.reversed().compactMap(\.post))
+    }
+
+    init(posts: [PostView]) {
+        self.posts = posts
         positions = Dictionary(uniqueKeysWithValues: posts.enumerated().map { ($1.uri, $0) })
         contributions = posts.reduce(into: [:]) { $0[$1.author.did, default: 0] += 1 }
     }
@@ -55,6 +59,9 @@ private struct ForumReader: View {
     @Environment(AppSettings.self) private var settings
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var topic: ForumTranscript?
+    @Environment(\.scenePhase) private var phase
+    @State private var newPosts: [String] = []
+    @State private var jumpTo: String?
     @State private var visibility = ForumVisibility([])
     @State private var mode: NsfwPreference?
     @State private var error: String?
@@ -108,6 +115,23 @@ private struct ForumReader: View {
                         .scrollEdgeEffectHidden(true, for: .top)
                         .background(Color(uiColor: .systemGroupedBackground))
                         .refreshable { await load() }
+                        .overlay(alignment: .top) {
+                            if let first = newPosts.first {
+                                ReplyUpdatesButton(count: newPosts.count) {
+                                    Task {
+                                        await load()
+                                        if self.topic?.positions[first] != nil { jumpTo = first }
+                                    }
+                                }
+                            }
+                        }
+                        .task(id: jumpTo) {
+                            guard let target = jumpTo else { return }
+                            await Task.yield()
+                            guard !Task.isCancelled else { return }
+                            withAnimation(.snappy) { proxy.scrollTo(target, anchor: .center) }
+                            jumpTo = nil
+                        }
                         .sheet(isPresented: $showingCollection, onDismiss: {
                             defer { draft = nil; destination = nil }
                             guard session.forum === watch, let current = visible(root) else { return }
@@ -140,6 +164,20 @@ private struct ForumReader: View {
             }
         }
         .task(id: "\(uri)-\(settings.nsfw.rawValue)-\(watch.revision)") { await load(useCache: true) }
+        .onChange(of: session.liveReplies.published?.uri) {
+            guard let reply = session.liveReplies.published, reply.forumRoot == uri,
+                  let topic, topic.positions[reply.uri] == nil, visible(reply) != nil else { return }
+            self.topic = ForumTranscript(posts: topic.posts + [reply])
+            jumpTo = reply.uri
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(25)) } catch { return }
+                guard !Task.isCancelled, session.forum === watch else { return }
+                if topic != nil && NetworkMonitor.shared.isOnline { await load(poll: true) }
+            }
+        }
         .fullScreenCover(item: $lightbox) { MediaLightbox($0) }
     }
 
@@ -206,12 +244,12 @@ private struct ForumReader: View {
         .id("forum-heading")
     }
 
-    private func load(useCache: Bool = false) async {
+    private func load(useCache: Bool = false, poll: Bool = false) async {
         let token = UUID(), preference = settings.nsfw, ticket = watch.ticket(uri)
-        request = token
-        error = nil
+        if !poll { request = token; error = nil }
+        let expected = request
         func current() -> Bool {
-            request == token && !Task.isCancelled && session.forum === watch &&
+            request == expected && !Task.isCancelled && session.forum === watch &&
                 preference == settings.nsfw && watch.current(ticket)
         }
         if useCache, current(), let prefs = watch.preferences,
@@ -223,20 +261,28 @@ private struct ForumReader: View {
                 error = "Topic unavailable."
                 return
             }
-            let summary = policy.summary(conversation.tree, root: uri, hidden: conversation.hidden, settings: settings)
+            let summary = policy.summary(session.liveReplies.merging(into: conversation.tree, serverSnapshot: false), root: uri, hidden: conversation.hidden, settings: settings)
             display(root, summary: summary, policy: policy, preference: preference, ticket: ticket)
             return
         }
         do {
-            async let preferences = session.forumRead(for: watch) { try await BskyAPI.preferences($0) }
-            let tree = try await session.forumRead(for: watch) { [uri] t in
+            let fetched = try await session.forumRead(for: watch) { [uri] t in
                 try await BskyAPI.thread(t, uri: uri, depth: 100, parentHeight: 0)
             }
-            let prefs = try await preferences
+            if poll, let topic, let replies = fetched.replies {
+                let ids = LiveReplies.ids(fetched)
+                if replies.isEmpty || ids.isSubset(of: Set(topic.positions.keys)) {
+                    if current() { newPosts = [] }
+                    return
+                }
+            }
+            let prefs = try await session.forumRead(for: watch) { try await BskyAPI.preferences($0) }
             guard current() else { return }
             let policy = ForumVisibility(prefs)
-            watch.updatePreferences(prefs)
+            let tree = session.liveReplies.merging(into: fetched, serverSnapshot: !poll)
+            if !poll { watch.updatePreferences(prefs) }
             guard let root = tree.post, root.uri == uri, policy.allows(root, settings: settings) else {
+                guard !poll else { return }
                 watch.remember(nil, for: ticket, mode: preference.rawValue, tree: tree, hidden: [])
                 topic = nil
                 error = "Topic unavailable."
@@ -247,6 +293,11 @@ private struct ForumReader: View {
             }
             guard current() else { return }
             let summary = policy.summary(tree, root: uri, hidden: Set(hidden), settings: settings)
+            if poll {
+                let ids = summary.newestFirst.reversed().compactMap { $0.post?.uri }
+                newPosts = ids.filter { topic?.positions[$0] == nil }
+                return
+            }
             InteractionStore.shared.reconcile(with: [root])
             InteractionStore.shared.reconcileReplies(in: tree)
             watch.receive(summary.activity, for: ticket)
@@ -254,12 +305,13 @@ private struct ForumReader: View {
                            mode: preference.rawValue, tree: tree, hidden: Set(hidden))
             display(root, summary: summary, policy: policy, preference: preference, ticket: ticket)
         } catch {
-            if current() { self.error = friendlyError(error) }
+            if !poll, current() { self.error = friendlyError(error) }
         }
     }
 
     private func display(_ root: PostView, summary: ForumSummary<ThreadView>,
                          policy: ForumVisibility, preference: NsfwPreference, ticket: ForumWatch.Ticket) {
+        newPosts = []
         let next = ForumTranscript(root: root, summary: summary)
         visibility = policy
         mode = preference
@@ -287,6 +339,16 @@ private struct ForumMessage: View {
 
     private var repliesClosed: Bool { post.viewer?.replyDisabled == true }
     private var starter: Bool { post.author.did == root.author.did }
+    @Environment(AppSettings.self) private var settings
+    private var videoJump: ((Double) -> Void)? {
+        guard post.uri != root.uri, !settings.textOnly,
+              !(settings.nsfw == .blurred && ContentLabels.isNsfw(root)),
+              PostMedia.source(root.embed)?.first?.playlistURL != nil else { return nil }
+        return { seconds in
+            ActiveVideo.shared.jump(to: seconds, uri: root.uri, onNextLoad: true)
+            router.open(root)
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -399,7 +461,7 @@ private struct ForumMessage: View {
                 .accessibilityHint("Jump to the quoted reply")
                 .accessibilityIdentifier("forum-quote")
             }
-            PostContents(post: post, inForum: true, openLightbox: show)
+            PostContents(post: post, inForum: true, jump: videoJump, openLightbox: show)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

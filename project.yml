@@ -95,6 +95,7 @@ targets:
       - path: AppleSky/Core/ATProto/XRPCClient.swift
       - path: AppleSky/Core/ATProto/Models.swift
       - path: AppleSky/Core/ATProto/SessionStore.swift
+      - path: AppleSky/Core/ATProto/LiveReplies.swift
       - path: AppleSky/Features/Threads/SavedThreadsStore.swift
       - path: AppleSky/Core/ATProto/BskyAPI.swift
       - path: AppleSky/Core/ATProto/DPoP.swift

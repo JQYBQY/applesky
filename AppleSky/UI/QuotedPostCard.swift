@@ -156,6 +156,7 @@ struct QuotedPostCard: View {
                     .blur(radius: blurred ? 20 : 0)
             }
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .feedPinch(item, blurred: blurred)
             .overlay {
                 if blurred {
                     BlurRevealLabel(compact: compact)

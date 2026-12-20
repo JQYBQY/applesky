@@ -18,6 +18,7 @@ struct PostTextView: View {
     var translationLangs: [String]? = nil
 
     @Environment(Router.self) private var router
+    var jump: ((Double) -> Void)? = nil
     @State private var rendered = PostTextRenderCache()
     @State private var revealed = false
     @State private var prompt = TranslationPrompt()
@@ -44,9 +45,14 @@ struct PostTextView: View {
     private func plain(text: String, facets: [Facet]?, translated: Bool = false) -> some View {
         // Literal text needs neither attributed runs nor facet resolution.
         // Translations still need local detection even with no server facets.
-        let literal = !translated && facets?.isEmpty != false && !text.contains("@")
-        let label = literal ? Text(verbatim: text)
-            : Text(rendered.value(text: text, facets: facets, translated: translated))
+        let times = jump != nil && text.contains(":")
+        let label: Text
+        if !times && !translated && facets?.isEmpty != false && !text.contains("@") {
+            label = Text(verbatim: text)
+        } else {
+            let value = rendered.value(text: text, facets: facets, translated: translated)
+            label = Text(times ? VideoTimestamp.linked(value, text: text) : value)
+        }
         return label
             .font(font)
             .lineLimit(lineLimit)
@@ -127,6 +133,11 @@ struct PostTextView: View {
 
     private var linkAction: OpenURLAction {
         OpenURLAction { url in
+            if url.scheme == VideoTimestamp.scheme {
+                guard let jump, let seconds = Int(url.lastPathComponent), (0...359999).contains(seconds) else { return .discarded }
+                jump(Double(seconds))
+                return .handled
+            }
             // Inline Bluesky links navigate natively. The post menu's
             // explicit “Open in Bluesky” action opens the docked web view.
             if BskyLink.handles(url) {
@@ -150,10 +161,12 @@ struct PostTextView: View {
                 hidden.foregroundColor = .secondary
                 combined += hidden
             } else {
-                combined += AttributedString(seg.text)
+                let value = RichText.attributed(text: seg.text, facets: RichText.localFacets(in: seg.text))
+                combined += jump == nil ? value : VideoTimestamp.linked(value, text: seg.text)
             }
         }
         return Text(combined)
+            .environment(\.openURL, linkAction)
             .font(font)
             .lineLimit(lineLimit)
             .fixedSize(horizontal: false, vertical: lineLimit == nil)
