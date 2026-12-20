@@ -1034,6 +1034,7 @@ struct PostMedia: Hashable, Sendable, Identifiable {
         var aspect: Double  // width / height
         var isVideo: Bool
         var playlistURL: URL?
+        var isGIF = false
     }
     var items: [Item]
     var isVideo: Bool { items.first?.isVideo == true }
@@ -1061,7 +1062,7 @@ struct PostMedia: Hashable, Sendable, Identifiable {
         // (or even the playlist for a video poster).
         var previewURL: URL? { preview(at: 0) }
 
-        func preview(at index: Int) -> URL? {
+        func preview(at index: Int, parse: (String) -> URL? = { URL(string: $0) }) -> URL? {
             let image: EmbedImageView
             switch self {
             case let .images(images):
@@ -1071,11 +1072,11 @@ struct PostMedia: Hashable, Sendable, Identifiable {
                 guard images.indices.contains(index) else { return nil }
                 image = images[index].asImageView
             case let .video(_, thumbnail, _, _):
-                return index == 0 ? thumbnail.flatMap(URL.init(string:)) : nil
+                return index == 0 ? thumbnail.flatMap(parse) : nil
             case let .gif(link):
-                return index == 0 ? URL(string: link.uri) : nil
+                return index == 0 ? parse(link.uri) : nil
             }
-            return image.thumb.flatMap(URL.init(string:)) ?? image.fullsize.flatMap(URL.init(string:))
+            return image.thumb.flatMap(parse) ?? image.fullsize.flatMap(parse)
         }
 
         func textAlternative(sensitive: Bool) -> String {
@@ -1127,14 +1128,16 @@ struct PostMedia: Hashable, Sendable, Identifiable {
             case .images(let images): images.reduce(0) { $0 + height($1.aspectRatio?.ratio ?? 1) }
             case .gallery(let images): images.reduce(0) { $0 + height($1.aspectRatio?.ratio ?? 1) }
             case .video(_, _, _, let aspect): height(aspect)
-            case .gif: height(1)
+            case .gif(let link): height(PostMedia.gifAspect(link.uri) ?? 1)
             }
         }
 
         private func photo(_ image: EmbedImageView) -> Item {
             let thumb = image.thumb.flatMap(URL.init(string:))
-            return Item(thumbURL: thumb, fullURL: image.fullsize.map { URL(string: $0) } ?? thumb,
-                        alt: image.alt, aspect: image.aspectRatio?.ratio ?? 1, isVideo: false)
+            let full = image.fullsize.map { URL(string: $0) } ?? thumb
+            let gif = full?.pathExtension.lowercased() == "gif"
+            return Item(thumbURL: thumb, fullURL: full, alt: image.alt,
+                        aspect: image.aspectRatio?.ratio ?? 1, isVideo: false, isGIF: gif)
         }
 
         var first: Item? {
@@ -1146,7 +1149,8 @@ struct PostMedia: Hashable, Sendable, Identifiable {
                             isVideo: true, playlistURL: playlistURL)
             case .gif(let link):
                 let url = URL(string: link.uri)
-                return Item(thumbURL: url, fullURL: url, alt: link.description, aspect: 1, isVideo: false)
+                return Item(thumbURL: url, fullURL: url, alt: link.description,
+                            aspect: PostMedia.gifAspect(link.uri) ?? 1, isVideo: false, isGIF: true)
             }
         }
 
@@ -1175,7 +1179,7 @@ struct PostMedia: Hashable, Sendable, Identifiable {
                               aspect: media.aspectRatio?.ratio ?? (16.0 / 9))
             }
         }
-        if let link = embed.external, isGifExternal(link.uri) { return .gif(link) }
+        if let link = embed.external ?? embed.media?.external, isGifExternal(link.uri) { return .gif(link) }
         return nil
     }
 
@@ -1188,10 +1192,28 @@ struct PostMedia: Hashable, Sendable, Identifiable {
         return PostMedia(items: source.items)
     }
 
+    /// Reserve the right space before the CDN image arrives. Treat all
+    /// query data as untrusted and leave implausible sizes to ImageIO.
+    static func gifAspect(_ uri: String) -> Double? {
+        guard let query = URLComponents(string: uri)?.queryItems else { return nil }
+        var dimensions: [String: Int] = [:]
+        for item in query {
+            guard let raw = item.value, let size = Int(raw), (1...65535).contains(size) else { continue }
+            dimensions[item.name.lowercased()] = size
+        }
+        for (width, height) in [("ww", "hh"), ("width", "height"), ("w", "h")] {
+            if let w = dimensions[width], let h = dimensions[height] {
+                return Double(w) / Double(h)
+            }
+        }
+        return nil
+    }
+
     /// An external embed that is really a GIF, judged by the URL's own path rather than by
     /// naming any particular host: GIF CDNs hang sizing on the query string
     /// (`…/name.gif?hh=280&ww=498`), which a plain `hasSuffix(".gif")` would miss.
     static func isGifExternal(_ uri: String) -> Bool {
+        guard uri.range(of: ".gif", options: [.literal, .caseInsensitive]) != nil else { return false }
         guard let url = URL(string: uri) else { return uri.lowercased().hasSuffix(".gif") }
         return url.path().lowercased().hasSuffix(".gif")
     }

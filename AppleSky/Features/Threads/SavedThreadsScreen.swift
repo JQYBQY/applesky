@@ -379,8 +379,7 @@ private struct ForumMedia: View {
                         if item.isVideo {
                             FeedVideoView(item: item, width: proxy.size.width, blurred: blurred)
                         } else {
-                            CachedImage(url: item.thumbURL ?? item.fullURL,
-                                        targetWidth: proxy.size.width, contentMode: .fit)
+                            PostThumbnail(item: item, width: proxy.size.width, blurred: blurred, mode: .fit)
                         }
                     }
                     .frame(width: proxy.size.width, height: proxy.size.height)
@@ -419,12 +418,17 @@ struct WatchButton: View {
                              baseline: ForumActivity(reply: root, at: Date()))
         } label: {
             if labeled {
-                Text(watched ? "Watching" : "Watch")
-                    .font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                    .foregroundStyle(watched ? Color.accentColor : Color.primary)
-                    .frame(width: 74, height: 28)
-                    .background(watched ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.13), in: Capsule())
-                    .frame(height: 44).contentShape(Rectangle())
+                HStack(spacing: 3) {
+                    if watched { Image(systemName: "checkmark").font(.caption2.bold()) }
+                    Text(watched ? "Watching" : "Watch")
+                        .font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                }
+                .foregroundStyle(watched || overMedia ? Color.white : Color.accentColor)
+                .frame(width: overMedia ? 72 : (floating ? 82 : 76), height: floating ? 34 : 28)
+                .background(watched ? Color.accentColor : (overMedia ? Color.clear : Color.accentColor.opacity(0.13)), in: Capsule())
+                .padding(.leading, floating ? 5 : 0)
+                .padding(.trailing, overMedia ? 5 : 0)
+                .frame(height: 44).contentShape(Rectangle())
             } else {
                 Image(systemName: Self.symbol(watched: watched))
                     .font(.system(size: floating ? 20 : 17, weight: .medium))

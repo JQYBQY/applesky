@@ -237,15 +237,21 @@ final class Router {
         push(.related(uri: post.uri, account: account))
     }
 
-    /// Open a post we already hold: seed the screen, pin a zoom source that outlives the
-    /// lazy cell, then push on the next turn so the matched source is in the hierarchy
-    /// before the transition reads it.
+    /// Seed the first frame and start fetching replies while the post opens.
     func open(_ post: PostView, videos: ProfileVideoSource? = nil) {
-        PostSeed.shared.store(post)
-        PostZoomAnchors.shared.pin(post.uri)
-        Task { @MainActor in
-            await Task.yield()
-            push(.post(uri: post.uri, videos: videos))
+        PostSeed.shared.prepare(post)
+        let anchors = PostZoomAnchors.shared
+        anchors.pin(post.uri)
+        let destination = Destination.post(uri: post.uri, videos: videos)
+        if anchors.cardSources[post.uri] != nil || !anchors.hasFrame(for: post.uri) {
+            // Grid cards already have a live matched source.
+            push(destination)
+        } else {
+            // Only a synthetic source needs a layout turn before the push.
+            Task { @MainActor in
+                await Task.yield()
+                push(destination)
+            }
         }
     }
 

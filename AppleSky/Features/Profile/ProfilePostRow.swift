@@ -206,7 +206,7 @@ struct ProfilePostRow: View {
         // didn't claim, opening the viewer mid-scroll.
         Color.clear
             .overlay {
-                CachedImage(url: m.thumbURL ?? m.fullURL, targetWidth: 420)
+                PostThumbnail(item: m, width: 420, blurred: blurred)
                     .blur(radius: blurred ? 24 : 0)
             }
             .clipped()

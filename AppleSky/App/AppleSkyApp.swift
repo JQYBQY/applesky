@@ -20,6 +20,7 @@ struct AppleSkyApp: App {
         let session = SessionStore()
         let settings = AppSettings()
         PostSeed.shared.settings = settings
+        PostSeed.shared.session = session
         settings.accountDid = session.active?.did
         Notebook.shared.activate(session.activeDid)
         DiscoveryLibrary.shared.activate(session.activeDid)
@@ -47,6 +48,7 @@ struct AppleSkyApp: App {
                     await ImageLoader.shared.trimDisk()
                 }
                 .onChange(of: session.active?.did) { _, did in
+                    PostSeed.shared.clear()
                     Notebook.shared.activate(did)
                     DiscoveryLibrary.shared.activate(did)
                     ReadingLog.shared.activate(did)

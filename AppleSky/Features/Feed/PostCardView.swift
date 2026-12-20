@@ -549,6 +549,8 @@ private struct RenderedPostCard: View {
         Group {
             if image.isVideo && !profilePreview {
                 FeedVideoView(item: image, width: width, blurred: blurred, profileCard: profileCard)
+            } else if image.isGIF {
+                PostThumbnail(item: image, width: width, blurred: blurred || profilePreview)
             } else {
                 let selected = index == ArtFeedLayout.page(artPage ?? 0, count: count)
                 ProgressivePhoto(preview: image.thumbURL ?? image.fullURL, width: width,
@@ -815,7 +817,7 @@ private struct RenderedPostCard: View {
             if item.isVideo && !profilePreview {
                 FeedVideoView(item: item, width: width, blurred: blurred, profileCard: profileCard)
             } else {
-                CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: width)
+                PostThumbnail(item: item, width: width, blurred: blurred || profilePreview)
                     .accessibilityLabel(PostCardView.imageLabel(item.alt, index: index, of: count))
             }
         }
@@ -833,7 +835,7 @@ private struct RenderedPostCard: View {
                     if item.isVideo && !profilePreview {
                         FeedVideoView(item: item, width: width, blurred: blurred, profileCard: profileCard)
                     } else {
-                        CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: width)
+                        PostThumbnail(item: item, width: width, blurred: blurred || profilePreview)
                             .accessibilityLabel(PostCardView.imageLabel(item.alt, index: i, of: media.items.count))
                             .accessibilityIdentifier("masonry-image")
                     }

@@ -3,6 +3,23 @@ import Testing
 @testable import AppleSky
 
 struct PostReturnTests {
+    @MainActor @Test func openingRequestIsSingleUseAndViewerScoped() async throws {
+        let requests = OpeningThread()
+        let now = ContinuousClock.now
+        let result = ThreadView()
+        requests.start(uri: "one", generation: 1, now: now) { result }
+        requests.start(uri: "one", generation: 1, now: now) { ThreadView() }
+        #expect(requests.take(uri: "other", generation: 1, now: now) == nil)
+        let task = try #require(requests.take(uri: "one", generation: 1, now: now))
+        #expect(requests.take(uri: "one", generation: 1, now: now) == nil)
+        let loaded = try await task.value
+        #expect(loaded === result)
+        requests.start(uri: "two", generation: 1, now: now) { result }
+        #expect(requests.take(uri: "two", generation: 2, now: now) == nil)
+        requests.start(uri: "one", generation: 2, now: now) { result }
+        #expect(requests.take(uri: "one", generation: 2, now: now + .seconds(5)) == nil)
+    }
+
     @MainActor @Test func onlyThePostPreviewMovesUntilRelease() {
         let stack = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         let home = UIView(frame: stack.bounds)
@@ -34,6 +51,26 @@ struct PostReturnTests {
             #expect(transform.a == transform.d)
             if distance == 0 { #expect(transform.isIdentity) }
         }
+    }
+
+    @MainActor @Test func postTemporarilyOwnsBothBackGestures() {
+        let edge = UIScreenEdgePanGestureRecognizer()
+        let content = UIPanGestureRecognizer()
+        let disabled = UIPanGestureRecognizer()
+        disabled.isEnabled = false
+        let controller = PostReturnGesture.Controller()
+        controller.suspendNativePops([edge, content, nil, disabled])
+        #expect(!edge.isEnabled && !content.isEnabled)
+        controller.uninstall()
+        #expect(edge.isEnabled && content.isEnabled)
+        #expect(!disabled.isEnabled)
+    }
+
+    @Test func evenAFastFullWidthSwipeCannotCommitBeforeRelease() {
+        for state in [UIGestureRecognizer.State.began, .changed, .cancelled, .failed] {
+            #expect(!PostReturnMotion.commits(distance: 390, velocity: 1200, width: 390, state: state))
+        }
+        #expect(PostReturnMotion.commits(distance: 390, velocity: 1200, width: 390, state: .ended))
     }
 
     @Test func releaseRequiresTravelOrFlickAndHonorsReversal() {

@@ -23,7 +23,14 @@ extension EmbedRecordView {
     /// The post this quoted post quotes in turn, when the AppView included it.
     var nestedQuote: EmbedRecordView? { embeds?.lazy.compactMap(\.quotedRecord).first }
 
-    /// This quoted post's own pictures or video.
+    /// Show the embedded content immediately while fetching the complete thread.
+    var openingPost: PostView? {
+        guard isQuotedPost, !isNotFound, !isDetached, !isBlocked,
+              let uri, let cid, let author, let value else { return nil }
+        return PostView(uri: uri, cid: cid, author: author, record: value, embed: embeds?.first,
+                        indexedAt: indexedAt, labels: labels)
+    }
+
     var previewMedia: PostMedia.Source? { embeds?.lazy.compactMap { PostMedia.source($0) }.first }
 }
 
@@ -99,7 +106,7 @@ struct QuotedPostCard: View {
 
     private func openQuote(_ c: Content) {
         zoomFrame.capture(c.uri)
-        if let post = hydrated {
+        if let post = hydrated ?? shown.openingPost {
             router.open(post)
         } else {
             router.push(.post(uri: c.uri))
@@ -150,9 +157,9 @@ struct QuotedPostCard: View {
 
     private func mediaPreview(_ item: PostMedia.Item, count: Int, blurred: Bool) -> some View {
         Color.clear
-            .aspectRatio(max(1.2, min(item.aspect, 2)), contentMode: .fit)
+            .aspectRatio(max(item.isGIF ? 0.5 : 1.2, min(item.aspect, 2)), contentMode: .fit)
             .overlay {
-                CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: compact ? 240 : 420)
+                PostThumbnail(item: item, width: compact ? 240 : 420, blurred: blurred)
                     .blur(radius: blurred ? 20 : 0)
             }
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

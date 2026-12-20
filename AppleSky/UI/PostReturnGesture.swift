@@ -15,8 +15,9 @@ enum PostReturnMotion {
             .scaledBy(x: scale, y: scale)
     }
 
-    static func commits(distance: CGFloat, velocity: CGFloat, width: CGFloat) -> Bool {
-        guard width > 0, distance >= 18, velocity > -300 else { return false }
+    static func commits(distance: CGFloat, velocity: CGFloat, width: CGFloat,
+                        state: UIGestureRecognizer.State = .ended) -> Bool {
+        guard state == .ended, width > 0, distance >= 18, velocity > -300 else { return false }
         return distance + max(0, velocity) * 0.14 >= width * 0.32
     }
 }
@@ -27,6 +28,7 @@ enum PostReturnMotion {
 @MainActor
 final class PostReturnSource {
     weak var previous: UIViewController?
+    weak var card: UIView?
     let background: UIView
     let target: CGRect
     let size: CGSize
@@ -37,6 +39,7 @@ final class PostReturnSource {
               let host = nav.viewIfLoaded, host.window != nil,
               let snapshot = host.snapshotView(afterScreenUpdates: false) else { return nil }
         self.previous = previous
+        self.card = card
         background = snapshot
         background.frame = host.bounds
         background.isUserInteractionEnabled = false
@@ -74,14 +77,32 @@ struct PostReturnGesture: UIViewControllerRepresentable {
         private weak var pan: UIPanGestureRecognizer?
         private var preview: PostReturnPreview?
         private var settling = false
+        private var savedTransition: UIViewController.Transition?
+        private var suspendedPops: [UIGestureRecognizer] = []
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            guard pan == nil, let page = view.pushedController,
-                  let source = PostZoomAnchors.shared.returns[uri],
-                  let previous = source.previous,
-                  page.navigationController?.viewControllers.dropLast().last === previous else { return }
+            // A cancelled presentation can reappear without didDisappear.
+            if page != nil, pan == nil { uninstall() }
+            guard self.page == nil, let page = view.pushedController,
+                  let nav = page.navigationController, nav.topViewController === page else { return }
             self.page = page
+            savedTransition = page.preferredTransition
+            guard let source = PostZoomAnchors.shared.returns[uri],
+                  let previous = source.previous, nav.viewControllers.dropLast().last === previous,
+                  nav.view.bounds.size == source.size, !source.target.isEmpty,
+                  !UIAccessibility.isReduceMotionEnabled else {
+                // Evicted or unavailable snapshots use the ordinary interactive
+                // stack slide. A zoom with no return card can snap shut.
+                page.preferredTransition = nil
+                return
+            }
+            // Zoom installs its own interactive dismissal in addition to the
+            // stack's edge and content pans. Only our drag owns this page.
+            let options = UIViewController.Transition.ZoomOptions()
+            options.interactiveDismissShouldBegin = { _ in false }
+            page.preferredTransition = .zoom(options: options) { [weak source] _ in source?.card }
+            suspendNativePops([nav.interactivePopGestureRecognizer, nav.interactiveContentPopGestureRecognizer])
             let pan = UIPanGestureRecognizer(target: self, action: #selector(dragged))
             pan.maximumNumberOfTouches = 1
             pan.delegate = self
@@ -89,14 +110,50 @@ struct PostReturnGesture: UIViewControllerRepresentable {
             self.pan = pan
         }
 
+        func suspendNativePops(_ gestures: [UIGestureRecognizer?]) {
+            for case let pop? in gestures where pop.isEnabled {
+                if !suspendedPops.contains(where: { $0 === pop }) { suspendedPops.append(pop) }
+                pop.isEnabled = false
+            }
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            // A captured background no longer covers the screen after rotation.
+            // Give the stack its gestures back if a preview cannot be used.
+            guard pan != nil, let page, let nav = page.navigationController, nav.topViewController === page,
+                  nav.transitionCoordinator == nil else { return }
+            if PostZoomAnchors.shared.returns[uri]?.size != nav.view.bounds.size || UIAccessibility.isReduceMotionEnabled {
+                releasePan()
+                page.preferredTransition = nil
+            }
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            // Return the stack gestures before a child screen installs its own.
+            // Keep a landed preview in place until the underlying pop finishes.
+            releasePan()
+        }
+
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
             uninstall()
         }
 
-        func uninstall() {
+        private func releasePan() {
             if let pan { pan.view?.removeGestureRecognizer(pan) }
             pan = nil
+            for pop in suspendedPops { pop.isEnabled = true }
+            suspendedPops.removeAll()
+            if !settling { reset() }
+        }
+
+        func uninstall() {
+            releasePan()
+            if let page { page.preferredTransition = savedTransition }
+            page = nil
+            savedTransition = nil
             reset()
         }
 
@@ -132,8 +189,6 @@ struct PostReturnGesture: UIViewControllerRepresentable {
         func gestureRecognizer(_ gesture: UIGestureRecognizer,
                                shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             guard let nav = page?.navigationController else { return false }
-            if other === nav.interactivePopGestureRecognizer ||
-                other === nav.interactiveContentPopGestureRecognizer { return true }
             guard other is UIPanGestureRecognizer || other is UISwipeGestureRecognizer,
                   let host = other.view, host === nav.view || host.isDescendant(of: nav.view),
                   let pageView = page?.viewIfLoaded else {
@@ -160,8 +215,8 @@ struct PostReturnGesture: UIViewControllerRepresentable {
             case .ended, .cancelled, .failed:
                 // No navigation writes until the finger is lifted and the
                 // preview has landed. Reversal and system cancellation are free.
-                let commit = pan.state == .ended && PostReturnMotion.commits(
-                    distance: delta.x, velocity: pan.velocity(in: nil).x, width: preview.bounds.width)
+                let commit = PostReturnMotion.commits(
+                    distance: delta.x, velocity: pan.velocity(in: nil).x, width: preview.bounds.width, state: pan.state)
                 settling = true
                 UIView.animate(withDuration: commit ? 0.23 : 0.17, delay: 0,
                                options: [.curveEaseOut, .beginFromCurrentState]) {

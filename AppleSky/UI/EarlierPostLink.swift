@@ -10,7 +10,7 @@ struct EarlierPostLink: View {
         let matches = index.earlier(than: post, firstOnly: compact)
         ForEach(matches, id: \.earlier.uri) { match in
             Button {
-                router.push(.post(uri: match.earlier.uri))
+                router.open(match.earlier)
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "square.on.square")

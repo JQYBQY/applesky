@@ -1,10 +1,71 @@
 import Foundation
 import AVFoundation
+import ImageIO
 import UIKit
 import Testing
 @testable import AppleSky
 
 struct VideoGestureTests {
+    @MainActor @Test func tappedVideoKeepsOnlyItsAssetThroughFeedTeardown() throws {
+        let url = try silentClip()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let manager = VideoPlaybackManager()
+        let warmer = VideoWarmup()
+        let original = AVPlayerItem(url: url)
+        let preview = AVPlayer(playerItem: original)
+        manager.activate(preview)
+        warmer.preparePost(url, manager: manager)
+        #expect(!warmer.hasPlayer(for: url))
+        manager.deactivate(preview)
+        preview.replaceCurrentItem(with: nil)
+        #expect(warmer.takePlayer(for: url, asPreview: true) == nil)
+        let focused = try #require(warmer.takePlayer(for: url)?.currentItem)
+        #expect(focused !== original)
+        #expect(focused.asset === original.asset)
+        #expect(warmer.takePlayer(for: url) == nil)
+    }
+
+    @Test func gifSizeComesFromMediaEvenInQuotedPosts() throws {
+        let uri = "https://cdn.example/clip.GIF?hh=280&ww=498"
+        let embed = EmbedView(media: EmbedMediaBox(external: EmbedExternalView(uri: uri)))
+        let source = try #require(PostMedia.source(embed))
+        let item = try #require(source.first)
+        #expect(item.isGIF && !item.isVideo)
+        #expect(item.aspect == 498.0 / 280)
+        #expect(abs(source.sumHeights { 498 / $0 } - 280) < 0.001)
+        #expect(PostMedia.gifAspect("https://cdn.example/a.gif?width=100&height=200") == 0.5)
+        #expect(PostMedia.gifAspect("https://cdn.example/a.gif?w=100&h=0") == nil)
+        #expect(!PostMedia.isGifExternal("https://cdn.example/page?redirect=cat.gif"))
+    }
+
+    @MainActor @Test func gifAdvancesAndLoopsWithAuthoredTiming() async throws {
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, "com.compuserve.gif" as CFString, 2, nil))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 40), format: format)
+        for (color, delay) in [(UIColor.red, 0.06), (.blue, 0.2)] {
+            let frame = renderer.image { ctx in
+                color.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 80, height: 40))
+            }
+            CGImageDestinationAddImage(destination, try #require(frame.cgImage), [
+                kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]
+            ] as CFDictionary)
+        }
+        #expect(CGImageDestinationFinalize(destination))
+        let decoder = try #require(GIFDecoder(data: data as Data, width: 80))
+        let a = await decoder.next(), b = await decoder.next(), loop = await decoder.next()
+        let first = try #require(a)
+        #expect(first.image.size.width == 2 * first.image.size.height)
+        #expect(first.image !== b?.image)
+        #expect(first.image === loop?.image)
+        #expect(first.delay == GIFDecoder.delay(0.06))
+        #expect(b?.delay == GIFDecoder.delay(0.2))
+        #expect(GIFDecoder.delay(0) == .milliseconds(100))
+        #expect(GIFDecoder(data: Data(), width: 100) == nil)
+    }
+
     @Test func sideHoldRequiresDownwardTravelToLockSpeed() {
         let hold = ReelSpeedHold(original: 1.25)
         for drag: CGFloat in [-200, 0, 12, 31, .infinity, .nan] {

@@ -84,6 +84,14 @@ struct FeedStoreTests {
             MediaWindow.plan(after: i, count: photos.count, backward: backward, width: 304,
                              layout: layout, wifi: wifi, allowSensitive: false) { photos[$0] }
         }
+        let urls = PreviewURLs()
+        for i in 0..<6 {
+            let cached = MediaWindow.plan(after: i, count: photos.count, backward: false, width: 304,
+                                          layout: .cards, wifi: true, allowSensitive: false,
+                                          parse: urls.resolve) { photos[$0] }
+            #expect(cached.pictures == window(i, false, .cards).pictures)
+        }
+        #expect(urls.misses == 11)
         let forward = window(2, false, .cards)
         #expect(forward.pictures.map(\.url.lastPathComponent) == ["3","4","5","6","7","8"])
         #expect(forward.pictures.allSatisfy { $0.width == 304 })

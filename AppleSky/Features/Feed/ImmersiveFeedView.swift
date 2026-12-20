@@ -358,19 +358,19 @@ struct ImmersiveFeedPane: View {
     /// Watch thread stays opposite the back button.
     @ViewBuilder
     private var topTrailingChrome: some View {
-        HStack(spacing: 8) {
+        VStack(alignment: .trailing, spacing: 6) {
+            if let post = current {
+                WatchButton(post: interactions.currentVersion(of: post), overMedia: true,
+                            floating: true, labeled: true, beforeLogin: close)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .accessibilityIdentifier("flow-watch")
+            }
             if !settings.textOnly, let media = PostMedia.source(current?.embed), media.count > 1 {
                 Text("\(OnePostImages.shared.position(for: current?.uri) + 1)/\(media.count)")
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
                     .background(.ultraThinMaterial, in: Capsule())
-            }
-            if let post = current {
-                WatchButton(post: interactions.currentVersion(of: post), overMedia: true,
-                            floating: true, beforeLogin: close)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .accessibilityIdentifier("flow-watch")
             }
         }
         .padding(.trailing, 14)
@@ -1023,8 +1023,12 @@ private struct ReelPhoto: View {
     let active: Bool
 
     var body: some View {
-        ProgressivePhoto(preview: item.thumbURL ?? item.fullURL, width: width,
-                         full: active ? (item.fullURL ?? item.thumbURL) : nil, fullWidth: width * 2)
+        if item.isGIF, let url = item.fullURL ?? item.thumbURL {
+            AnimatedGIF(url: url, width: width, enabled: active, inScroll: false)
+        } else {
+            ProgressivePhoto(preview: item.thumbURL ?? item.fullURL, width: width,
+                             full: active ? (item.fullURL ?? item.thumbURL) : nil, fullWidth: width * 2)
+        }
     }
 }
 

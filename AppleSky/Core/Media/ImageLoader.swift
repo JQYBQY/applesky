@@ -85,22 +85,31 @@ actor ImageLoader {
             if let hit = memory.object(forKey: bucket as NSString) { return hit }
             // A feed thumbnail, a Reel and a prefetch may request different
             // pixel sizes of one URL. Fetch the encoded bytes only once.
-            let data = await originals.value(for: url) {
-                let file = dir.appending(path: Self.fileName(for: url))
-                if let cached = writes.pending(file) ?? (try? Data(contentsOf: file)) { return cached }
-                guard !Task.isCancelled, let (fetched, resp) = try? await Self.session.data(from: url),
-                      (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
-                      !Task.isCancelled else { return nil }
-                // Do not wait for an atomic disk write before decoding the visible image.
-                writes.enqueue(fetched, at: file, generation: generation)
-                return fetched
-            }
+            let data = await Self.encoded(url, originals: originals, dir: dir, writes: writes, generation: generation)
             guard !Task.isCancelled, let data,
                   let img = Self.downsample(data: data, maxPixel: max(pixelWidth, 64)) else { return nil }
             memory.setObject(img, forKey: bucket as NSString,
                              cost: Int(img.size.width * img.size.height * img.scale * img.scale * 4))
             if pixelWidth >= 128 { previews.remember(img, for: url) }
             return img
+        }
+    }
+
+    func originalData(for url: URL) async -> Data? {
+        await Self.encoded(url, originals: originals, dir: dir, writes: writes, generation: writes.generation)
+    }
+
+    private nonisolated static func encoded(_ url: URL, originals: SharedImageWork<URL, Data>,
+                                             dir: URL, writes: ImageDiskWrites, generation: Int) async -> Data? {
+        await originals.value(for: url) {
+            let file = dir.appending(path: Self.fileName(for: url))
+            if let cached = writes.pending(file) ?? (try? Data(contentsOf: file)) { return cached }
+            guard !Task.isCancelled, let (fetched, resp) = try? await Self.session.data(from: url),
+                  (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+                  !Task.isCancelled else { return nil }
+            // Do not wait for an atomic disk write before decoding the visible image.
+            writes.enqueue(fetched, at: file, generation: generation)
+            return fetched
         }
     }
 

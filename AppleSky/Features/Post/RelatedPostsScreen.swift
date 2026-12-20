@@ -90,7 +90,7 @@ struct RelatedPostsScreen: View {
                     Section {
                         ForEach(suggestions) { result in
                             if index.eligible(result.post) {
-                                Button { router.push(.post(uri: result.post.uri)) } label: {
+                                Button { router.open(result.post) } label: {
                                     HStack(spacing: 12) {
                                         CachedImage(url: result.url, targetWidth: 110)
                                             .frame(width: 84, height: 84).clipped()
@@ -258,7 +258,7 @@ struct MatchExamples: View {
             ForEach(posts) { post in
                 Section {
                     Button {
-                        router.push(.post(uri: post.uri))
+                        router.open(post)
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             CachedImage(url: PostMedia.source(post.embed)?.first?.thumbURL, targetWidth: 320, contentMode: .fit)

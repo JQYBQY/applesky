@@ -17,6 +17,21 @@ final class VideoWarmup {
     private let maxEntries = 2
 
     private var nextReel: URL?
+    private var tappedAsset: AVURLAsset?
+
+    /// Keep the already-loading asset through the navigation transition.
+    /// Creating another player before the tap returns stalls the push.
+    func preparePost(_ url: URL, manager: VideoPlaybackManager = .shared) {
+        tappedAsset = nil
+        if entries[url] != nil { warm(url); return }
+        guard let asset = manager.previewAsset(for: url) else { return }
+        tappedAsset = asset
+        Task { [weak self, weak asset, expiry] in
+            try? await Task.sleep(for: expiry)
+            if self?.tappedAsset === asset { self?.tappedAsset = nil }
+        }
+    }
+
     private let expiry: Duration
     private let canPreload: () -> Bool
 
@@ -43,7 +58,8 @@ final class VideoWarmup {
     /// Reserve at most one slot for scrolling previews. Never evict a
     /// deliberate navigation or a Reel to make room for a speculative card.
     func preparePreview(_ url: URL, resolution: CGSize) {
-        guard canPreload(), entries[url] == nil else { return }
+        guard canPreload(), entries[url] == nil, tappedAsset?.url != url,
+              VideoPlaybackManager.shared.previewAsset(for: url) == nil else { return }
         if let old = entries.first(where: { $0.value.preview }) {
             entries.removeValue(forKey: old.key)
             old.value.player.replaceCurrentItem(with: nil)
@@ -89,6 +105,10 @@ final class VideoWarmup {
         if nextReel == url {
             guard !asPreview else { return nil }
             nextReel = nil
+        }
+        if let asset = tappedAsset, asset.url == url, !asPreview {
+            tappedAsset = nil
+            return AVPlayer(playerItem: AVPlayerItem(asset: asset))
         }
         guard let player = entries.removeValue(forKey: url)?.player,
               player.status != .failed, let item = player.currentItem, item.status != .failed else { return nil }

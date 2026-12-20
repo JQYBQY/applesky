@@ -13,6 +13,22 @@ enum ForumAlbumLayout {
     }
 }
 
+/// Successive six-row windows usually share five rows. Reuse their URLs
+/// without caching moderation decisions, post models, or array positions.
+final class PreviewURLs {
+    private var entries: [String: URL] = [:]
+    private(set) var misses = 0
+
+    func resolve(_ raw: String) -> URL? {
+        if let cached = entries[raw] { return cached }
+        guard let url = URL(string: raw) else { return nil }
+        misses &+= 1
+        if entries.count >= 64 { entries.removeAll(keepingCapacity: true) }
+        entries[raw] = url
+        return url
+    }
+}
+
 /// Plan only the next few rows in the actual display order. No player or
 /// image view is mounted offscreen, and every request uses the view's width.
 struct MediaWindow {
@@ -42,6 +58,7 @@ struct MediaWindow {
 
     static func plan(after index: Int, count: Int, backward: Bool, width: CGFloat,
                      layout: Layout, wifi: Bool, allowSensitive: Bool,
+                     parse: (String) -> URL? = { URL(string: $0) },
                      post: (Int) -> PostView) -> Self {
         var result = Self()
         guard width > 0, (0..<count).contains(index) else { return result }
@@ -52,12 +69,12 @@ struct MediaWindow {
             guard i >= 0, i < count, result.pictures.count < budget else { break }
             let row = post(i)
             guard let source = PostMedia.source(row.embed), eligible(row, allowSensitive: allowSensitive) else { continue }
-            if case let .video(_, _, _, aspect) = source {
-                if let poster = source.previewURL {
+            if case let .video(playlist, _, _, aspect) = source {
+                if let poster = source.preview(at: 0, parse: parse) {
                     result.pictures.append(Picture(url: poster, width: layout == .reels ? 600 : width))
                 }
                 if wifi, layout != .profile, layout != .reels, step <= 3, result.clip == nil,
-                   let url = source.playlistURL, url.scheme?.lowercased() == "https", url.host != nil {
+                   let url = parse(playlist), url.scheme?.lowercased() == "https", url.host != nil {
                     result.clip = Clip(url: url, width: width, aspect: aspect)
                 }
                 continue
@@ -68,11 +85,11 @@ struct MediaWindow {
             let previewWidth = forumAlbum ? ForumAlbumLayout.slideWidth(width) : width
             let shown = min(source.count, carousel || forumAlbum ? 2 : 4, budget - result.pictures.count)
             for slide in 0..<shown {
-                guard let url = source.preview(at: slide) else { continue }
+                guard let url = source.preview(at: slide, parse: parse) else { continue }
                 result.pictures.append(Picture(url: url, width: previewWidth))
             }
             // Only the nearest carousel's first slide gets a full decode.
-            if carousel, wifi, step == 1, width <= 500, let first = source.first,
+            if carousel, wifi, step == 1, width <= 500, let first = source.first, !first.isGIF,
                let full = first.fullURL, full != first.thumbURL || layout == .reels {
                 result.pictures.append(Picture(url: full, width: width * 2))
             }
@@ -116,6 +133,7 @@ final class LookaheadBatch {
 @MainActor
 final class MediaLookahead {
     private typealias Picture = MediaWindow.Picture
+    private var urls = PreviewURLs()
     private var anchors: [Int: Int] = [:]
     private var windows: [Int: MediaWindow] = [:]
     private var pending: [Picture] = []
@@ -134,7 +152,7 @@ final class MediaLookahead {
         let previous = anchors.updateValue(index, forKey: lane)
         let plan = MediaWindow.plan(after: index, count: count, backward: index < (previous ?? index),
                                     width: width, layout: layout, wifi: network.canPreloadVideo,
-                                    allowSensitive: allowSensitive, post: post)
+                                    allowSensitive: allowSensitive, parse: urls.resolve, post: post)
         // Allow a newly visible row one step to join the pending decode.
         // If the user flings past it, release our interest in the request.
         let old = windows.updateValue(plan, forKey: lane)
@@ -195,6 +213,7 @@ final class MediaLookahead {
     func stop() {
         preparation?.cancel()
         clip = nil
+        urls = PreviewURLs()
         anchors.removeAll()
         windows.removeAll()
         handoff.removeAll()

@@ -223,23 +223,33 @@ struct PostDetailScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(isStandalone ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
-            if isMyThread && !commentsOnly {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingGate = true
-                    } label: {
-                        Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
-                    }
-                    .accessibilityLabel("Reply controls")
-                }
-            }
             if isStandalone, let post = focusedPost {
-                ToolbarItem(placement: .topBarTrailing) {
-                    WatchButton(post: post, floating: true)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                        .accessibilityIdentifier("post-watch")
+                ToolbarItem(placement: .topBarLeading) {
+                    PostAuthorTitle(author: post.author)
                 }
                 .sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 2) {
+                        WatchButton(post: post, floating: true, labeled: true)
+                            .accessibilityIdentifier("post-watch")
+                        PostHeaderActions(post: post, showWatch: false) {
+                            if isMyThread {
+                                Button("Reply controls", systemImage: "bubble.left.and.exclamationmark.bubble.right") {
+                                    showingGate = true
+                                }
+                            }
+                            PostContextMenu(post: post, compact: true)
+                        }
+                    }
+                    .glassEffect(.regular, in: .capsule)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else if isMyThread && !commentsOnly {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Reply controls", systemImage: "bubble.left.and.exclamationmark.bubble.right") {
+                        showingGate = true
+                    }
+                }
             }
         }
         .sheet(isPresented: $showingGate) {
@@ -300,7 +310,7 @@ struct PostDetailScreen: View {
             let expectedSort = threadSort
             async let preference = session.commentOrder()
             async let earlyGate: Void = loadGate(for: compactHeader)
-            await load()
+            await load(opening: isStandalone)
             guard !Task.isCancelled, generation == session.generation else { return }
             await earlyGate
             if compactHeader == nil || compactHeader?.forumRoot != thread?.post?.forumRoot {
@@ -354,11 +364,17 @@ struct PostDetailScreen: View {
         }
     }
 
-    private func load() async {
+    private func load(opening: Bool = false) async {
         error = nil
+        let generation = session.generation
         do {
-            let fetched = try await session.withAuthRetry { [uri] t in try await BskyAPI.thread(t, uri: uri) }
-            guard !Task.isCancelled else { return }
+            let fetched: ThreadView
+            if opening, let task = PostSeed.shared.opening.take(uri: uri, generation: generation) {
+                fetched = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            } else {
+                fetched = try await session.withAuthRetry { [uri] t in try await BskyAPI.thread(t, uri: uri) }
+            }
+            guard !Task.isCancelled, session.generation == generation else { return }
             // Insert the context and resolve the initial anchor in the same layout pass.
             // Subsequent refreshes must preserve the reader's current scroll position.
             if thread == nil, !commentsOnly, fetched.parent != nil, !readingPosition.isPositionedByUser {
@@ -375,6 +391,7 @@ struct PostDetailScreen: View {
             interactions.reconcile(with: fresh)
             interactions.reconcileReplies(in: fetched)
         } catch {
+            guard !Task.isCancelled, session.generation == generation else { return }
             self.error = friendlyError(error)
         }
     }
@@ -830,6 +847,32 @@ struct PostDetailScreen: View {
 }
 
 /// The focused post: full media, text, stats row, action bar.
+private struct PostAuthorTitle: View {
+    let author: ProfileViewBasic
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        HStack(spacing: 7) {
+            FollowableAvatar(author: author, size: 30, openProfile: openProfile)
+            Button(action: openProfile) {
+                VStack(alignment: .leading, spacing: 0) {
+                    AuthorNameView(author: author, font: .subheadline.weight(.semibold), badgeSize: 11)
+                    Text(verbatim: "@\(author.handle)").font(.caption2).foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .frame(maxWidth: 132, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 6).padding(.trailing, 10)
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityIdentifier("post-author")
+    }
+
+    private func openProfile() { router.push(.profile(actor: author.did)) }
+}
+
 struct MainPostView: View {
     let post: PostView
     let showWatch: Bool
@@ -842,21 +885,23 @@ struct MainPostView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 4) {
-                Button {
-                    router.push(.profile(actor: post.author.did))
-                } label: {
-                    HStack(spacing: 8) {
-                        FollowableAvatar(author: post.author, size: 40)
-                        VStack(alignment: .leading, spacing: 1) {
-                            AuthorNameView(author: post.author, font: .subheadline.weight(.semibold))
-                            Text("@\(post.author.handle)").font(.caption).foregroundStyle(.secondary)
+            if showWatch {
+                HStack(spacing: 4) {
+                    Button {
+                        router.push(.profile(actor: post.author.did))
+                    } label: {
+                        HStack(spacing: 8) {
+                            FollowableAvatar(author: post.author, size: 40)
+                            VStack(alignment: .leading, spacing: 1) {
+                                AuthorNameView(author: post.author, font: .subheadline.weight(.semibold))
+                                Text("@\(post.author.handle)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
                         }
-                        Spacer()
                     }
+                    .buttonStyle(.plain)
+                    PostHeaderActions(post: post, showWatch: showWatch)
                 }
-                .buttonStyle(.plain)
-                PostHeaderActions(post: post, showWatch: showWatch)
             }
 
             PostContents(post: post, openLightbox: openLightbox)
@@ -927,9 +972,17 @@ struct PostContents: View {
                             // The feed already decoded the thumb, so it stands in while
                             // the full-size image lands — that's the wait you used to see
                             // opening a post from a profile.
-                            ProgressivePhoto(preview: item.thumbURL, width: 420,
-                                             full: item.fullURL ?? item.thumbURL, fullWidth: 600)
-                            .aspectRatio(item.aspect, contentMode: .fit)
+                            Group {
+                                if item.isGIF {
+                                    PostThumbnail(item: item, width: 420, blurred: blurred)
+                                        .aspectRatio(item.aspect == 1 ? nil : item.aspect, contentMode: .fit)
+                                        .frame(maxWidth: .infinity)
+                                } else {
+                                    ProgressivePhoto(preview: item.thumbURL, width: 420,
+                                                     full: item.fullURL ?? item.thumbURL, fullWidth: 600)
+                                        .aspectRatio(item.aspect, contentMode: .fit)
+                                }
+                            }
                             .feedPinch(item, blurred: blurred, fit: true)
                             // Tap only — a Button here fired on release for swipes the
                             // scroll view didn't claim, opening the viewer mid-scroll.
@@ -1141,7 +1194,7 @@ struct CompactPostRow: View {
             if !settings.textOnly, let first = PostMedia.source(post.embed)?.first {
                 let thumbnail = ThreadThumbnailFrame(aspect: first.aspect) {
                     if !deferThumbnail || thumbnailVisible {
-                        CachedImage(url: first.thumbURL ?? first.fullURL, targetWidth: 180)
+                        PostThumbnail(item: first, width: 180, blurred: settings.nsfw == .blurred && ContentLabels.isNsfw(post))
                             .blur(radius: settings.nsfw == .blurred && ContentLabels.isNsfw(post) ? 20 : 0)
                     }
                 }

@@ -18,12 +18,17 @@ final class VideoPlaybackManager {
     /// A tapped preview already has an asset loading. Keep its metadata but
     /// give the next player independent time, quality, buffer and audio settings.
     func makeItem(for url: URL) -> AVPlayerItem {
+        if let asset = previewAsset(for: url) { return AVPlayerItem(asset: asset) }
+        return AVPlayerItem(url: url)
+    }
+
+    func previewAsset(for url: URL) -> AVURLAsset? {
         for preview in feedPlayers.allObjects {
             guard let item = preview.currentItem, let asset = item.asset as? AVURLAsset,
                   asset.url == url, item.status != .failed, preview.status != .failed else { continue }
-            return AVPlayerItem(asset: asset)
+            return asset
         }
-        return AVPlayerItem(url: url)
+        return nil
     }
 
     /// Focused player (post detail, Flow, lightbox). Pauses every feed cell.
@@ -368,7 +373,7 @@ struct MediaLightbox: View {
     }
 
     private func photo(_ item: PostMedia.Item, size: CGSize) -> some View {
-        ZoomableImage(url: item.fullURL ?? item.thumbURL, containerSize: size,
+        ZoomableImage(url: item.fullURL ?? item.thumbURL, containerSize: size, gif: item.isGIF,
                       onZoomChange: { zooming in
                           zoomed = zooming
                           if !zooming { withAnimation(.snappy(duration: 0.2)) { showChrome = true } }
@@ -508,6 +513,7 @@ struct MediaLightbox: View {
 struct ZoomableImage: View {
     let url: URL?
     let containerSize: CGSize
+    var gif = false
     var onZoomChange: (Bool) -> Void = { _ in }
     var onTap: () -> Void = {}
 
@@ -521,8 +527,14 @@ struct ZoomableImage: View {
     private var isZoomed: Bool { zoom > 1.01 }
 
     var body: some View {
-        let image = CachedImage(url: url, targetWidth: max(containerSize.width, containerSize.height) * 2,
-                    contentMode: .fit, showsPlaceholder: false)
+        let image = Group {
+            if gif, let url {
+                AnimatedGIF(url: url, width: max(containerSize.width, containerSize.height), inScroll: false)
+            } else {
+                CachedImage(url: url, targetWidth: max(containerSize.width, containerSize.height) * 2,
+                            contentMode: .fit, showsPlaceholder: false)
+            }
+        }
             .frame(width: containerSize.width, height: containerSize.height)
             .scaleEffect(zoom)
             .offset(offset)

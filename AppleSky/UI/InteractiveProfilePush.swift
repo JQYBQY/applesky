@@ -369,7 +369,7 @@ final class ProfilePushCoordinator: NSObject, UIGestureRecognizerDelegate {
         // Only yield to the interactive pop when there is somewhere to pop to. Requiring a
         // *disabled* pop to fail first (root of the stack) can leave this gesture stuck and
         // never beginning — which is Home's one-post → author swipe.
-        if let nav = probe.pushedController?.navigationController,
+        if !reservingLeadingEdge, let nav = probe.pushedController?.navigationController,
            nav.viewControllers.count > 1,
            let pop = nav.interactivePopGestureRecognizer {
             recognizer.require(toFail: pop)
