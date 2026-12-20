@@ -106,7 +106,7 @@ struct SettingsScreen: View {
                         get: { threadSort },
                         set: { new in
                             threadSort = new
-                            Task { try? await session.withAuthRetry { t in try await BskyAPI.setThreadSort(t, new) } }
+                            session.chooseCommentOrder(new)
                         })) {
                         ForEach(ThreadSort.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
@@ -180,7 +180,7 @@ struct SettingsScreen: View {
         .navigationTitle("Settings")
         .task {
             diskBytes = await ImageLoader.diskUsageBytes()
-            if session.isLoggedIn { threadSort = await BskyAPI.threadSort(session.transport) ?? .hotness }
+            if session.isLoggedIn { threadSort = await session.commentOrder() ?? .hotness }
         }
         .confirmationDialog("Clear all local data?", isPresented: $confirmClearAll, titleVisibility: .visible) {
             Button("Yes, clear everything", role: .destructive) {

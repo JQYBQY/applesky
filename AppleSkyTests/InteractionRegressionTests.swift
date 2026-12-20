@@ -6,6 +6,103 @@ import Testing
 
 @MainActor
 struct InteractionRegressionTests {
+    @Test func forumBatchPreservesPinsAndDiscardsStaleActivity() throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let watch = ForumWatch(account: "one", defaults: defaults)
+        for key in ["mine", "theirs", "old"] { watch.setWatched(true, for: watch.ticket(key)) }
+        let expired = watch.ticket("old")
+        watch.setWatched(false, for: expired)
+        watch.setWatched(true, for: watch.ticket("old"))
+        watch.setPinned(true, for: "theirs")
+        let activity = ForumActivity(reply: "reply", at: Date())
+        watch.receive([
+            .init(ticket: watch.ticket("mine"), activity: activity, ownIDs: ["reply"]),
+            .init(ticket: watch.ticket("theirs"), activity: activity, ownIDs: []),
+            .init(ticket: expired, activity: activity, ownIDs: [])
+        ])
+        let restored = ForumWatch(account: "one", defaults: defaults)
+        #expect(restored.isPinned("theirs"))
+        #expect(restored.isUnread("theirs"))
+        #expect(!restored.isUnread("mine"))
+        #expect(!restored.isUnread("old"))
+    }
+
+    @Test func forumPreviewAndCommentOrderExpirePerAccount() throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let watch = ForumWatch(account: "one", defaults: defaults)
+        let root = PostView(uri: "topic", cid: "1", author: ProfileViewBasic(did: "a", handle: "a.test"))
+        let now = ContinuousClock.now
+        watch.select(root, mode: "safe", now: now)
+        #expect(watch.selected("topic", mode: "safe") == nil)
+        watch.updatePreferences([])
+        watch.select(root, mode: "safe", now: now)
+        #expect(watch.selected("topic", mode: "safe", now: now + .seconds(29))?.uri == "topic")
+        #expect(watch.selected("topic", mode: "other") == nil)
+        #expect(watch.selected("topic", mode: "safe", now: now + .seconds(30)) == nil)
+        watch.updatePreferences([.string("changed")])
+        #expect(watch.selected("topic", mode: "safe") == nil)
+        let sort = BskyAPI.replyOrder(in: [.object(["$type": .string("app.bsky.actor.defs#threadViewPref"), "sort": .string("newest")])])
+        #expect(sort == .newest)
+        watch.rememberOrder(sort?.rawValue, now: now)
+        #expect(watch.recentOrder(now: now + .seconds(119)) == "newest")
+        #expect(watch.recentOrder(now: now + .seconds(120)) == nil)
+        watch.invalidate()
+        #expect(watch.recentOrder() == nil)
+    }
+
+    @Test func concurrentForumReadsShareOnlyInflightPreferences() async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let watch = ForumWatch(account: "one", defaults: defaults)
+        let calls = Mutex(0)
+        let fetch: @MainActor @Sendable () async throws -> [JSONValue] = {
+            calls.withLock { $0 += 1 }
+            try await Task.sleep(for: .milliseconds(40))
+            return [.string("ok")]
+        }
+        async let first = watch.readPreferences(fetch)
+        async let second = watch.readPreferences(fetch)
+        let pair = try await (first, second)
+        #expect(pair.0 == pair.1)
+        #expect(calls.withLock { $0 } == 1)
+        _ = try await watch.readPreferences(fetch)
+        #expect(calls.withLock { $0 } == 2)
+    }
+
+    @Test func forumPagesOnlyAfterScrollingNearEnd() {
+        #expect(!ForumPaging.nearEnd(top: 0, bottom: 800, height: 800))
+        #expect(!ForumPaging.nearEnd(top: 100, bottom: 900, height: 1500))
+        #expect(ForumPaging.nearEnd(top: 280, bottom: 1080, height: 1500))
+    }
+
+    @Test func transitionPreviewIsWeakAndURLSpecific() throws {
+        let previews = TransitionPreviews()
+        let url = try #require(URL(string: "https://example.com/photo"))
+        var image: UIImage? = UIImage()
+        previews.remember(try #require(image), for: url)
+        #expect(previews.image(for: url) === image)
+        #expect(previews.image(for: url.appendingPathComponent("other")) == nil)
+        image = nil
+        #expect(previews.image(for: url) == nil)
+    }
+
+    @Test func clearingSeenPostsDuringScrollDoesNotResurrectHistory() async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = AppSettings(defaults: defaults)
+        for i in 0..<250 { settings.markSeen(String(i)) }
+        settings.clearSeen()
+        settings.markSeen("new")
+        try await Task.sleep(for: .seconds(1))
+        #expect(defaults.stringArray(forKey: "seenPosts") == ["new"])
+    }
+
     @Test func loadingThreadMediaNeverMovesTheNextRow() {
         for width: CGFloat in [100, 180, 336] {
             for aspect: Double in [0.25, 1, 16.0 / 9, 3.2] {

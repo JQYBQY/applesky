@@ -332,6 +332,7 @@ final class AppSettings {
     }
     var seenSnapshot: Set<String> { history.members }
     @ObservationIgnored private var seenPersistTask: Task<Void, Never>?
+    @ObservationIgnored private var seenDeadline = ContinuousClock.now
     /// "Hide read posts", from the eye button's panel or by pressing and holding the eye.
     // Previous builds automatically saved false on every first launch, even
     // without a tap. Store an explicit opt-out from the new default per account.
@@ -571,10 +572,17 @@ final class AppSettings {
     }
 
     private func scheduleSeenPersist() {
-        seenPersistTask?.cancel()
+        // During a fling just extend the deadline. One sleeper per burst,
+        // even when multiple columns leave the screen on the same frame.
+        seenDeadline = .now + .milliseconds(750)
+        guard seenPersistTask == nil else { return }
         seenPersistTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(750))
+            while seenDeadline > .now {
+                do { try await Task.sleep(until: seenDeadline, clock: .continuous) }
+                catch { return }
+            }
             guard !Task.isCancelled else { return }
+            seenPersistTask = nil
             d.set(seenPostUris, forKey: "seenPosts")
         }
     }

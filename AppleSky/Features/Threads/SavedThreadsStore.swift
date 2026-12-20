@@ -1,6 +1,25 @@
 import Foundation
 import Observation
 
+enum ForumCommunity {
+    /// Keep community names compatible with the hashtag parser used by Compose.
+    static func name(_ input: String) -> String? {
+        var name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.hasPrefix("#") { name.removeFirst() }
+        guard (1...64).contains(name.count), name.utf8.count <= 128,
+              name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return nil }
+        return name.lowercased()
+    }
+
+    static func tags(_ post: PostView) -> [String] {
+        var seen = Set<String>()
+        return (post.record?.facets ?? []).flatMap(\.features).compactMap { feature in
+            guard feature.type?.hasSuffix("#tag") == true, let tag = feature.tag.flatMap(name), seen.insert(tag).inserted else { return nil }
+            return tag
+        }
+    }
+}
+
 /// Keep the author and preview tied to the same visible reply, even for nested
 /// conversations or when two replies share a timestamp. This is never persisted.
 final class SavedThread: Identifiable, Equatable, Sendable {
@@ -12,6 +31,7 @@ final class SavedThread: Identifiable, Equatable, Sendable {
     }
 
     let root: PostView
+    let tags: [String]
     let created: Date
     let replyCount: Int
     let lastActivity: Date
@@ -27,6 +47,7 @@ final class SavedThread: Identifiable, Equatable, Sendable {
 
     init(root: PostView, replyCount: Int, lastActivity: Date, latestReply: PostView?, created: Date? = nil) {
         self.root = root
+        self.tags = ForumCommunity.tags(root)
         self.created = created ?? parseISODate(root.record?.createdAt ?? root.indexedAt ?? "") ?? .distantPast
         self.replyCount = replyCount
         self.lastActivity = lastActivity
@@ -110,9 +131,52 @@ struct ForumActivity: Codable, Equatable {
     @ObservationIgnored private let conversations = NSCache<NSString, Conversation>()
     @ObservationIgnored private(set) var preferences: [JSONValue]?
 
+    // The app and share extension share this store. Keep the wire value here
+    // so a new login cannot inherit the last account's comment order.
+    @ObservationIgnored private var order: (String, ContinuousClock.Instant)?
+    @ObservationIgnored private(set) var orderRevision = 0
+    func recentOrder(now: ContinuousClock.Instant = .now) -> String? {
+        guard active, let order, now < order.1 else { return nil }
+        return order.0
+    }
+    func rememberOrder(_ value: String?, now: ContinuousClock.Instant = .now) {
+        guard active else { return }
+        orderRevision &+= 1
+        order = value.map { ($0, now + .seconds(120)) }
+    }
+
+    // Public discovery and watched refresh run concurrently. Share only the
+    // in-flight request, never a stale moderation policy across refreshes.
+    @ObservationIgnored private var preferenceRead: (UUID, Task<[JSONValue], Error>)?
+    func readPreferences(_ fetch: @escaping @MainActor () async throws -> [JSONValue]) async throws -> [JSONValue] {
+        try Task.checkCancellation()
+        guard active else { throw CancellationError() }
+        let (id, task) = preferenceRead ?? (UUID(), Task { try await fetch() })
+        preferenceRead = (id, task)
+        defer { if preferenceRead?.0 == id { preferenceRead = nil } }
+        let values = try await task.value
+        guard active, !Task.isCancelled else { throw CancellationError() }
+        if preferenceRead?.0 == id { updatePreferences(values) }
+        return values
+    }
+
+    // A tap can draw the already moderated root while replies are in flight.
+    // Never treat this seed as a read receipt or as a fetched conversation.
+    @ObservationIgnored private var selection: (post: PostView, mode: String, until: ContinuousClock.Instant)?
+    func select(_ post: PostView, mode: String, now: ContinuousClock.Instant = .now) {
+        guard active, post.record?.reply == nil, preferences != nil else { return }
+        selection = (post, mode, now + .seconds(30))
+    }
+    func selected(_ uri: String, mode: String, now: ContinuousClock.Instant = .now) -> PostView? {
+        guard active, let selection, selection.post.uri == uri, selection.mode == mode,
+              now < selection.until else { return nil }
+        return selection.post
+    }
+
     func updatePreferences(_ values: [JSONValue]) {
         guard active, preferences != values else { return }
         preferences = values
+        selection = nil
         previews.removeAll()
         conversations.removeAllObjects()
     }
@@ -142,6 +206,7 @@ struct ForumActivity: Codable, Equatable {
     }
 
     private func discard(_ root: String) {
+        if selection?.post.uri == root { selection = nil }
         previews.removeValue(forKey: root)
         conversations.removeObject(forKey: root as NSString)
     }
@@ -227,6 +292,10 @@ struct ForumActivity: Codable, Equatable {
         interests = Interests()
         entries.removeAll()
         epochs.removeAll()
+        preferenceRead?.1.cancel()
+        preferenceRead = nil
+        order = nil
+        selection = nil
         preferences = nil
         previews.removeAll()
         conversations.removeAllObjects()
@@ -282,29 +351,42 @@ struct ForumActivity: Codable, Equatable {
     func finishComment(_ t: Ticket, confirmed: ForumActivity?) {
         guard current(t), let confirmed, confirmed.date != nil, !confirmed.ids.contains(t.root) else { return }
         discard(t.root)
-        if contains(t.root) { apply(confirmed, for: t, own: true); revision &+= 1 }
+        if contains(t.root) { receive(confirmed, for: t, ownIDs: confirmed.ids); revision &+= 1 }
         else { setWatched(true, for: t, baseline: confirmed) }
     }
     func receive(_ activity: ForumActivity, for t: Ticket, ownIDs: Set<String> = []) {
-        apply(activity, for: t, own: activity.ids.isSubset(of: ownIDs))
+        receive([Update(ticket: t, activity: activity, ownIDs: ownIDs)])
     }
-    private func apply(_ activity: ForumActivity, for t: Ticket, own: Bool) {
-        guard current(t), var entry = entries[t.root] else { return }
-        if entry.needsBaseline == true {
-            entry.latest = activity
-            entry.needsBaseline = nil
-            var next = entries; next[t.root] = entry
-            commit(next)
-            return
+
+    struct Update {
+        let ticket: Ticket
+        let activity: ForumActivity
+        let ownIDs: Set<String>
+    }
+
+    /// Persist one refresh batch in a single write, using current entries so
+    /// concurrent pin changes and newer read markers survive.
+    func receive(_ updates: [Update]) {
+        var next = entries
+        var changed = false
+        for update in updates where current(update.ticket) {
+            let root = update.ticket.root
+            guard var entry = next[root] else { continue }
+            if entry.needsBaseline == true {
+                entry.latest = update.activity
+                entry.needsBaseline = nil
+            } else {
+                let before = entry.latest
+                entry.latest.merge(update.activity)
+                guard entry.latest != before else { continue }
+                // A new timestamp on an existing reply does not make it unread.
+                let own = update.activity.ids.isSubset(of: update.ownIDs)
+                entry.unread = entry.unread || (!own && !entry.latest.ids.isSubset(of: before.ids))
+            }
+            next[root] = entry
+            changed = true
         }
-        let before = entry.latest
-        entry.latest.merge(activity)
-        guard entry.latest != before else { return }
-        // A reply may return with a different timestamp after indexing. A new
-        // URI, not a changed timestamp on the same comment, makes it unread.
-        entry.unread = entry.unread || (!own && !entry.latest.ids.isSubset(of: before.ids))
-        var next = entries; next[t.root] = entry
-        commit(next)
+        if changed { commit(next) }
     }
     // Pass snapshots from the displayed revision, not newly fetched revisions.
     func markSeen(_ displayed: [Snapshot]) {
@@ -379,6 +461,12 @@ extension PostView {
 }
 
 extension SessionStore {
+    func forumPreferences(for owner: ForumWatch) async throws -> [JSONValue] {
+        try await owner.readPreferences { [self] in
+            try await forumRead(for: owner) { try await BskyAPI.preferences($0) }
+        }
+    }
+
     func forumRead<T: Sendable>(for owner: ForumWatch, operation: @Sendable (XRPCTransport) async throws -> T) async throws -> T {
         guard forum === owner, isLoggedIn, !Task.isCancelled else { throw CancellationError() }
         return try await withAuthRetry(operation)

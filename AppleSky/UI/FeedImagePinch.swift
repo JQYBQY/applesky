@@ -76,8 +76,8 @@ private struct FeedPhotoPinch: UIGestureRecognizerRepresentable {
             let picture = UIImageView(frame: frame)
             picture.clipsToBounds = true
             picture.contentMode = fit ? .scaleAspectFit : .scaleAspectFill
-            picture.image = ImageLoader.shared.cached(url, targetWidth: 1000)?.image
-                ?? ImageLoader.shared.cached(thumbnail, targetWidth: size.width)?.image
+            picture.image = ImageLoader.shared.transitionPreview(url, width: 1000)
+                ?? ImageLoader.shared.transitionPreview(thumbnail, width: size.width)
             let preview = picture.image == nil
                 ? window.resizableSnapshotView(from: frame, afterScreenUpdates: false, withCapInsets: .zero) : nil
             if let preview {

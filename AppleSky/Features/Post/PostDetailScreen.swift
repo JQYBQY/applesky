@@ -294,9 +294,22 @@ struct PostDetailScreen: View {
             // and composer. Pull-to-refresh and explicit reloads always bypass this.
             if let lastVisit, lastVisit.uri == uri, lastVisit.generation == generation,
                ProfileSwipeMotion.isRecent(lastVisit.at.duration(to: .now)), thread != nil, error == nil { return }
+            if let raw = session.forum?.recentOrder(), let sort = ThreadSort(rawValue: raw) {
+                threadSort = sort
+            }
+            let expectedSort = threadSort
+            async let preference = session.commentOrder()
+            async let earlyGate: Void = loadGate(for: compactHeader)
             await load()
             guard !Task.isCancelled, generation == session.generation else { return }
-            await loadGate()
+            await earlyGate
+            if compactHeader == nil || compactHeader?.forumRoot != thread?.post?.forumRoot {
+                await loadGate(for: thread?.post)
+            }
+            let sort = await preference
+            if !Task.isCancelled, generation == session.generation, threadSort == expectedSort, let sort {
+                threadSort = sort
+            }
             if !Task.isCancelled, generation == session.generation, thread != nil, error == nil {
                 lastVisit = (uri, generation, .now)
             }
@@ -683,7 +696,7 @@ struct PostDetailScreen: View {
                 try await BskyAPI.setQuotesDisabled(t, did: did, postUri: rootUri,
                                                     disabled: quotesDisabled)
             }
-            await loadGate()
+            await loadGate(for: thread?.post)
         } catch {
             self.error = friendlyError(error)
         }
@@ -704,22 +717,16 @@ struct PostDetailScreen: View {
     }
 
     /// Loads the thread's gate: which replies its author hid, and (if it's mine) the rules.
-    private func loadGate() async {
-        guard let post = thread?.post else { return }
+    private func loadGate(for post: PostView?) async {
+        guard let post, post.uri == uri else { return }
         let rootUri = post.record?.reply?.root.uri ?? post.uri
         guard let rootDid = ATUri(rootUri)?.did else { return }
         let transport = session.transport
         let generation = session.generation
-        let originalSort = threadSort
-        let signedIn = session.isLoggedIn
-        async let order = signedIn ? BskyAPI.threadSort(transport) : nil
         let record = await BskyAPI.threadgateRecord(transport, did: rootDid, postUri: rootUri)
         guard !Task.isCancelled, session.generation == generation else { return }
         hiddenReplies = Set(record.hiddenReplies)
         if rootDid == session.activeDid { gate = record.gate }
-        let preference = await order
-        guard !Task.isCancelled, session.generation == generation, threadSort == originalSort else { return }
-        threadSort = preference ?? .hotness
     }
 
     /// Quick text replies happen right here in the band where the actions used to live;
@@ -806,7 +813,7 @@ struct PostDetailScreen: View {
         guard sort != threadSort else { return }
         threadSort = sort
         guard session.isLoggedIn else { return }
-        Task { try? await session.withAuthRetry { t in try await BskyAPI.setThreadSort(t, sort) } }
+        session.chooseCommentOrder(sort)
     }
 
     private func sendReply(to post: PostView) async {

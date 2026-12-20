@@ -23,6 +23,8 @@ actor ImageLoader {
         return c
     }()
 
+    private nonisolated let previews = TransitionPreviews()
+
     private let dir: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let dir = base.appending(path: "ImageCache", directoryHint: .isDirectory)
@@ -62,6 +64,13 @@ actor ImageLoader {
         return memory.object(forKey: Self.memoryKey(url, pixels: 0)).map { ($0, false) }
     }
 
+    /// A tapped grid or timeline photo is usually decoded at a different
+    /// width from the open post. Borrow its existing bitmap only as a
+    /// placeholder. Never label that bitmap as the requested full decode.
+    nonisolated func transitionPreview(_ url: URL, width: CGFloat) -> UIImage? {
+        memory.object(forKey: Self.memoryKey(url, pixels: Int(width * 2))) ?? previews.image(for: url)
+    }
+
     /// Fetch + decode an image at ~`targetWidth` points wide. Deduplicates concurrent requests.
     func image(for url: URL, targetWidth: CGFloat) async -> UIImage? {
         let scale = 2.0 // decode at 2x for crispness without paying 3x cost on Pro-display phones
@@ -71,7 +80,7 @@ actor ImageLoader {
 
         let bucket = key as String
         let generation = writes.generation
-        return await decodes.value(for: bucket) { [originals, memory, dir, writes] in
+        return await decodes.value(for: bucket) { [originals, memory, previews, dir, writes] in
             // The actor hop may have raced a completed decode.
             if let hit = memory.object(forKey: bucket as NSString) { return hit }
             // A feed thumbnail, a Reel and a prefetch may request different
@@ -90,6 +99,7 @@ actor ImageLoader {
                   let img = Self.downsample(data: data, maxPixel: max(pixelWidth, 64)) else { return nil }
             memory.setObject(img, forKey: bucket as NSString,
                              cost: Int(img.size.width * img.size.height * img.scale * img.scale * 4))
+            if pixelWidth >= 128 { previews.remember(img, for: url) }
             return img
         }
     }
@@ -130,6 +140,7 @@ actor ImageLoader {
 
     func clearDisk() {
         memory.removeAllObjects()
+        previews.clear()
         writes.clear(directory: dir)
     }
 
@@ -150,6 +161,20 @@ actor ImageLoader {
             if total <= Self.diskCapBytes * 3 / 4 { break }
         }
     }
+}
+
+/// Look up the image still held by the card or decoded cache without
+/// extending its lifetime. NSCache synchronizes access across decode tasks.
+final class TransitionPreviews: @unchecked Sendable {
+    private final class Ref {
+        weak var image: UIImage?
+        init(_ image: UIImage) { self.image = image }
+    }
+    private let images = NSCache<NSURL, Ref>()
+    init() { images.countLimit = 256 }
+    func remember(_ image: UIImage, for url: URL) { images.setObject(Ref(image), forKey: url as NSURL) }
+    func image(for url: URL) -> UIImage? { images.object(forKey: url as NSURL)?.image }
+    func clear() { images.removeAllObjects() }
 }
 
 /// Serial writes keep filesystem work off the decode path. A second size
@@ -303,7 +328,11 @@ struct ProgressivePhoto: View {
 
     var body: some View {
         ImageWithFallback(url: full, targetWidth: fullWidth, contentMode: .fit) {
-            CachedImage(url: preview, targetWidth: width, contentMode: .fit)
+            if full != nil, let preview, let image = ImageLoader.shared.transitionPreview(preview, width: width) {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+            } else {
+                CachedImage(url: preview, targetWidth: width, contentMode: .fit)
+            }
         }
     }
 }

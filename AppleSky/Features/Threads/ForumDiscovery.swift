@@ -15,25 +15,6 @@ enum ForumOrder: String, CaseIterable {
     }
 }
 
-enum ForumCommunity {
-    /// Keep community names compatible with the hashtag parser used by Compose.
-    static func name(_ input: String) -> String? {
-        var name = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.hasPrefix("#") { name.removeFirst() }
-        guard (1...64).contains(name.count), name.utf8.count <= 128,
-              name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return nil }
-        return name.lowercased()
-    }
-
-    static func tags(_ post: PostView) -> [String] {
-        var seen = Set<String>()
-        return (post.record?.facets ?? []).flatMap(\.features).compactMap { feature in
-            guard feature.type?.hasSuffix("#tag") == true, let tag = feature.tag.flatMap(name), seen.insert(tag).inserted else { return nil }
-            return tag
-        }
-    }
-}
-
 /// Scores have no time decay. New activity gets independent slots, and an old
 /// conversation need not get a new reply to qualify for the revisit slot.
 struct ForumCandidate: Equatable {
@@ -208,7 +189,7 @@ struct ForumScope: Equatable {
             hasMore = false
         }
         do {
-            let prefs = try await session.forumRead(for: watch) { try await BskyAPI.preferences($0) }
+            let prefs = try await session.forumPreferences(for: watch)
             guard valid() else { return }
             let visibility = ForumVisibility(prefs)
             policy = visibility

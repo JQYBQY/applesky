@@ -45,7 +45,26 @@ struct CommunityFeed: View {
     @State private var ready = false
     @State private var mode: NsfwPreference?
 
-    private var scope: ForumScope { ForumScope(communityTags: spaces.map(\.channel)) }
+    private let scope: ForumScope
+    private let channelIndices: [String: Int]
+
+    init(spaces: [ForumSpace], watch: ForumWatch, perform: @escaping (CommunityAction) -> Void) {
+        self.spaces = spaces
+        self.watch = watch
+        self.perform = perform
+        // Resolve each community's stable channel once, not for every
+        // (community, post) pair when typing, scrolling or updating votes.
+        let channels = spaces.map(\.channel)
+        scope = ForumScope(communityTags: channels)
+        channelIndices = Dictionary(zip(channels, spaces.indices), uniquingKeysWith: min)
+    }
+
+    private func group(for post: PostView) -> ForumSpace? {
+        guard spaces.count > 1, let tags = post.record?.tags,
+              let index = tags.compactMap({ channelIndices[$0] }).min() else { return nil }
+        return spaces[index]
+    }
+
     private var visible: [PostView] {
         guard ready, mode == settings.nsfw, session.forum === watch else { return [] }
         let channels = Set(scope.communityTags)
@@ -103,13 +122,16 @@ struct CommunityFeed: View {
                 query.isEmpty || post.text.localizedCaseInsensitiveContains(query) ||
                     post.author.handle.localizedCaseInsensitiveContains(query)
             }) { post in
-                let group = spaces.count > 1 ? spaces.first { post.record?.tags?.contains($0.channel) == true } : nil
+                let group = group(for: post)
                 let thread = SavedThread(root: post, replyCount: post.replyCount ?? 0,
                     lastActivity: feed.activity[post.uri] ?? parseISODate(post.record?.createdAt ?? post.indexedAt ?? "") ?? .distantPast,
                     latestReply: nil)
                 SavedThreadRow(thread: thread, unread: watch.isUnread(post.uri), pinned: watch.isPinned(post.uri),
                                watch: watch, ballot: ballot, discover: true, tag: nil, browse: { _ in },
-                               beforeVote: {}, openTopic: { perform(.topic(post.uri)) },
+                               beforeVote: {}, openTopic: {
+                                   watch.select(post, mode: settings.nsfw.rawValue)
+                                   perform(.topic(post.uri))
+                               },
                                reply: { perform(.reply(post)) }, communityLabel: group?.handle) {
                     PostHeaderActions(post: post, showWatch: false)
                 }
@@ -136,16 +158,21 @@ struct CommunityFeed: View {
         guard !Task.isCancelled, session.forum === watch, preference == settings.nsfw else { return }
         if !more {
             let ids = Array(spaces.flatMap { $0.recentTopics(did) }.prefix(25))
-            if !ids.isEmpty, let prefs = try? await session.forumRead(for: watch, operation: { try await BskyAPI.preferences($0) }) {
-                let policy = ForumVisibility(prefs)
-                let fetched = try? await session.forumRead(for: watch) { try await BskyAPI.posts($0, uris: ids) }
-                recent = (fetched ?? []).filter { ids.contains($0.uri) && policy.allows($0, settings: settings) }
+            if !ids.isEmpty {
+                let prefs = feed.failed ? try? await session.forumPreferences(for: watch) : watch.preferences
+                if let prefs { recent = await recentPosts(ids, policy: ForumVisibility(prefs)) }
             }
         }
         guard !Task.isCancelled, session.forum === watch, preference == settings.nsfw else { return }
         mode = preference
         ready = true
         await ballot.refresh(visible.map(\.uri), watch: watch, session: session)
+    }
+
+    private func recentPosts(_ ids: [String], policy: ForumVisibility) async -> [PostView] {
+        let fetched = try? await session.forumRead(for: watch) { try await BskyAPI.posts($0, uris: ids) }
+        let requested = Set(ids)
+        return (fetched ?? []).filter { requested.contains($0.uri) && policy.allows($0, settings: settings) }
     }
 }
 
@@ -246,7 +273,7 @@ struct CommunityLibrary: View {
         busy = true
         defer { busy = false }
         if reset { contributions = []; loaded = 0; failed = false }
-        guard let prefs = try? await session.forumRead(for: watch, operation: { try await BskyAPI.preferences($0) }) else {
+        guard let prefs = try? await session.forumPreferences(for: watch) else {
             failed = true
             return
         }

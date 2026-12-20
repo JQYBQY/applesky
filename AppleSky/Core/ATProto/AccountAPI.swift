@@ -120,8 +120,7 @@ enum PostSearchSort: String, CaseIterable, Sendable, Hashable {
 
 extension BskyAPI {
     /// Reply ordering, read from and written to Bluesky preferences alongside everything else.
-    static func threadSort(_ t: XRPCTransport) async -> ThreadSort? {
-        guard let prefs = try? await preferences(t) else { return nil }
+    static func replyOrder(in prefs: [JSONValue]) -> ThreadSort? {
         for p in prefs where p["$type"]?.stringValue == "app.bsky.actor.defs#threadViewPref" {
             if let raw = p["sort"]?.stringValue { return ThreadSort(rawValue: raw) }
         }
@@ -136,5 +135,29 @@ extension BskyAPI {
             "sort": .string(sort.rawValue),
         ]))
         try await putPreferences(t, preferences: prefs)
+    }
+}
+
+extension SessionStore {
+    func commentOrder() async -> ThreadSort? {
+        guard let owner = forum, isLoggedIn else { return nil }
+        if let raw = owner.recentOrder() { return ThreadSort(rawValue: raw) }
+        let revision = owner.orderRevision
+        guard let prefs = try? await forumPreferences(for: owner), forum === owner else { return nil }
+        guard revision == owner.orderRevision else { return owner.recentOrder().flatMap(ThreadSort.init(rawValue:)) }
+        let sort = BskyAPI.replyOrder(in: prefs) ?? .hotness
+        owner.rememberOrder(sort.rawValue)
+        return sort
+    }
+
+    func chooseCommentOrder(_ sort: ThreadSort) {
+        guard let owner = forum, isLoggedIn else { return }
+        owner.rememberOrder(sort.rawValue)
+        let revision = owner.orderRevision
+        Task {
+            guard forum === owner, owner.orderRevision == revision else { return }
+            do { try await withAuthRetry { try await BskyAPI.setThreadSort($0, sort) } }
+            catch { if owner.orderRevision == revision { owner.rememberOrder(nil) } }
+        }
     }
 }

@@ -157,7 +157,7 @@ struct SavedThreadRow<Options: View>: View {
                             .buttonStyle(.borderless)
                     }
                 }
-                .font(.subheadline.weight(.medium)).padding(.leading, 16).padding(.trailing, 100).frame(minHeight: 44)
+                .font(.subheadline.weight(.medium)).padding(.leading, 16).padding(.trailing, 132).frame(minHeight: 44)
             }
             VStack(alignment: .leading, spacing: 14) {
                 if !preview.title.isEmpty || pinned || unread {
@@ -177,7 +177,7 @@ struct SavedThreadRow<Options: View>: View {
                                 .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .padding(.leading, 16).padding(.trailing, hasContext ? 16 : 100)
+                    .padding(.leading, 16).padding(.trailing, hasContext ? 16 : 132)
                 }
                 if !preview.excerpt.isEmpty {
                     Text(verbatim: preview.excerpt)
@@ -250,7 +250,7 @@ struct SavedThreadRow<Options: View>: View {
         }
         .overlay(alignment: .topTrailing) {
             HStack(spacing: 0) {
-                WatchButton(post: post)
+                WatchButton(post: post, labeled: true)
                 options()
             }
             .background { if mediaFirst { Capsule().fill(.regularMaterial) } }
@@ -396,13 +396,14 @@ private struct ForumMedia: View {
 /// Private, account-local membership. Saving to a board is deliberately independent.
 struct WatchButton: View {
     nonisolated static func symbol(watched: Bool) -> String {
-        watched ? "star.bubble.fill" : "star.bubble"
+        watched ? "checkmark.bubble.fill" : "plus.bubble"
     }
 
     let post: PostView
     var overMedia = false
     var timeline = false
     var floating = false
+    var labeled = false
     var beforeLogin: () -> Void = {}
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -417,16 +418,31 @@ struct WatchButton: View {
             watch.setWatched(!watch.contains(root), for: watch.ticket(root),
                              baseline: ForumActivity(reply: root, at: Date()))
         } label: {
-            Image(systemName: Self.symbol(watched: watched))
-                .font(.system(size: floating ? 20 : 17, weight: .medium))
-                .foregroundStyle(overMedia ? Color.white : (watched ? Color.accentColor : (floating ? .primary : .secondary)))
-                .frame(width: 34, height: timeline ? 30 : 34)
-                .frame(width: timeline ? 36 : 44, height: timeline ? 30 : 44).contentShape(Rectangle())
-                .padding(.vertical, timeline ? -3 : 0)
+            if labeled {
+                Text(watched ? "Watching" : "Watch")
+                    .font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                    .foregroundStyle(watched ? Color.accentColor : Color.primary)
+                    .frame(width: 74, height: 28)
+                    .background(watched ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.13), in: Capsule())
+                    .frame(height: 44).contentShape(Rectangle())
+            } else {
+                Image(systemName: Self.symbol(watched: watched))
+                    .font(.system(size: floating ? 20 : 17, weight: .medium))
+                    .foregroundStyle(overMedia ? Color.white : (watched ? Color.accentColor : (floating ? .primary : .secondary)))
+                    .frame(width: timeline ? 36 : 44, height: timeline ? 30 : 44).contentShape(Rectangle())
+                    .padding(.vertical, timeline ? -3 : 0)
+            }
         }
         .buttonStyle(.plain)
+        .help(watched ? "Unwatch thread" : "Watch thread in Forum")
         .accessibilityLabel(watched ? "Unwatch thread" : "Watch thread")
         .accessibilityHint(watched ? "Stop tracking replies without changing board saves" : "Follow replies in Forum")
+    }
+}
+
+enum ForumPaging {
+    static func nearEnd(top: CGFloat, bottom: CGFloat, height: CGFloat) -> Bool {
+        top > 0 && height > 0 && height - bottom <= 420
     }
 }
 
@@ -495,10 +511,6 @@ private struct ForumPane: View {
         return discovery.threads.filter { discovery.policy.allows($0.root, settings: settings) }
     }
 
-    private func tags(_ post: PostView) -> [String] {
-        ForumCommunity.tags(post)
-    }
-
     /// Search the visible, in-memory conversation as well as the latest reply.
     /// A new comment should never bury an older solution in watched search.
     private func matches(_ topic: ForumTopic, _ needle: String) -> Bool {
@@ -537,7 +549,7 @@ private struct ForumPane: View {
             if filter == .unread && !watch.isUnread(item.id) { continue }
             if filter == .pinned && !watch.isPinned(item.id) { continue }
             if filter == .upvoted && (interests.votes[item.id] != 1 || InteractionStore.shared.likeUri(for: item.thread.root) == nil) { continue }
-            if let community, filter == .all, !tags(item.thread.root).contains(community), !remoteIDs.contains(item.id) { continue }
+            if let community, filter == .all, !item.thread.tags.contains(community), !remoteIDs.contains(item.id) { continue }
             if self.matches(item, needle) || (!submitted.isEmpty && submitted == needle && remoteIDs.contains(item.id)) {
                 threads[item.id] = item.thread
             }
@@ -559,7 +571,7 @@ private struct ForumPane: View {
                 created: thread.created,
                 activity: thread.lastActivity, likes: InteractionStore.shared.likeCount(for: post),
                 replies: thread.replyCount, watched: watch.contains(thread.id),
-                joined: !joined.isEmpty && tags(post).contains(where: joined.contains),
+                joined: !joined.isEmpty && thread.tags.contains(where: joined.contains),
                 vote: InteractionStore.shared.likeUri(for: post) == nil && !ballot.mine.contains(thread.id)
                     ? interests.votes[thread.id] ?? 0 : 0,
                 downvotes: ballot.count(thread.id))
@@ -582,8 +594,8 @@ private struct ForumPane: View {
 
     private var suggestionTags: [String] {
         var groups: [String: Int] = [:]
-        for thread in remote { for tag in tags(thread.root) { groups[tag, default: 0] += 1 } }
-        for topic in displayed { for tag in tags(topic.thread.root) { groups[tag, default: 0] += 1 } }
+        for thread in remote { for tag in thread.tags { groups[tag, default: 0] += 1 } }
+        for topic in displayed { for tag in topic.thread.tags { groups[tag, default: 0] += 1 } }
         return groups.keys.sorted { a, b in
             let left = groups[a] ?? 0, right = groups[b] ?? 0
             return left == right ? a < b : left > right
@@ -611,7 +623,7 @@ private struct ForumPane: View {
             } else {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
-                        ForEach([ForumFilter.all, .watched, .unread], id: \.self) { choice in
+                        ForEach([ForumFilter.all, .watched, .unread, .pinned, .upvoted], id: \.self) { choice in
                             Button(choice.rawValue) { filter = choice }
                                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
                                 .tint(filter == choice ? Color.accentColor : Color.secondary)
@@ -733,7 +745,7 @@ private struct ForumPane: View {
                     }
                 } else if watch.isEmpty && !watch.storageError && !loading && !failed {
                     ContentUnavailableView("No watched threads", systemImage: WatchButton.symbol(watched: false),
-                        description: Text("Tap the starred bubble on a post or reply to it. New replies move conversations to the top."))
+                        description: Text("Tap Watch on a Forum post or the plus bubble on other posts. New replies move conversations to the top."))
                 } else if rows.isEmpty && !loading && !failed && (unavailable.isEmpty || filter != .all || !query.isEmpty) && !watch.storageError {
                     Text(filter == .unread && query.isEmpty ? "You’re caught up" : "No matching threads").foregroundStyle(.secondary)
                 }
@@ -763,6 +775,16 @@ private struct ForumPane: View {
             }
             .listStyle(.plain).forumListSurface().scrollDismissesKeyboard(.interactively)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                ForumPaging.nearEnd(top: geometry.visibleRect.minY, bottom: geometry.visibleRect.maxY,
+                                    height: geometry.contentSize.height)
+            } action: { _, nearEnd in
+                // Only crossing the threshold requests a page. A sparse or
+                // duplicate response cannot start a loop. Keep the manual button.
+                guard nearEnd, exploring, active, !communitiesOpen, discovery.hasMore,
+                      !discovery.busy, !discovery.failed, query.isEmpty || query == submitted else { return }
+                Task { await fetch(more: true) }
+            }
             .onDisappear { preload.stop() }
             .id("\(filter.rawValue)-\(community ?? "")-\(sort.rawValue)-\(submitted)")
             .refreshable {
@@ -777,6 +799,7 @@ private struct ForumPane: View {
         .environment(\.feedPlaybackActive, active && !communitiesOpen)
         .task(id: voteRoots) {
             guard !voteRoots.isEmpty else { return }
+            do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
             await ballot.refresh(voteRoots, watch: watch, session: session)
         }
         .onChange(of: router.showCommunities && embedded && isActive, initial: true) {
@@ -809,8 +832,8 @@ private struct ForumPane: View {
         }
         .onChange(of: sort) { heldOrder = [] }
         .onChange(of: query) { heldOrder = [] }
+        .onChange(of: scope) { heldOrder = [] }
         .task(id: Request(scope: active && exploring ? scope : nil, mode: settings.nsfw)) {
-            heldOrder = []
             guard active && exploring else { discovery.invalidate(); return }
             await fetch()
         }
@@ -825,12 +848,16 @@ private struct ForumPane: View {
         let pinned = watch.isPinned(thread.id)
         let unread = watch.isUnread(thread.id)
         let watching = watch.contains(thread.id)
-        let names = tags(post)
+        let names = thread.tags
         let tag = names.first { watch.interests.joined.contains($0) } ?? names.first
         return SavedThreadRow(thread: thread, unread: unread, pinned: pinned, watch: watch, ballot: ballot,
                               discover: embedded, tag: tag, browse: { browse($0) },
                               beforeVote: { heldOrder = order.map(\.id) },
-                              openTopic: { router.push(.forumTopic(uri: post.uri)) },
+                              openTopic: {
+                                  heldOrder = order.map(\.id)
+                                  watch.select(post, mode: settings.nsfw.rawValue)
+                                  router.push(.forumTopic(uri: post.uri))
+                              },
                               reply: { router.compose(replyingTo: post, forum: true) }) {
             Menu {
                 if embedded {
@@ -939,9 +966,8 @@ private struct ForumPane: View {
             prefs = saved
         } else {
             do {
-                prefs = try await session.forumRead(for: watch) { try await BskyAPI.preferences($0) }
+                prefs = try await session.forumPreferences(for: watch)
                 guard valid() else { return }
-                watch.updatePreferences(prefs)
             } catch {
                 if valid() { failed = true }
                 return
@@ -961,59 +987,81 @@ private struct ForumPane: View {
                 missing.insert(ticket.root)
             }
         }
-        for start in stride(from: 0, to: pending.count, by: 4) {
-            guard valid() else { return }
-            let batch = pending[start..<min(start + 4, pending.count)]
-            await withTaskGroup(of: (ForumWatch.Ticket, ThreadView?, Set<String>).self) { group in
-                for ticket in batch {
-                    group.addTask { [session, watch] in
-                        let root = ticket.root
-                        guard !Task.isCancelled else { return (ticket, nil, []) }
-                        do {
-                            return try await session.forumRead(for: watch) { t in
-                                try Task.checkCancellation()
-                                let tree = try await BskyAPI.thread(t, uri: root, depth: 100, parentHeight: 0)
-                                guard let post = tree.post, post.uri == root else { return (ticket, tree, []) }
-                                try Task.checkCancellation()
-                                let gate = await BskyAPI.threadgateRecord(t, did: post.author.did, postUri: root)
-                                return (ticket, tree, Set(gate.hiddenReplies))
-                            }
-                        } catch { return (ticket, nil, []) }
-                    }
-                }
-                for await (ticket, tree, hidden) in group {
-                    guard valid(), watch.current(ticket) else { group.cancelAll(); return }
+        if useCache, topics.isEmpty, !next.isEmpty, !pending.isEmpty {
+            visibility = policy
+            loadedMode = mode
+            topics = next
+        }
+        // Refill each slot immediately instead of waiting for the slowest
+        // member of each four-request batch. Bound retained trees separately.
+        typealias Result = (ForumWatch.Ticket, ThreadView?, Set<String>)
+        var staged: [(ForumWatch.Update, SavedThread, ThreadView, Set<String>)] = []
+        func publishBatch() {
+            guard !staged.isEmpty else { return }
+            watch.receive(staged.map { $0.0 })
+            for (update, thread, tree, hidden) in staged {
+                let ticket = update.ticket
+                guard let snapshot = watch.snapshot(ticket) else { continue }
+                watch.remember(thread, for: ticket, mode: mode.rawValue, tree: tree, hidden: hidden)
+                next[ticket.root] = ForumTopic(thread: thread, snapshot: snapshot)
+            }
+            staged.removeAll(keepingCapacity: true)
+        }
+        let account = session
+        await withTaskGroup(of: Result.self) { group in
+            var remaining = pending.makeIterator()
+            func enqueue(_ ticket: ForumWatch.Ticket) {
+                group.addTask { [session = account, watch] in
                     let root = ticket.root
-                    guard let tree else {
-                        failed = true
-                        if loadedMode == mode, let previous = topics[root], watch.current(previous.snapshot.ticket),
-                           policy.allows(previous.thread.root, settings: settings),
-                           previous.thread.latestReply.map({ policy.allows($0, settings: settings) }) ?? true {
-                            next[root] = previous
+                    guard !Task.isCancelled else { return (ticket, nil, []) }
+                    do {
+                        return try await session.forumRead(for: watch) { t in
+                            try Task.checkCancellation()
+                            let tree = try await BskyAPI.thread(t, uri: root, depth: 100, parentHeight: 0)
+                            guard let post = tree.post, post.uri == root,
+                                  tree.replies?.isEmpty == false else { return (ticket, tree, []) }
+                            try Task.checkCancellation()
+                            let gate = await BskyAPI.threadgateRecord(t, did: post.author.did, postUri: root)
+                            return (ticket, tree, Set(gate.hiddenReplies))
                         }
-                        continue
-                    }
-                    guard let post = tree.post, post.uri == root, policy.allows(post, settings: settings) else {
-                        next[root] = nil
-                        missing.insert(root)
-                        watch.remember(nil, for: ticket, mode: mode.rawValue, tree: tree, hidden: [])
-                        continue
-                    }
-                    missing.remove(root)
-                    let summary = policy.summary(tree, root: root, hidden: hidden, settings: settings)
-                    let ownIDs = Set(summary.newestFirst.compactMap { child -> String? in
-                        guard let p = child.post, p.author.did == session.activeDid,
-                              summary.activity.ids.contains(p.uri) else { return nil }
-                        return p.uri
-                    })
-                    Notebook.shared.receivedReply(root: root, date: summary.activity.date, viewer: session.activeDid)
-                    watch.receive(summary.activity, for: ticket, ownIDs: ownIDs)
-                    guard let snapshot = watch.snapshot(ticket) else { continue }
-                    let thread = SavedThread(root: post, summary: summary)
-                    watch.remember(thread, for: ticket, mode: mode.rawValue, tree: tree, hidden: hidden)
-                    next[root] = ForumTopic(thread: thread, snapshot: snapshot)
+                    } catch { return (ticket, nil, []) }
                 }
             }
+            for _ in 0..<4 {
+                if let ticket = remaining.next() { enqueue(ticket) }
+            }
+            while let (ticket, tree, hidden) = await group.next() {
+                guard valid(), watch.current(ticket) else { group.cancelAll(); return }
+                if let another = remaining.next() { enqueue(another) }
+                let root = ticket.root
+                guard let tree else {
+                    failed = true
+                    if loadedMode == mode, let previous = topics[root], watch.current(previous.snapshot.ticket),
+                       policy.allows(previous.thread.root, settings: settings),
+                       previous.thread.latestReply.map({ policy.allows($0, settings: settings) }) ?? true {
+                        next[root] = previous
+                    }
+                    continue
+                }
+                guard let post = tree.post, post.uri == root, policy.allows(post, settings: settings) else {
+                    next[root] = nil
+                    missing.insert(root)
+                    watch.remember(nil, for: ticket, mode: mode.rawValue, tree: tree, hidden: [])
+                    continue
+                }
+                missing.remove(root)
+                let summary = policy.summary(tree, root: root, hidden: hidden, settings: settings)
+                let ownIDs = Set(summary.newestFirst.prefix(summary.activity.ids.count).compactMap { child -> String? in
+                    guard let p = child.post, p.author.did == session.activeDid,
+                          summary.activity.ids.contains(p.uri) else { return nil }
+                    return p.uri
+                })
+                Notebook.shared.receivedReply(root: root, date: summary.activity.date, viewer: session.activeDid)
+                let update = ForumWatch.Update(ticket: ticket, activity: summary.activity, ownIDs: ownIDs)
+                staged.append((update, SavedThread(root: post, summary: summary), tree, hidden))
+                if staged.count >= 4 { publishBatch() }
+            }
+            if valid() { publishBatch() }
         }
         guard valid() else { return }
         if visibility != policy { visibility = policy }

@@ -236,6 +236,7 @@ enum ThreadSort: String, CaseIterable, Sendable {
 
     /// Keep the server order intact unless the reader chose an explicit sort.
     func ordered(_ nodes: [ThreadView]) -> [ThreadView] {
+        guard nodes.count > 1 else { return nodes }
         switch self {
         case .oldest:
             return nodes.sorted { ($0.post?.indexedAt ?? "") < ($1.post?.indexedAt ?? "") }

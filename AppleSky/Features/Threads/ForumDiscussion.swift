@@ -59,6 +59,7 @@ private struct ForumReader: View {
     @Environment(AppSettings.self) private var settings
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var topic: ForumTranscript?
+    @State private var previewing = false
     @Environment(\.scenePhase) private var phase
     @State private var newPosts: [String] = []
     @State private var jumpTo: String?
@@ -175,7 +176,7 @@ private struct ForumReader: View {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(25)) } catch { return }
                 guard !Task.isCancelled, session.forum === watch else { return }
-                if topic != nil && NetworkMonitor.shared.isOnline { await load(poll: true) }
+                if !previewing && topic != nil && NetworkMonitor.shared.isOnline { await load(poll: true) }
             }
         }
         .fullScreenCover(item: $lightbox) { MediaLightbox($0) }
@@ -204,8 +205,12 @@ private struct ForumReader: View {
                     .font(.title3.bold()).lineLimit(3)
                     .accessibilityAddTraits(.isHeader)
             }
-            Text(people == 1 ? "1 participant" : "\(people) participants")
-                .font(.subheadline).foregroundStyle(.secondary)
+            if previewing {
+                if error == nil { ProgressView("Loading replies").controlSize(.small) }
+            } else {
+                Text(people == 1 ? "1 participant" : "\(people) participants")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
             buttons {
                 Button("Reply to topic", systemImage: "arrowshape.turn.up.left.fill") {
                     router.compose(replyingTo: root, forum: true)
@@ -265,6 +270,16 @@ private struct ForumReader: View {
             display(root, summary: summary, policy: policy, preference: preference, ticket: ticket)
             return
         }
+        if useCache, current(), topic == nil, let prefs = watch.preferences,
+           let selected = watch.selected(uri, mode: preference.rawValue) {
+            let policy = ForumVisibility(prefs)
+            if policy.allows(selected, settings: settings) {
+                visibility = policy
+                mode = preference
+                previewing = true
+                topic = ForumTranscript(posts: [selected])
+            }
+        }
         do {
             let fetched = try await session.forumRead(for: watch) { [uri] t in
                 try await BskyAPI.thread(t, uri: uri, depth: 100, parentHeight: 0)
@@ -276,11 +291,12 @@ private struct ForumReader: View {
                     return
                 }
             }
-            let prefs = try await session.forumRead(for: watch) { try await BskyAPI.preferences($0) }
+            guard current() else { return }
+            async let gate = hiddenReplies(in: fetched)
+            let prefs = try await session.forumPreferences(for: watch)
             guard current() else { return }
             let policy = ForumVisibility(prefs)
             let tree = session.liveReplies.merging(into: fetched, serverSnapshot: !poll)
-            if !poll { watch.updatePreferences(prefs) }
             guard let root = tree.post, root.uri == uri, policy.allows(root, settings: settings) else {
                 guard !poll else { return }
                 watch.remember(nil, for: ticket, mode: preference.rawValue, tree: tree, hidden: [])
@@ -288,9 +304,7 @@ private struct ForumReader: View {
                 error = "Topic unavailable."
                 return
             }
-            let hidden = try await session.forumRead(for: watch) { [uri] t in
-                await BskyAPI.threadgateRecord(t, did: root.author.did, postUri: uri).hiddenReplies
-            }
+            let hidden = try await gate
             guard current() else { return }
             let summary = policy.summary(tree, root: uri, hidden: Set(hidden), settings: settings)
             if poll {
@@ -309,13 +323,22 @@ private struct ForumReader: View {
         }
     }
 
+    private func hiddenReplies(in tree: ThreadView) async throws -> [String] {
+        guard let post = tree.post, post.uri == uri, tree.replies?.isEmpty == false else { return [] }
+        return try await session.forumRead(for: watch) { [uri] t in
+            await BskyAPI.threadgateRecord(t, did: post.author.did, postUri: uri).hiddenReplies
+        }
+    }
+
     private func display(_ root: PostView, summary: ForumSummary<ThreadView>,
                          policy: ForumVisibility, preference: NsfwPreference, ticket: ForumWatch.Ticket) {
         newPosts = []
+        let wasPreview = previewing
+        previewing = false
         let next = ForumTranscript(root: root, summary: summary)
         visibility = policy
         mode = preference
-        if topic != next {
+        if wasPreview || topic != next {
             contributions = ThreadContribution.collect(root: root.uri, posts: next.posts)
             topic = next
         }

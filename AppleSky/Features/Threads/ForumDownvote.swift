@@ -31,7 +31,8 @@ final class ForumBallot {
                 }
                 guard current() else { return }
                 if revision == start {
-                    keys = records
+                    if keys != records { keys = records }
+                    lastRead = Date()
                     ready = true
                     accountError = false
                 }
@@ -44,26 +45,33 @@ final class ForumBallot {
         let needs = roots.filter { root in
             force || Date().timeIntervalSince(checked[root] ?? .distantPast) >= 300
         }
-        var next = others, failed = false
-        // Avoid a burst of one request per row and publish a single reordering.
+        guard !needs.isEmpty else { if indexError { indexError = false }; return }
+        var failed = false
+        // Bound concurrency and reuse each completed batch on return.
         for offset in stride(from: 0, to: needs.count, by: 4) {
             guard current() else { return }
             let batch = needs[offset..<min(offset + 4, needs.count)]
+            var results: [String: Int] = [:]
             await withTaskGroup(of: (String, Int?).self) { group in
                 for root in batch {
                     group.addTask { (root, try? await ForumVoteIndex.fetch(root, excluding: owner)) }
                 }
                 for await (root, count) in group {
-                    if let count { next[root] = count } else { failed = true }
+                    if let count { results[root] = count } else { failed = true }
                 }
+            }
+            // Keep successful reads even if the next batch is interrupted
+            // by navigation. An unchanged zero should never rerank the list.
+            guard current() else { return }
+            let now = Date()
+            for (root, count) in results {
+                checked[root] = now
+                if (others[root] ?? 0) != count { others[root] = count }
             }
             if failed { break }
         }
         guard current() else { return }
-        others = next
-        if !failed { for root in needs { checked[root] = Date() } }
-        indexError = failed
-        lastRead = Date()
+        if indexError != failed { indexError = failed }
     }
 
     func vote(_ choice: ForumDownvote.Choice, post: PostView, watch: ForumWatch, session: SessionStore) async throws {
