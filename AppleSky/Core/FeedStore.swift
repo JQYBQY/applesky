@@ -174,6 +174,8 @@ final class FeedStore {
     /// The feeds switched on for this store.
     private static let ideasID = "local:followed-ideas"
     private var queries: [String] = []
+    private var ideaCursors: [String: String] = [:]
+    private var finishedIdeas: Set<String> = []
     private var entries: [FeedMixEntry] {
         var result = settings.activeFeeds(for: channel)
         if !queries.isEmpty {
@@ -367,6 +369,8 @@ final class FeedStore {
         emptyRetryCount = 0
         bottomRetryPending = false
         let library = DiscoveryLibrary.shared
+        ideaCursors = [:]
+        finishedIdeas = []
         queries = channel == .home && viewerDid != nil && viewerDid == library.viewer ? library.nextRotation() : []
         loadedMix = mixSignature
     }
@@ -513,12 +517,20 @@ final class FeedStore {
         guard isCurrentViewer else { throw CancellationError() }
         let limit = Self.fetchLimit
         if source.id == Self.ideasID {
-            let index = Int(cursor ?? "") ?? 0
-            guard queries.indices.contains(index) else { return BskyAPI.FeedPage(cursor: nil, feed: []) }
+            // A higher frequency earns another page of matches, never the same page twice.
+            let start = Int(cursor ?? "") ?? 0
+            guard let index = queries.indices.dropFirst(start).first(where: { !finishedIdeas.contains(queries[$0]) }) else {
+                return BskyAPI.FeedPage(cursor: nil, feed: [])
+            }
+            let token = generation
             let query = queries[index]
-            let next = index + 1 < queries.count ? String(index + 1) : nil
-            let matches = try await DiscoverySearch.posts(query, session: session, settings: settings)
-            return BskyAPI.FeedPage(cursor: next, feed: matches.map { FeedViewPost(post: $0) })
+            let last = ideaCursors[query]
+            let result = try await DiscoverySearch.page(query, session: session, settings: settings, cursor: last)
+            guard token == generation, isCurrentViewer, !Task.isCancelled else { throw CancellationError() }
+            if let after = result.cursor, after != last { ideaCursors[query] = after }
+            else { finishedIdeas.insert(query) }
+            let next = queries.indices.dropFirst(index + 1).first { !finishedIdeas.contains(queries[$0]) }
+            return BskyAPI.FeedPage(cursor: next.map(String.init), feed: result.posts.map { FeedViewPost(post: $0) })
         }
         if source.kind == .orbit {
             let ranked = try await OrbitTrending.load(session: session, settings: settings)

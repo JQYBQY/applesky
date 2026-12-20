@@ -587,11 +587,11 @@ private struct ForumPane: View {
 
     private var discoveryControls: some View {
         HStack(spacing: 10) {
-            Button { communitiesOpen = true } label: {
-                Image(systemName: "person.3.fill").frame(width: 36, height: 40)
-            }
-            .accessibilityLabel("Browse communities")
             if let community, filter == .all {
+                Button { communitiesOpen = true } label: {
+                    Image(systemName: "person.3.fill").frame(width: 36, height: 40)
+                }
+                .accessibilityLabel("Browse communities")
                 Button { browse(nil) } label: {
                     HStack(spacing: 5) {
                         Text(verbatim: "#" + community).lineLimit(1)

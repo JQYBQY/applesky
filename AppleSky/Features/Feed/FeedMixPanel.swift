@@ -37,31 +37,18 @@ struct FeedMixPanel: View {
                 Spacer()
                 Button(editing ? "Done" : "Edit mix") { editing.toggle() }
             }.padding(.horizontal, 8).frame(minHeight: 36)
-            ScrollView {
-                VStack(spacing: Self.rowSpacing) {
-                    ForEach(feeds) { feed in
-                        if editing { row(feed, shares: shares) }
-                        else {
-                            Button {
-                                settings.toggleFeed(feed, in: channel)
-                                onChange()
-                            } label: {
-                                HStack {
-                                    FeedBadge(source: feed, size: 22)
-                                    Text(feed.label).lineLimit(1).foregroundStyle(.primary)
-                                    Spacer()
-                                    if shares.share(feed) > 0 { Image(systemName: "checkmark").foregroundStyle(.tint) }
-                                }.padding(.horizontal, 10).frame(height: Self.rowHeight).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                            .accessibilityValue(shares.share(feed) > 0 ? "On" : "Off")
-                        }
-                    }
+            ViewThatFits(in: .vertical) {
+                VStack(spacing: 6) {
+                    ScrollView { feedRows(shares) }.frame(height: listHeight)
+                    Divider().padding(.horizontal, 8)
+                    extras
+                }.fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    feedRows(shares)
+                    Divider().padding(.horizontal, 8)
+                    extras
                 }
             }
-            .frame(height: listHeight)
-
-            Divider().padding(.horizontal, 8)
-            extras
         }
         .padding(10)
         .frame(width: 300)
@@ -69,13 +56,33 @@ struct FeedMixPanel: View {
         .shadow(color: .black.opacity(0.18), radius: 20, y: 8)
         .sheet(isPresented: $showingAddFeed) {
             AddFeedSheet { feed in
-                // Straight on in whichever section opened this, without switching off a feed
-                // that was already on.
                 if settings.share(of: feed, in: channel) == 0 {
                     settings.toggleFeed(feed, in: channel)
                 }
                 onFeedAdded()
                 onChange()
+            }
+        }
+    }
+
+    private func feedRows(_ shares: FeedShares) -> some View {
+        VStack(spacing: Self.rowSpacing) {
+            ForEach(feeds) { feed in
+                if editing { row(feed, shares: shares) }
+                else {
+                    Button {
+                        settings.toggleFeed(feed, in: channel)
+                        onChange()
+                    } label: {
+                        HStack {
+                            FeedBadge(source: feed, size: 22)
+                            Text(feed.label).lineLimit(1).foregroundStyle(.primary)
+                            Spacer()
+                            if shares.share(feed) > 0 { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                        }.padding(.horizontal, 10).frame(height: Self.rowHeight).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    .accessibilityValue(shares.share(feed) > 0 ? "On" : "Off")
+                }
             }
         }
     }
@@ -166,6 +173,7 @@ struct FeedMixPanel: View {
                 extraRow("Tune Home", "slider.horizontal.3") { close(); router.push(.library(.interests)) }
                 Divider()
             }
+            extraRow("Feed presets", "slider.horizontal.2.square") { close(); router.push(.library(.presets)) }
             extraRow("Add a feed", "plus.circle") {
                 showingAddFeed = true
             }

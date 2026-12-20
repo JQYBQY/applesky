@@ -943,7 +943,7 @@ struct PostContextMenu: View {
                         ForEach(projects) { project in
                             Button(project.name) {
                                 var updated = project
-                                updated.threads = Interest.unique(project.threads + [post.forumRoot])
+                                if !updated.threads.contains(post.forumRoot) { updated.threads.append(post.forumRoot) }
                                 DiscoveryLibrary.shared.save(updated)
                             }.disabled(project.threads.contains(post.forumRoot))
                         }
@@ -954,8 +954,7 @@ struct PostContextMenu: View {
                     router.push(.library(.edit(Interest(name: seed, queries: [seed], frequency: 3))))
                 }
                 Menu("Less like this", systemImage: "hand.thumbsdown") {
-                    ForEach(Interest.unique([Interest.seed(post)] + post.text.split(whereSeparator: \.isWhitespace)
-                        .filter { $0.hasPrefix("#") }.map(String.init)), id: \.self) { term in
+                    ForEach(Interest.hideOptions(post), id: \.self) { term in
                         Button("Hide “\(term)” from Home") {
                             let library = DiscoveryLibrary.shared
                             if !library.prefs.excluded.contains(term) { library.prefs.excluded.append(term); library.revision += 1 }
@@ -968,6 +967,9 @@ struct PostContextMenu: View {
             Menu("Save", systemImage: "bookmark") {
                 Button(bookmarked ? "Remove from saved posts" : "Save post", systemImage: "bookmark") {
                     Task { await toggleBookmark() }
+                }
+                Button("Save discussion offline", systemImage: "arrow.down.circle") {
+                    router.push(.library(.download(.thread(post.forumRoot))))
                 }
                 Button("Private note", systemImage: "note.text") { router.push(.library(.note(post.uri, "@" + post.author.handle))) }
                 Menu("Remind me", systemImage: "clock") {

@@ -142,7 +142,10 @@ struct InterestList: View {
                 TextField("Word or phrase", text: $excluded)
                 Button("Exclude phrase") {
                     let text = excluded.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !text.isEmpty { library.prefs.excluded.append(text); library.revision += 1 }
+                    if !text.isEmpty && !library.prefs.excluded.contains(where: { $0.lowercased() == text.lowercased() }) {
+                        library.prefs.excluded.append(text)
+                        library.revision += 1
+                    }
                     excluded = ""
                 }.disabled(excluded.isEmpty)
                 ForEach(library.prefs.excluded, id: \.self) { Text($0) }

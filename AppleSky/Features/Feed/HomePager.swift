@@ -82,7 +82,6 @@ struct HomePager: View {
             .background(NoEdgeBounce(inFlow: current == .immersive))
         }
         .scrollTargetBehavior(.paging)
-        .onScrollPhaseChange { _, phase in paging = phase != .idle }
         .overlay(alignment: .top) {
             if paging {
                 HStack(spacing: 5) {
@@ -121,6 +120,7 @@ struct HomePager: View {
         .onChange(of: canPrimeReels, initial: true) { _, ready in
             if ready, onePostStore == nil { reloadOnePostFeed() }
         }
+        .onChange(of: DiscoveryLibrary.shared.changedPreset) { reloadOnePostFeed() }
         .onChange(of: DiscoveryLibrary.shared.revision) {
             if let store { Task { await store.refresh() } }
         }
@@ -148,6 +148,7 @@ struct HomePager: View {
             }
         }
         .onScrollPhaseChange { _, phase in
+            paging = phase != .idle
             guard phase == .interacting else { return }
             feedPanel = nil
             // Everything the side panes need happens as the swipe *begins*, while they're

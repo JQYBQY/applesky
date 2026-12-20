@@ -61,6 +61,7 @@ private struct ForumReader: View {
     @State private var request = UUID()
     @State private var lightbox: LightboxSelection?
     @State private var showingCollection = false
+    @State private var contributions: [ThreadContribution] = []
     @State private var selectedKind: ThreadContributionKind?
     @State private var draft: String?
     @State private var destination: String?
@@ -117,7 +118,7 @@ private struct ForumReader: View {
                             }
                         }) {
                             NavigationStack {
-                                LivingThread(root: root, entries: ThreadContribution.collect(root: root.uri, posts: topic.posts.compactMap(visible)),
+                                LivingThread(root: root, entries: visibleContributions,
                                              jump: { destination = $0; showingCollection = false },
                                              add: root.viewer?.replyDisabled == true ? nil : { text in draft = text; showingCollection = false }, kind: selectedKind)
                                     .toolbar {
@@ -148,6 +149,12 @@ private struct ForumReader: View {
         return visibility.allows(post, settings: settings) ? post : nil
     }
 
+    private var visibleContributions: [ThreadContribution] {
+        contributions.filter { entry in
+            visible(entry.post) != nil && (entry.highlighted == nil || visible(entry.highlighted) != nil)
+        }
+    }
+
     private func heading(_ root: PostView, topic: ForumTranscript, proxy: ScrollViewProxy) -> some View {
         let count = topic.posts.count - 1
         let people = topic.contributions.count
@@ -175,7 +182,7 @@ private struct ForumReader: View {
                 }
             }
             .font(.subheadline.weight(.semibold))
-            let highlights = ThreadContribution.collect(root: root.uri, posts: topic.posts.compactMap(visible))
+            let highlights = visibleContributions
             ScrollView(.horizontal) {
                 HStack {
                     ForEach(ThreadContributionKind.allCases, id: \.self) { kind in
@@ -256,7 +263,10 @@ private struct ForumReader: View {
         let next = ForumTranscript(root: root, summary: summary)
         visibility = policy
         mode = preference
-        if topic != next { topic = next }
+        if topic != next {
+            contributions = ThreadContribution.collect(root: root.uri, posts: next.posts)
+            topic = next
+        }
         if let snapshot = watch.snapshot(ticket), snapshot.activity == summary.activity {
             watch.markSeen([snapshot])
         }

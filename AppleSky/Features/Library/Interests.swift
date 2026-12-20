@@ -36,6 +36,15 @@ struct Interest: Identifiable, Codable, Hashable, Sendable {
         return list.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && keys.insert($0.lowercased()).inserted }
     }
+    static func hideOptions(_ post: PostView) -> [String] {
+        let words = post.text.split(whereSeparator: \.isWhitespace)
+        var options = words.filter { $0.hasPrefix("#") }.map(String.init)
+        if options.isEmpty, let first = words.first, let last = words.prefix(4).last {
+            options.append(String(post.text[first.startIndex..<last.endIndex]))
+        }
+        return unique(options + ["from:" + post.author.handle])
+    }
+
     static func seed(_ post: PostView) -> String {
         let tags = post.text.split(whereSeparator: \.isWhitespace).filter { $0.hasPrefix("#") }
         return tags.first.map(String.init) ?? suggestions(post.text).first ?? "from:" + post.author.handle
@@ -44,6 +53,7 @@ struct Interest: Identifiable, Codable, Hashable, Sendable {
 
 struct Preferences: Codable, Sendable {
     var interests: [Interest] = []
+    var presets: [FeedPreset]?
     var caughtUp: Date?
     var saved: [String] = []
     var excluded: [String] = []
@@ -63,6 +73,7 @@ struct Preferences: Codable, Sendable {
             catch { self.error = error.localizedDescription }
         }
     }
+    var changedPreset = 0
     var revision = 0
     func activate(_ did: String?) {
         file = nil
@@ -96,24 +107,35 @@ struct Preferences: Codable, Sendable {
         start = index + 1
         return Array(list[index...] + list[..<index])
     }
-    func allowed(_ post: PostView, settings: AppSettings, session: SessionStore) -> Bool {
-        let policy = ForumVisibility(session.forum?.preferences ?? [])
-        return policy.allows(post, settings: settings) && !excluded(post)
-    }
     func excluded(_ post: PostView) -> Bool {
         guard !prefs.excluded.isEmpty else { return false }
-        return prefs.excluded.contains { $0 == "from:" + post.author.handle || post.text.localizedCaseInsensitiveContains($0) }
+        return prefs.excluded.contains {
+            if $0.lowercased().hasPrefix("from:") { return $0.lowercased() == "from:" + post.author.handle.lowercased() }
+            return post.text.localizedCaseInsensitiveContains($0)
+        }
     }
 }
 
 @MainActor enum DiscoverySearch {
     static func posts(_ query: String, session: SessionStore, settings: AppSettings,
                       sort: String = "latest", url: String? = nil) async throws -> [PostView] {
+        try await page(query, session: session, settings: settings, sort: sort, url: url).posts
+    }
+
+    static func page(_ query: String, session: SessionStore, settings: AppSettings,
+                     sort: String = "latest", url: String? = nil, cursor: String? = nil) async throws -> BskyAPI.PostSearchResponse {
         let viewer = session.activeDid
-        let response = try await session.withAuthRetry { t in
-            try await BskyAPI.searchPosts(t, q: query, sort: sort, url: url, limit: 20)
+        if let watch = session.forum, watch.preferences == nil {
+            let values = try await session.forumRead(for: watch) { try await BskyAPI.preferences($0) }
+            guard session.forum === watch, !Task.isCancelled else { throw CancellationError() }
+            watch.updatePreferences(values)
+        }
+        var response = try await session.withAuthRetry { t in
+            try await BskyAPI.searchPosts(t, q: query, sort: sort, url: url, limit: 20, cursor: cursor)
         }
         guard session.activeDid == viewer, !Task.isCancelled else { throw CancellationError() }
-        return response.posts.filter { DiscoveryLibrary.shared.allowed($0, settings: settings, session: session) }
+        let policy = ForumVisibility(session.forum?.preferences ?? [])
+        response.posts = response.posts.filter { policy.allows($0, settings: settings) }
+        return response
     }
 }

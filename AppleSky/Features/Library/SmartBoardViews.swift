@@ -54,6 +54,7 @@ struct SmartBoardForm: View {
 
 struct SmartBoardDetail: View {
     let id: UUID
+    @Environment(Router.self) private var router
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
     @State private var notebook = Notebook.shared
@@ -64,6 +65,9 @@ struct SmartBoardDetail: View {
         if let board = notebook.data.boards.first(where: { $0.id == id }) {
             List {
                 Section {
+                    Button("Save offline", systemImage: "arrow.down.circle") {
+                        router.push(.library(.download(.board(board.name, board.items.map(\.target)))))
+                    }.disabled(board.items.isEmpty)
                     Button("Find more matches", systemImage: "magnifyingglass") { Task { await find(board) } }.disabled(searching)
                     if searching { ProgressView() }
                     if !status.isEmpty { Text(status) }

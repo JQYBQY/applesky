@@ -505,6 +505,12 @@ final class AppSettings {
         apply(mix.map { FeedMixEntry(source: $0.source, weight: 1) }, to: channel)
     }
 
+    func restoreMix(home: [FeedMixEntry], reels: [FeedMixEntry]) {
+        guard !home.isEmpty else { return }
+        apply(home, to: .home)
+        apply(reels, to: .onePost)
+    }
+
     private func apply(_ mix: [FeedMixEntry], to channel: FeedChannel) {
         let clean = Self.sanitized(mix)
         switch channel {

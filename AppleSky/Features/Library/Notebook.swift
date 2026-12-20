@@ -55,11 +55,19 @@ struct NotebookData: Codable {
     private var file: URL?
     private(set) var owner: String?
     var message: String?
+    private static let writer = DispatchQueue(label: "AppleSky.notebook", qos: .utility)
     var data = NotebookData() {
         didSet {
             guard let file else { return }
-            do { try PrivateFiles.write(data, at: file) }
-            catch { message = "Couldn’t save changes. " + error.localizedDescription }
+            Self.writer.async { [data, weak self] in
+                do { try PrivateFiles.write(data, at: file) }
+                catch {
+                    Task { @MainActor in
+                        guard self?.file == file else { return }
+                        self?.message = "Couldn’t save changes. " + error.localizedDescription
+                    }
+                }
+            }
         }
     }
 
@@ -68,7 +76,7 @@ struct NotebookData: Codable {
         owner = did
         message = nil
         let url = PrivateFiles.directory(did).appending(path: "notebook.json")
-        data = PrivateFiles.read(NotebookData.self, at: url) ?? NotebookData()
+        data = Self.writer.sync { PrivateFiles.read(NotebookData.self, at: url) ?? NotebookData() }
         file = url
     }
 

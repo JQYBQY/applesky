@@ -82,6 +82,18 @@ final class SmokeTests: XCTestCase {
                       "Boards should prompt guests to sign in")
     }
 
+    func testHistoryIsReachableFromPrivateLibrary() {
+        app.buttons["Profile"].firstMatch.tap()
+        app.buttons["Account"].firstMatch.tap()
+        app.buttons["Private library"].firstMatch.tap()
+        let history = app.buttons["Recently viewed"].firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 10))
+        history.tap()
+        XCTAssertTrue(app.navigationBars["Recently viewed"].waitForExistence(timeout: 5))
+        app.buttons["History settings"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Pause history"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     func testGuestFeedLoadsAndOpensPostDetail() {
         app.buttons["Home"].firstMatch.tap()
         // Wait for any feed card to appear.
@@ -122,6 +134,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(feedButton.waitForExistence(timeout: 15))
         feedButton.tap()
 
+        app.buttons["Edit mix"].firstMatch.tap()
         let art = app.buttons["Art"].firstMatch
         XCTAssertTrue(art.waitForExistence(timeout: 5))
         XCTAssertEqual(art.value as? String, "off", "Art starts off")

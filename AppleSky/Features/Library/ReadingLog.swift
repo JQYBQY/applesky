@@ -83,6 +83,10 @@ enum PrivateFiles {
     func link(_ url: URL) {
         guard let host = url.host, ["https", "http"].contains(url.scheme),
               url.user == nil, url.password == nil else { return }
+        let secretKeys: Set<String> = ["access_token", "refresh_token", "id_token", "code", "token", "password", "signature", "key", "api_key"]
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        guard parts?.queryItems?.contains(where: { secretKeys.contains($0.name.lowercased()) }) != true,
+              parts?.fragment?.lowercased().contains("token=") != true else { return }
         record(Visit(kind: .link, target: url.absoluteString, title: host, detail: url.path))
     }
 

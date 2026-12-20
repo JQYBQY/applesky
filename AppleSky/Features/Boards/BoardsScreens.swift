@@ -227,6 +227,13 @@ struct BoardDetailScreen: View {
         .navigationTitle(board?.title ?? "Board")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let board, !board.items.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Save offline", systemImage: "arrow.down.circle") {
+                        router.push(.library(.download(.board(board.title, board.items))))
+                    }
+                }
+            }
             if isMine, let board {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {

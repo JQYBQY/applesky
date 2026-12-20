@@ -203,6 +203,7 @@ private struct BrowserDrawer: View {
     @State private var mounted = false
     @State private var pull: CGFloat?
     @State private var showingOptions = false
+    @State private var offlineMessage: String?
     @State private var sharePage: BrowserShare?
     @State private var headerHeight: CGFloat = 0
     @State private var actionHeight: CGFloat = BrowserDock.minimumActionHeight + 4
@@ -254,6 +255,9 @@ private struct BrowserDrawer: View {
                 }
             }
         }
+        .alert("Offline reading", isPresented: Binding(get: { offlineMessage != nil }, set: { if !$0 { offlineMessage = nil } })) {
+            Button("OK") {}
+        } message: { Text(offlineMessage ?? "") }
         .sheet(item: $sharePage) { $0 }
         .onChange(of: actions.homePath.last) { _, destination in
             guard let destination else { return }
@@ -488,6 +492,19 @@ private struct BrowserDrawer: View {
         let rows = VStack(spacing: 0) {
             pageAction("Share", icon: "square.and.arrow.up") { sharePage = BrowserShare(url: page) }
             pageAction("Open in browser", icon: "globe") { UIApplication.shared.open(page) }
+            pageAction("Save text offline", icon: "arrow.down.circle") {
+                guard let web = model.webView else { return }
+                let owner = Notebook.shared.owner
+                let title = web.title ?? page.host ?? "Article"
+                Task {
+                    do {
+                        let text = try await web.evaluateJavaScript("document.body.innerText") as? String ?? ""
+                        guard web.url == page, owner == Notebook.shared.owner else { return }
+                        try await LibraryDownloads.article(url: page, title: title, text: text, owner: owner)
+                        offlineMessage = "Saved page text in Private library → Downloads."
+                    } catch { offlineMessage = "Couldn’t save the page text. Try again after the page finishes loading." }
+                }
+            }
             pageAction("Copy link", icon: "doc.on.doc") { UIPasteboard.general.url = page }
         }
         .padding(.vertical, 8)

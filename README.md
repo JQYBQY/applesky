@@ -11,31 +11,27 @@ devices — iPhone 12 with a degraded battery is the performance floor.
 
 ## Features
 
-Full parity map with artsky: [docs/FEATURES.md](docs/FEATURES.md). Highlights:
+See the [feature map](docs/FEATURES.md) and the [guide to discovery and the private library](docs/LIBRARY.md).
 
-- **Feed** — Following + custom feeds (For You / Popular With Friends / Art / your saved feeds)
-  in one panel where **− / + set how much of each feed you get** (0 = off) and the blend happens
-  live, masonry grid, card modes (Full / Art Only / Minimalist),
-  media filters (All / Media / Video / Text), SFW / Blurred / NSFW modes, seen-post hiding,
-  per-account repost hiding, guest mode with curated artists. Two columns on a phone in portrait,
-  more as the screen gets wider (landscape, iPad).
-- **Home is three panes you swipe between** (Instagram-style, with Apple's native paging: the panes follow your finger
-  and settle on a pane when you let go, with no bounce at the ends, and the tab bar stays put). Swipe **left**
-  for **Flow** — one post at a time, full screen, swipe down for the next, with its actions down the right-hand side like TikTok, swiping sideways through every image of a multi-image post, opening on whatever card you
-  were looking at. Swipe **right** for **saved threads**:
-  everything you've saved to a board as a forum, bumped to the top whenever someone replies, with
-  a badge on threads that moved since you last looked. Every pane keeps its place when you swipe
-  away and back.
-- **Double tap to like** — on feed cards, on Flow pages, and on comments in a thread. The heart pops right where you tapped.
+- **Home** has four swipeable panes. From left to right they are Pins, Forum, your feed and Reels.
+  Tap the feed title to switch sources or choose **Edit mix** to change their weights.
+  **Feed presets** saves combinations of feeds, layout, filters and interest frequencies.
+- **Follow an idea** from Search to bring matching posts into Home. Preview and edit search
+  terms before following. Use **Catch Up** to revisit projects, contributors and discussions.
+- **Forum** combines discovery with community browsing and quick filters for watched and unread
+  discussions. Tap a highlight category to find past resources, solutions, updates, wikis or projects.
+- **Private library** on Profile organizes recently viewed items, video playback positions,
+  notes, reminders, smart boards and offline reading.
+- **Double tap to like** on feed cards, Reels and comments.
 - **Video player** — scrub line, playback speed, mute, Picture in Picture and full screen, used in the
-  post detail, Flow and the lightbox.
+  post detail, Reels and the lightbox.
 - **Multi-image posts** stack in the feed. In Forum, swipe through the photos horizontally.
 - **Bottom bar** — Home, Search, New post, Messages and Profile. The Notifications bell is at
   the top right of Home. Messages and Notifications each show their own unread count.
   Tapping Home again scrolls to the top.
 - **Profiles** keep Follow beside the menu for accounts you can follow. The eye button controls
   cards, post type and SFW / Blurred / NSFW (Text and Replies always show).
-- **Swipe left on a post for its author** — on a post screen and in Flow. On a
+- **Swipe left on a post for its author** — on a post screen and in Reels. On a
   profile, sideways swipes move between its sections (right from the first goes back).
 - **Artboards** — `app.purplesky.collection` records, byte-compatible with artsky: create, rename,
   public/private, quick-save (long-press bookmark), view anyone's public boards.
@@ -67,7 +63,7 @@ Full parity map with artsky: [docs/FEATURES.md](docs/FEATURES.md). Highlights:
 
 ## Tiny-storage / old-phone performance budget
 
-Measured after browsing a full feed in the simulator: **~1.1 MB** total app data, of which
+Earlier simulator measurement, excluding history, smart boards and offline downloads, after browsing a full feed: **~1.1 MB** total app data, of which
 ~0.9 MB is the image cache (lives in `Caches/`, purgeable by iOS, LRU-capped at 64 MB, clearable
 in Settings). There is **no local database**. Sessions use Keychain and a file-protected recovery copy.
 See the [AT Protocol review and image sharing guide](docs/ATPROTO-REVIEW.md).

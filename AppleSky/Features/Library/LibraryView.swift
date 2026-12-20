@@ -2,6 +2,7 @@ import SwiftUI
 
 enum LibraryRoute: Hashable {
     case boards, smart(UUID), notes, note(String, String), reminders
+    case offline, download(DownloadPlan), presets
     case catchUp
     case home, history, drafts, interests, edit(Interest)
 }
@@ -17,6 +18,9 @@ struct LibraryView: View {
         case .notes: NotesList()
         case .note(let id, let label): NoteEditor(id: id, label: label)
         case .reminders: RemindersList()
+        case .offline: OfflineLibrary()
+        case .download(let plan): DownloadView(plan: plan)
+        case .presets: PresetsView()
         case .catchUp: CatchUpView()
         case .interests: InterestList()
         case .edit(let idea): InterestEditor(idea)
@@ -27,6 +31,8 @@ struct LibraryView: View {
                     Button("Private notes", systemImage: "note.text") { router.push(.library(.notes)) }
                     Button("Reminders", systemImage: "clock.badge") { router.push(.library(.reminders)) }
                     Button("Smart boards", systemImage: "square.stack.3d.up") { router.push(.library(.boards)) }
+                    Button("Downloads", systemImage: "arrow.down.circle") { router.push(.library(.offline)) }
+                    Button("Feed presets", systemImage: "slider.horizontal.3") { router.push(.library(.presets)) }
                     Button("Drafts", systemImage: "doc.text") { router.push(.library(.drafts)) }
                 }
                 Section("Collections") {

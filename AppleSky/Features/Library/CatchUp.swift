@@ -84,7 +84,8 @@ enum UpdateSource: Hashable {
             posts = try await DiscoverySearch.posts("*", session: session, settings: settings, url: url.absoluteString)
             context = "Repository mention"
         }
-        for post in posts where DiscoveryLibrary.shared.allowed(post, settings: settings, session: session) {
+        let policy = ForumVisibility(session.forum?.preferences ?? [])
+        for post in posts where policy.allows(post, settings: settings) {
             guard let date = parseISODate(post.record?.createdAt ?? post.indexedAt ?? "") else { continue }
             var row = Visit.entry(post)
             row.date = date
@@ -124,6 +125,13 @@ struct CatchUpView: View {
                 Toggle("Include earlier activity", isOn: $allDates)
             } footer: {
                 Text("Checks recent Bluesky posts, linked discussions, GitHub releases and Tangled activity when you open this page. Each source returns a limited recent sample.")
+            }
+            let ready = Notebook.shared.data.reminders.filter { ($0.due ?? .distantFuture) <= Date() }
+            if selected == nil, !ready.isEmpty {
+                Section("Ready to revisit") {
+                    ForEach(ready) { VisitRow(item: $0.item) }
+                    Button("Manage reminders") { router.push(.library(.reminders)) }
+                }
             }
             if !failed.isEmpty {
                 Button("Retry \(failed.count) unavailable sources") {
