@@ -896,8 +896,7 @@ struct CompactPostRow: View {
 
             // Keep action taps out of the open-post and double-tap gesture area.
             // Reclaim the avatar gutter as a thread gets deeper.
-            PostActionCluster(post: post, onReply: reply, compact: true, hiddenByOwner: hiddenByOwner,
-                              onToggleHidden: onToggleHidden, comment: true, replyVisibility: replyVisibility)
+            PostActionCluster(post: post, onReply: reply, compact: true, showsMore: false, comment: true)
                 .padding(.leading, max(0, 42 - CGFloat(indent) * 16))
         }
         .padding(.top, 8)
@@ -954,7 +953,7 @@ struct CompactPostRow: View {
             }
             Spacer(minLength: 0)
             EditedIndicator(post: post)
-            WatchButton(post: post)
+            PostHeaderActions(post: post, comment: true) { actions }
         }
     }
 
@@ -993,14 +992,13 @@ struct CompactPostRow: View {
         router.push(.profile(actor: post.author.did))
     }
 
-    private var replyVisibility: ReplyVisibilityAction? {
-        guard replyCount > 0, let onToggleCollapse else { return nil }
-        return ReplyVisibilityAction(collapsed: isCollapsed, toggle: onToggleCollapse)
-    }
-
     @ViewBuilder
     private var actions: some View {
-        replyVisibility
+        if replyCount > 0, let onToggleCollapse {
+            Button(isCollapsed ? "Expand replies" : "Collapse replies",
+                   systemImage: isCollapsed ? "plus.circle" : "minus.circle",
+                   action: onToggleCollapse)
+        }
         if let onToggleHidden {
             Button(role: hiddenByOwner ? nil : .destructive, action: onToggleHidden) {
                 Label(hiddenByOwner ? "Unhide reply" : "Hide reply",

@@ -1,25 +1,29 @@
 import SwiftUI
 
-struct ReplyVisibilityAction: View {
-    let collapsed: Bool
-    let toggle: () -> Void
+struct QuotePostButton: View {
+    let post: PostView
+    let beforeLogin: () -> Void
+    @Environment(SessionStore.self) private var session
+    @Environment(Router.self) private var router
 
     var body: some View {
-        Button(action: toggle) {
-            Label(collapsed ? "Expand replies" : "Collapse replies",
-                  systemImage: collapsed ? "plus.circle" : "minus.circle")
+        Button("Quote post", systemImage: "quote.opening") {
+            guard session.isLoggedIn else { beforeLogin(); router.showingLogin = true; return }
+            router.compose(quoting: post)
         }
     }
 }
 
-struct PostHeaderActions: View {
+struct PostHeaderActions<Actions: View>: View {
     let post: PostView
     var showWatch = true
+    var comment = false
+    @ViewBuilder let actions: () -> Actions
 
     var body: some View {
         HStack(spacing: 0) {
             if showWatch { WatchButton(post: post) }
-            Menu { PostContextMenu(post: post, compact: true) } label: {
+            Menu(content: actions) {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 17, weight: .medium))
                     .rotationEffect(.degrees(90))
@@ -29,13 +33,19 @@ struct PostHeaderActions: View {
             .menuOrder(.fixed)
             .accessibilityLabel("More")
             .accessibilityHint("Actions on the post by @\(post.author.handle)")
-            .accessibilityIdentifier("post-more")
+            .accessibilityIdentifier(comment ? "comment-more" : "post-more")
         }
         .buttonStyle(.plain)
     }
 }
 
-/// Share one set of controls across post layouts. Quotes live in More.
+extension PostHeaderActions where Actions == PostContextMenu {
+    init(post: PostView, showWatch: Bool = true) {
+        self.init(post: post, showWatch: showWatch) { PostContextMenu(post: post, compact: true) }
+    }
+}
+
+/// Share one set of controls across post layouts.
 struct PostActionCluster: View {
     let post: PostView
     /// Reply means different things per screen: focus the composer, or open the thread.
@@ -51,13 +61,10 @@ struct PostActionCluster: View {
     var artFeed = false
     /// The single-column Home feed uses smaller glyphs without shrinking touch targets.
     var timeline = false
-    /// The timeline and opened posts put More beside the watch bell.
+    /// Omit More when the header already provides it.
     var showsMore = true
-    var hiddenByOwner = false
-    var onToggleHidden: (() -> Void)? = nil
     var comment = false
     var replyDisabled = false
-    var replyVisibility: ReplyVisibilityAction? = nil
 
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -137,21 +144,14 @@ struct PostActionCluster: View {
 
     private var moreItem: some View {
         Menu {
-            replyVisibility
             PostContextMenu(post: post, compact: true, beforeLogin: beforeLogin)
-            if let onToggleHidden {
-                Button(role: hiddenByOwner ? nil : .destructive, action: onToggleHidden) {
-                    Label(hiddenByOwner ? "Unhide reply" : "Hide reply",
-                          systemImage: hiddenByOwner ? "eye" : "eye.slash")
-                }
-            }
         } label: { itemLabel("ellipsis", count: nil) }
         .menuOrder(.fixed)
         .buttonStyle(.plain)
         .foregroundStyle(restingStyle)
         .accessibilityLabel("More")
         .accessibilityHint("Actions on the post by @\(post.author.handle)")
-        .accessibilityIdentifier(comment ? "comment-more" : "post-more")
+        .accessibilityIdentifier("post-more")
     }
 
     private var likeItem: some View {
@@ -184,9 +184,11 @@ struct PostActionCluster: View {
                 Label(interactions.repostUri(for: post) != nil ? "Undo repost" : "Repost",
                       systemImage: "arrow.2.squarepath")
             }
+            QuotePostButton(post: post, beforeLogin: beforeLogin)
         } label: {
             itemLabel("arrow.2.squarepath", count: interactions.repostCount(for: post))
         }
+        .menuOrder(.fixed)
         .menuStyle(.button)
         .buttonStyle(.plain)
         .foregroundStyle(interactions.repostUri(for: post) != nil ? AnyShapeStyle(Color.green) : restingStyle)

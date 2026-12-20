@@ -925,12 +925,7 @@ struct PostContextMenu: View {
             Divider()
         }
         if !grid {
-            Button {
-                guard session.isLoggedIn else { beforeLogin(); router.showingLogin = true; return }
-                router.compose(quoting: post)
-            } label: {
-                Label("Quote post", systemImage: "quote.opening")
-            }
+            QuotePostButton(post: post, beforeLogin: beforeLogin)
         }
         Button {
             router.push(.quotes(uri: post.uri))

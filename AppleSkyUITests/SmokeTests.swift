@@ -468,6 +468,23 @@ final class SmokeTests: XCTestCase {
         }
     }
 
+    func testRepostMenuOffersQuoteAndPromptsGuestBeforeComposing() {
+        app.buttons["Home"].firstMatch.tap()
+        let eye = app.buttons["View settings"].firstMatch
+        XCTAssertTrue(eye.waitForExistence(timeout: 15))
+        eye.tap()
+        app.buttons["Layout: Timeline"].firstMatch.tap()
+        app.buttons["Hide view settings"].firstMatch.tap()
+        let repost = app.buttons["Repost"].firstMatch
+        XCTAssertTrue(repost.waitForExistence(timeout: 20))
+        if !repost.isHittable { app.swipeUp() }
+        repost.tap()
+        let quote = app.buttons["Quote post"].firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        quote.tap()
+        XCTAssertTrue(app.textFields["Email or handle"].waitForExistence(timeout: 8))
+    }
+
     func testTimelineMoreIsBesideWatchAndOpensPostActions() throws {
         app.buttons["Home"].firstMatch.tap()
         let eye = app.buttons["View settings"].firstMatch
