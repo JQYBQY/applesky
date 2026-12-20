@@ -418,6 +418,19 @@ struct ForumAndPagingRegressionTests {
         #expect(ForumPreview(topic).excerpt == "Caption")
     }
 
+    @Test func forumAlbumsLeaveRoomForTheNextPhotoAndBoundRowHeight() {
+        for width: CGFloat in [320, 390, 430, 768] {
+            let slide = ForumAlbumLayout.slideWidth(width)
+            #expect(width - slide - 6 >= 30)
+            let square = width / ForumAlbumLayout.aspect(first: 1)
+            #expect(abs(square - slide) < 0.01)
+            for aspect in [0.2, 0.8, 1, 1.6, 4, .nan, .infinity] {
+                let height = width / ForumAlbumLayout.aspect(first: aspect)
+                #expect(height >= slide * 0.5 - 0.01 && height <= slide * 1.25 + 0.01)
+            }
+        }
+    }
+
     @Test func forumShowsVideoWithoutPoster() {
         var topic = post("movie")
         topic.embed = EmbedView(type: "app.bsky.embed.video#view", playlist: "https://example.org/video.m3u8")

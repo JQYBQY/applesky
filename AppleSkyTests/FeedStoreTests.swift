@@ -71,7 +71,12 @@ struct FeedStoreTests {
         let grid = window([gallery, movie], .cards)
         #expect(grid.pictures.map(\.url.lastPathComponent) == ["a", "b", "c", "poster"])
         #expect(grid.clip?.url.lastPathComponent == "watch.m3u8")
-        #expect(window([gallery], .forum).pictures.map(\.width) == [194,194,390])
+        let album = window([gallery], .forum)
+        #expect(album.pictures.map(\.url.lastPathComponent) == ["a", "b"])
+        #expect(album.pictures.allSatisfy { $0.width == ForumAlbumLayout.slideWidth(390) })
+        var photo = makeItem("photo").post
+        photo.embed = EmbedView(images: [EmbedImageView(thumb: "https://test.example/photo")])
+        #expect(window([photo, movie], .forum).pictures.map(\.width) == [390, 390])
         #expect(window([movie], .reels).pictures.first?.width == 600)
         #expect(window([movie], .profile).clip == nil)
         #expect(window([movie], .cards, wifi: false).clip == nil)

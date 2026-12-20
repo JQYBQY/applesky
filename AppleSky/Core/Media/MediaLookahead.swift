@@ -1,5 +1,18 @@
 import SwiftUI
 
+/// Leave a strip of the neighboring photo visible. Use the same width
+/// for the list's lookahead decode and the displayed slide.
+enum ForumAlbumLayout {
+    private static let fraction: CGFloat = 0.88
+
+    static func slideWidth(_ width: CGFloat) -> CGFloat { width * fraction }
+
+    static func aspect(first: Double) -> CGFloat {
+        let ratio = first.isFinite && first > 0 ? first : 1
+        return CGFloat(min(max(ratio, 0.8), 2)) / fraction
+    }
+}
+
 /// Plan only the next few rows in the actual display order. No player or
 /// image view is mounted offscreen, and every request uses the view's width.
 struct MediaWindow {
@@ -51,11 +64,12 @@ struct MediaWindow {
             }
 
             let carousel = layout == .photos || layout == .reels
-            let shown = min(source.count, carousel ? 2 : 4, budget - result.pictures.count)
+            let forumAlbum = layout == .forum && source.count > 1
+            let previewWidth = forumAlbum ? ForumAlbumLayout.slideWidth(width) : width
+            let shown = min(source.count, carousel || forumAlbum ? 2 : 4, budget - result.pictures.count)
             for slide in 0..<shown {
                 guard let url = source.preview(at: slide) else { continue }
-                let paired = layout == .forum && (slide % 2 == 1 || slide + 1 < source.count)
-                result.pictures.append(Picture(url: url, width: paired ? (width - 2) / 2 : width))
+                result.pictures.append(Picture(url: url, width: previewWidth))
             }
             // Only the nearest carousel's first slide gets a full decode.
             if carousel, wifi, step == 1, width <= 500, let first = source.first,

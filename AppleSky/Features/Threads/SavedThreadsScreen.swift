@@ -187,6 +187,7 @@ struct SavedThreadRow<Options: View>: View {
                 }
                 if !preview.items.isEmpty {
                     ForumMedia(items: preview.items, blurred: blurred)
+                        .id(post.cid)
                 } else if !settings.textOnly {
                     linkPreview
                 }
@@ -298,19 +299,74 @@ private struct ForumMedia: View {
     let items: [PostMedia.Item]
     let blurred: Bool
 
+    @State private var page: Int?
+
     var body: some View {
-        VStack(spacing: 2) {
-            ForEach(0..<((items.count + 1) / 2), id: \.self) { row in
-                let start = row * 2
-                HStack(spacing: 2) {
-                    tile(items[start])
-                    if start + 1 < items.count { tile(items[start + 1]) }
+        Group {
+            if let first = items.first {
+                if items.count == 1 {
+                    tile(first)
+                } else {
+                    album(first: first)
                 }
             }
         }
         .blur(radius: blurred ? 26 : 0).clipped()
+        .allowsHitTesting(!blurred)
         .accessibilityHidden(blurred)
         .overlay { if blurred { BlurRevealLabel(prominent: true) } }
+    }
+
+    private func album(first: PostMedia.Item) -> some View {
+        let index = ArtFeedLayout.page(page ?? 0, count: items.count)
+        // Reserve the same space for every slide so the list never jumps as
+        // a portrait gives way to a landscape. Fit the whole photo inside it.
+        return Color.clear
+            .aspectRatio(ForumAlbumLayout.aspect(first: first.aspect), contentMode: .fit)
+            .overlay {
+                GeometryReader { proxy in
+                    let width = ForumAlbumLayout.slideWidth(proxy.size.width)
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 6) {
+                            ForEach(items.enumerated(), id: \.offset) { position, item in
+                                CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: width, contentMode: .fit)
+                                    .frame(width: width, height: proxy.size.height)
+                                    .background(.secondary.opacity(0.08))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .id(position)
+                            }
+                        }
+                        .scrollTargetLayout()
+                        .background(CarouselEdgeHandoff(index: index, count: items.count))
+                    }
+                    .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne, anchor: .center))
+                    .scrollPosition(id: $page, anchor: .center)
+                    .scrollIndicators(.hidden)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                HStack(spacing: 5) {
+                    ForEach(ArtFeedLayout.dots(page: index, count: items.count), id: \.self) { dot in
+                        Circle().fill(.white.opacity(dot == index ? 1 : 0.4))
+                            .frame(width: 6, height: 6)
+                    }
+                    Text("\(index + 1)/\(items.count)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white).padding(.leading, 3)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(.black.opacity(0.62), in: Capsule())
+                .padding(.bottom, 10).allowsHitTesting(false)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: PostCardView.imageLabel(items[index].alt, index: index, of: items.count)))
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: page = min(index + 1, items.count - 1)
+                case .decrement: page = max(0, index - 1)
+                @unknown default: break
+                }
+            }
     }
 
     private func tile(_ item: PostMedia.Item) -> some View {
