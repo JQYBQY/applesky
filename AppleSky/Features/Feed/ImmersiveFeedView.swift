@@ -67,6 +67,7 @@ struct ImmersiveFeedPane: View {
     @State private var interactions = InteractionStore.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var pagerMoving = false
+    @State private var playbackID: String?
     var preload = MediaPreloader()
     @State private var pendingAdvance: String?
     @State private var commentsFor: PostView?
@@ -263,7 +264,8 @@ struct ImmersiveFeedPane: View {
                                       // Only the on-screen post — not every lazy neighbor — owns
                                       // players, friend fetches, and autoscroll. Fall back to the
                                       // first item until scrollPosition has a current id.
-                                      isActive: isActive && item.id == selectedID,
+                                      isActive: isActive && item.id == selectedID
+                                          && (!pagerMoving || item.id == playbackID),
                                       primeFirstFrame: primeFirstFrame && item.id == selectedID,
                                       bottomInset: bottomInset,
                                       compact: commentsFor?.uri == item.post.uri,
@@ -293,7 +295,23 @@ struct ImmersiveFeedPane: View {
         .environment(\.profileVideos, store.videoSource)
         .scrollTargetBehavior(FlowPaging())
         .scrollPosition(id: $currentId, anchor: .center)
-        .onScrollPhaseChange { _, phase in pagerMoving = phase != .idle }
+        .onScrollPhaseChange { _, phase in
+            if !pagerMoving, phase != .idle { playbackID = selectedID }
+            pagerMoving = phase != .idle
+        }
+        .task(id: pagerMoving && isActive ? selectedID : nil) {
+            guard isActive, pagerMoving, let selectedID, playbackID != selectedID else { return }
+            // Let a passing page draw its poster without setting up an
+            // AVPlayer, audio session, captions and frame output. Settling
+            // the pager bypasses the delay, as does a prewarmed player.
+            if let row = store.shownItem(id: selectedID),
+               let url = PostMedia.source(row.post.embed)?.playlistURL,
+               !VideoWarmup.shared.hasPlayer(for: url) {
+                do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            playbackID = selectedID
+        }
         // Reading comments, not paging: the post above them stays put.
         .scrollDisabled(commentsFor != nil || (isActive && OnePostImages.shared.zoomedURI != nil))
         .scrollIndicators(.hidden)

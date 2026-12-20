@@ -643,6 +643,10 @@ final class SmokeTests: XCTestCase {
                       "Sharing post should stay docked under the browser")
         XCTAssertTrue(app.staticTexts["@artist.bsky.social"].exists)
 
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(web.waitForExistence(timeout: 10))
+        let previewBottom = web.frame.maxY
+        XCTAssertLessThanOrEqual(previewBottom, app.buttons["Close browser"].firstMatch.frame.minY + 2)
         let grabber = app.buttons["browser-grabber"]
         XCTAssertTrue(grabber.waitForExistence(timeout: 5))
         let start = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -654,6 +658,8 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(controls.waitForExistence(timeout: 5))
         XCTAssertEqual(dock.frame.minY - controls.frame.maxY, 4, accuracy: 2)
         XCTAssertGreaterThanOrEqual(dock.frame.width, app.frame.width - 2)
+        XCTAssertGreaterThan(web.frame.maxY, previewBottom)
+        XCTAssertLessThanOrEqual(web.frame.maxY, controls.frame.minY + 2)
         for name in ["Comments", "Repost", "Like", "Save to board", "Share", "More"] {
             XCTAssertGreaterThanOrEqual(dock.buttons[name].firstMatch.frame.height, 44)
         }
@@ -872,6 +878,28 @@ final class SmokeTests: XCTestCase {
         let forum = app.buttons["home-pane-picker"].firstMatch
         XCTAssertTrue((eye.isHittable && app.frame.contains(eye.frame)) ||
                       (forum.exists && forum.label == "Forum" && app.frame.contains(forum.frame)))
+    }
+
+    func testPostReturnLeavesHomeAtItsOriginalHorizontalPosition() {
+        let card = app.buttons["feed-card"].firstMatch
+        let settings = app.buttons["View settings"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 30))
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        let originalX = settings.frame.midX
+        let cardX = card.frame.midX
+        card.tap()
+        XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 15))
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.42))
+        let short = app.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.42))
+        edge.press(forDuration: 0.05, thenDragTo: short, withVelocity: .slow, thenHoldForDuration: 0.4)
+        XCTAssertTrue(openedPostWatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.42)))
+        XCTAssertTrue(openedPostWatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(settings.frame.midX, originalX, accuracy: 2)
+        XCTAssertEqual(card.frame.midX, cardX, accuracy: 2)
+        app.swipeRight()
+        XCTAssertTrue(app.buttons["home-pane-picker"].firstMatch.wait(for: \.label, toEqual: "Forum", timeout: 10))
     }
 
     /// Swiping left on a post opens its author.

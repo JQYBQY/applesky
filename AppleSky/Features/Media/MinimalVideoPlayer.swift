@@ -818,7 +818,7 @@ struct VideoStage: View {
                 }
                 if bottomInset > 0 { Color.black.frame(height: bottomInset) }
             }
-            if !isReel || !video.zoomed {
+            if !isReel || (playbackEnabled && !video.zoomed) {
                 VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight, inFlow: isReel)
                     .padding(.bottom, scrubPadding)
                     .opacity(motion?.controlsOpacity ?? 1)

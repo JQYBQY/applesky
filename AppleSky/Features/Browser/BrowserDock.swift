@@ -13,6 +13,10 @@ enum BrowserDock {
 
     static let handleHeight: CGFloat = 20
 
+    static func restingHeight(controls: CGFloat, actions: CGFloat, preview: CGFloat, minimized: Bool) -> CGFloat {
+        controls + gap + handleHeight + actions + (minimized ? 0 : preview)
+    }
+
     /// Only the visible slice changes size. The thread keeps a full viewport,
     /// and the action row stays anchored to the bottom throughout the pull.
     struct Travel {

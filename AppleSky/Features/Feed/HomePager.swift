@@ -36,6 +36,15 @@ struct HomePager: View {
     @State private var onePostCommentsOpen = false
 
     private var current: HomePane { pane ?? router.homePane }
+
+    // During an interactive pop the root is already visible. Ignore layout
+    // callbacks from that transition, including a cancelled return.
+    private var pagePosition: Binding<HomePane?> {
+        Binding(get: { pane }, set: { target in
+            guard router.homePath.isEmpty, let target else { return }
+            pane = target
+        })
+    }
     private var zoomingMedia: Bool { current == .immersive && OnePostImages.shared.zoomedURI != nil }
 
     private var hideReelChrome: Bool {
@@ -100,9 +109,9 @@ struct HomePager: View {
         }
         // Four pages have no middle page. Put the first frame on Home, then restore by ID.
         .defaultScrollAnchor(UnitPoint(x: HomePane.feed.initialFraction, y: 0.5), for: .initialOffset)
-        .scrollPosition(id: $pane, anchor: .center)
+        .scrollPosition(id: pagePosition, anchor: .center)
         .scrollIndicators(.hidden)
-        .scrollDisabled(onePostCommentsOpen || zoomingMedia)
+        .scrollDisabled(!router.homePath.isEmpty || onePostCommentsOpen || zoomingMedia)
         // Flow still owns its leftward author gesture after the last image.
         .interactiveProfilePush(
             post: current == .immersive && onePostAtLastImage && !onePostCommentsOpen && !zoomingMedia ? onePost : nil)

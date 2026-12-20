@@ -81,6 +81,36 @@ struct MediaWindow {
     }
 }
 
+/// SwiftUI can mount a screenful of cells in one update. Plan once per
+/// column after that update, using the last request in each column.
+@MainActor
+final class LookaheadBatch {
+    private var latest: [Int: () -> Void] = [:]
+    private var scheduled: Task<Void, Never>?
+
+    func submit(lane: Int, _ update: @escaping () -> Void) {
+        latest[lane] = update
+        guard scheduled == nil else { return }
+        scheduled = Task { [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            scheduled = nil
+            flush()
+        }
+    }
+
+    func flush() {
+        let updates = latest
+        cancel()
+        for update in updates.values { update() }
+    }
+
+    func cancel() {
+        scheduled?.cancel()
+        scheduled = nil
+        latest.removeAll(keepingCapacity: true)
+    }
+}
+
 /// A small queue shared by the columns of a single scroll surface. Keep
 /// overlapping requests alive. The foreground view can join the same decode.
 @MainActor
@@ -184,6 +214,7 @@ struct MediaPreloader: DynamicProperty {
     @Environment(\.feedPlaybackActive) private var active
     @Environment(AppSettings.self) private var settings
     @State private var queue = MediaLookahead()
+    @State private var batch = LookaheadBatch()
 
     struct Trigger: Equatable {
         let index: Int
@@ -202,11 +233,17 @@ struct MediaPreloader: DynamicProperty {
                        sensitive: settings.nsfw == .nsfw, wifi: NetworkMonitor.shared.canPreloadVideo)
     }
 
-    func update(_ trigger: Trigger?, lane: Int = 0, post: (Int) -> PostView) {
+    func update(_ trigger: Trigger?, lane: Int = 0, post: @escaping (Int) -> PostView) {
         guard let trigger else { stop(); return }
-        queue.move(to: trigger.index, count: trigger.count, lane: lane, width: trigger.width,
-                   layout: trigger.layout, allowSensitive: trigger.sensitive, scale: scale, post: post)
+        let scale = scale
+        batch.submit(lane: lane) { [queue] in
+            queue.move(to: trigger.index, count: trigger.count, lane: lane, width: trigger.width,
+                       layout: trigger.layout, allowSensitive: trigger.sensitive, scale: scale, post: post)
+        }
     }
 
-    func stop() { queue.stop() }
+    func stop() {
+        batch.cancel()
+        queue.stop()
+    }
 }

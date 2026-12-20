@@ -106,12 +106,16 @@ struct FeedVideoView: View {
                 }
                 .allowsHitTesting(false)
             }
-            if let thumb = item.thumbURL {
-                CachedImage(url: thumb, targetWidth: width)
-                    .opacity(player != nil && frameReady.ready ? 0 : 1)
-                    .animation(.easeOut(duration: 0.15), value: frameReady.ready)
-                    .allowsHitTesting(false)
+            // Release the decoded poster and cancel a late thumbnail fetch
+            // once AVFoundation has an actual frame, even while paused.
+            ZStack {
+                if let thumb = item.thumbURL, player == nil || !frameReady.ready {
+                    CachedImage(url: thumb, targetWidth: width)
+                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                }
             }
+            .animation(.easeOut(duration: 0.15), value: frameReady.ready)
+            .allowsHitTesting(false)
             Image(systemName: "play.circle.fill")
                 .font(.title)
                 .foregroundStyle(.white.opacity(0.85))

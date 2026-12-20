@@ -60,13 +60,10 @@ final class WebViewModel {
         }
     }
 
-    /// Let the last line scroll clear of the floating controls without resizing
-    /// the page when the source post folds away. WebKit adds the device safe area.
-    func reserveBottom(_ height: CGFloat) {
-        guard let scroll = webView?.scrollView, scroll.contentInset.bottom != height else { return }
-        scroll.contentInset.bottom = height
-        scroll.verticalScrollIndicatorInsets.bottom = height
-    }
+    // An inset only adds scrollable space. Fixed footers and 100vh sites
+    // need the actual WebKit viewport to stop above the controls.
+    var dockHeight = BrowserDock.restingHeight(controls: 44, actions: BrowserDock.minimumActionHeight + 4,
+                                               preview: 0, minimized: true)
 
     func reload() { webView?.reload() }
     func goBack() { webView?.goBack() }
@@ -119,8 +116,13 @@ struct WebView: UIViewRepresentable {
                 // The page's own scroll view is what decides whether the docked post
                 // minimizes — reading the page and keeping the post a thumb-pull away.
                 web.scrollView.observe(\.contentOffset, options: [.new]) { [model] _, change in
-                    guard let y = change.newValue?.y else { return }
-                    Task { @MainActor in model.scrolled(toOffset: y) }
+                    // Avoid a main-actor task for every frame of a long scroll.
+                    guard let y = change.newValue?.y, y <= 8 || y > 48 else { return }
+                    MainActor.assumeIsolated {
+                        guard let scroll = model.webView?.scrollView,
+                              scroll.isTracking || scroll.isDragging || scroll.isDecelerating else { return }
+                        model.scrolled(toOffset: y)
+                    }
                 },
             ]
         }
@@ -144,7 +146,7 @@ struct WebView: UIViewRepresentable {
     }
 }
 
-/// A fixed web view keeps its scroll position as the preview shrinks into the action row.
+/// The page and the resting dock occupy separate parts of the safe area.
 struct InAppBrowser: View {
     let request: BrowserRequest
 
@@ -160,6 +162,10 @@ struct InAppBrowser: View {
     var body: some View {
         ZStack(alignment: .top) {
             WebView(url: request.url, model: model)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .padding(.bottom, model.dockHeight)
+                .transaction { $0.animation = nil }
 
             if model.isLoading {
                 ProgressView(value: max(model.progress, 0.02))
@@ -188,7 +194,7 @@ struct InAppBrowser: View {
 }
 
 /// The dock grows from the bottom. The page never moves during a pull and
-/// WebKit sees only the resting inset, never the per-frame drag distance.
+/// WebKit sees only the resting height, never the per-frame drag distance.
 private struct BrowserDrawer: View {
     let request: BrowserRequest
     @Binding var minimized: Bool
@@ -211,7 +217,8 @@ private struct BrowserDrawer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var restingHeight: CGFloat {
-        controlsHeight + BrowserDock.gap + BrowserDock.handleHeight + actionHeight + (minimized ? 0 : headerHeight)
+        BrowserDock.restingHeight(controls: controlsHeight, actions: actionHeight,
+                                  preview: headerHeight, minimized: minimized)
     }
 
     var body: some View {
@@ -266,7 +273,7 @@ private struct BrowserDrawer: View {
         }
         .onChange(of: minimized) { showingOptions = false }
         .onChange(of: model.currentURL) { showingOptions = false }
-        .onChange(of: restingHeight, initial: true) { _, height in model.reserveBottom(height) }
+        .onChange(of: restingHeight, initial: true) { _, height in model.dockHeight = height }
     }
 
     /// Move the top edge and reveal the fixed-size thread beneath it. Resizing

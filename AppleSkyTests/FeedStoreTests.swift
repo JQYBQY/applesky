@@ -28,6 +28,51 @@ struct FeedStoreTests {
         return FeedViewPost(post: post)
     }
 
+    @Test func prefetchPlansOnlyTheLastMountedRowPerColumnAndCancelsOnExit() {
+        let batch = LookaheadBatch()
+        var planned = [Int]()
+        for index in 0..<20 {
+            batch.submit(lane: index % 2) { planned.append(index) }
+        }
+        batch.flush()
+        #expect(planned.sorted() == [18, 19])
+        batch.submit(lane: 1) { planned.append(20) }
+        batch.cancel()
+        batch.flush()
+        #expect(planned.count == 2)
+    }
+
+    @Test func imagePersistenceDoesNotBlockDecodingOrResurrectClearedFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = DispatchQueue(label: "image.testing")
+        let cache = ImageDiskWrites(queue: queue, limit: 4)
+        let generation = cache.generation
+        let file = dir.appending(path: "one")
+        let other = dir.appending(path: "two")
+        let bytes = Data([1, 2, 3])
+        queue.suspend()
+        cache.enqueue(bytes, at: file, generation: generation)
+        cache.enqueue(Data([4]), at: file, generation: generation)
+        cache.enqueue(bytes, at: other, generation: generation)
+        #expect(cache.pending(file) == bytes)
+        #expect(cache.pending(other) == nil)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        queue.resume()
+        queue.sync {}
+        #expect(cache.pending(file) == nil)
+        #expect(try Data(contentsOf: file) == bytes)
+        cache.enqueue(bytes, at: other, generation: generation)
+        cache.clear(directory: dir)
+        cache.enqueue(bytes, at: file, generation: generation)
+        queue.sync {}
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+        cache.enqueue(bytes, at: file, generation: cache.generation)
+        queue.sync {}
+        #expect(try Data(contentsOf: file) == bytes)
+    }
+
     @Test func mediaWindowFollowsBothDirectionsAndHonorsDisplayWidths() {
         let photos = (0..<12).map { index -> PostView in
             var post = makeItem("post-\(index)").post

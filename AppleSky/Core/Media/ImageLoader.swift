@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import UIKit
 import CryptoKit
+import Synchronization
 
 /// Image pipeline tuned for old hardware and a tiny disk footprint:
 /// - decodes are downsampled with ImageIO straight to the target pixel size
@@ -31,6 +32,7 @@ actor ImageLoader {
 
     private let decodes = SharedImageWork<String, UIImage>()
     private let originals = SharedImageWork<URL, Data>()
+    private let writes = ImageDiskWrites()
 
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -68,18 +70,20 @@ actor ImageLoader {
         if let hit = memory.object(forKey: key) { return hit }
 
         let bucket = key as String
-        return await decodes.value(for: bucket) { [originals, memory, dir] in
+        let generation = writes.generation
+        return await decodes.value(for: bucket) { [originals, memory, dir, writes] in
             // The actor hop may have raced a completed decode.
             if let hit = memory.object(forKey: bucket as NSString) { return hit }
             // A feed thumbnail, a Reel and a prefetch may request different
             // pixel sizes of one URL. Fetch the encoded bytes only once.
             let data = await originals.value(for: url) {
                 let file = dir.appending(path: Self.fileName(for: url))
-                if let cached = try? Data(contentsOf: file) { return cached }
+                if let cached = writes.pending(file) ?? (try? Data(contentsOf: file)) { return cached }
                 guard !Task.isCancelled, let (fetched, resp) = try? await Self.session.data(from: url),
                       (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
                       !Task.isCancelled else { return nil }
-                try? fetched.write(to: file, options: .atomic)
+                // Do not wait for an atomic disk write before decoding the visible image.
+                writes.enqueue(fetched, at: file, generation: generation)
                 return fetched
             }
             guard !Task.isCancelled, let data,
@@ -117,7 +121,7 @@ actor ImageLoader {
 
     // MARK: Disk management (Settings parity: usage readout + clear)
 
-    nonisolated static func diskUsageBytes() -> Int {
+    nonisolated static func diskUsageBytes() async -> Int {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appending(path: "ImageCache")
         guard let files = try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
@@ -126,8 +130,7 @@ actor ImageLoader {
 
     func clearDisk() {
         memory.removeAllObjects()
-        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        for f in files { try? FileManager.default.removeItem(at: f) }
+        writes.clear(directory: dir)
     }
 
     /// LRU-trim the disk cache to the cap. Called once per launch, off the critical path.
@@ -145,6 +148,56 @@ actor ImageLoader {
             try? FileManager.default.removeItem(at: url)
             total -= size
             if total <= Self.diskCapBytes * 3 / 4 { break }
+        }
+    }
+}
+
+/// Serial writes keep filesystem work off the decode path. A second size
+/// can read the same bytes while the file is still being committed. Skip
+/// caching under backpressure instead of growing a backlog during a fling.
+final class ImageDiskWrites: Sendable {
+    private struct State {
+        var generation = 0
+        var pending: [URL: Data] = [:]
+        var bytes = 0
+    }
+
+    private let state = Mutex(State())
+    private let queue: DispatchQueue
+    private let limit: Int
+
+    init(queue: DispatchQueue = DispatchQueue(label: "AppleSky.imageWrites", qos: .utility),
+         limit: Int = 8 * 1024 * 1024) {
+        self.queue = queue
+        self.limit = limit
+    }
+
+    var generation: Int { state.withLock { $0.generation } }
+    func pending(_ file: URL) -> Data? { state.withLock { $0.pending[file] } }
+
+    func enqueue(_ data: Data, at file: URL, generation: Int) {
+        state.withLock { current in
+            guard current.generation == generation, current.pending[file] == nil,
+                  current.pending.count < 24, data.count <= limit - current.bytes else { return }
+            current.pending[file] = data
+            current.bytes += data.count
+            queue.async { [self] in
+                if self.generation == generation { try? data.write(to: file, options: .atomic) }
+                state.withLock { current in
+                    current.pending[file] = nil
+                    current.bytes -= data.count
+                }
+            }
+        }
+    }
+
+    func clear(directory: URL) {
+        // Invalidate older requests and drain any write already in progress
+        // before deleting files. Never hold the lock while waiting on the queue.
+        state.withLock { $0.generation &+= 1 }
+        queue.sync {
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            for file in files { try? FileManager.default.removeItem(at: file) }
         }
     }
 }

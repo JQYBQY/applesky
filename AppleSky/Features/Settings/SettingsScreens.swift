@@ -141,7 +141,7 @@ struct SettingsScreen: View {
                     Task {
                         clearing = true
                         await ImageLoader.shared.clearDisk()
-                        diskBytes = ImageLoader.diskUsageBytes()
+                        diskBytes = await ImageLoader.diskUsageBytes()
                         clearing = false
                     }
                 }
@@ -179,7 +179,7 @@ struct SettingsScreen: View {
         }
         .navigationTitle("Settings")
         .task {
-            diskBytes = ImageLoader.diskUsageBytes()
+            diskBytes = await ImageLoader.diskUsageBytes()
             if session.isLoggedIn { threadSort = await BskyAPI.threadSort(session.transport) ?? .hotness }
         }
         .confirmationDialog("Clear all local data?", isPresented: $confirmClearAll, titleVisibility: .visible) {
@@ -213,7 +213,7 @@ struct SettingsScreen: View {
         // The reader's own DeepL key is data too — "clear all data" means it.
         DeepL.saveKey(nil)
         BoardsStore.shared.reset()
-        diskBytes = ImageLoader.diskUsageBytes()
+        diskBytes = await ImageLoader.diskUsageBytes()
     }
 }
 

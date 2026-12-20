@@ -13,6 +13,18 @@ struct BrowserDockTests {
         #expect(request.pageURL(URL(string: "https:/no-host")) == request.url)
     }
 
+    @Test func pageViewportStopsAtControlsForBothRestingPositions() {
+        for available: CGFloat in [320, 748, 980] {
+            for minimized in [true, false] {
+                let height = BrowserDock.restingHeight(controls: 38, actions: 52, preview: 88, minimized: minimized)
+                let pageBottom = available - height
+                let buttonsTop = available - 52 - 20 - (minimized ? 0 : 88) - 4 - 38
+                #expect(pageBottom == buttonsTop)
+            }
+        }
+        #expect(BrowserDock.restingHeight(controls: 44, actions: 60, preview: 0, minimized: false) == 128)
+    }
+
     @Test func drawerTracksTheEntirePullAndKeepsItsBottomAnchored() {
         let travel = BrowserDock.Travel(actions: 52, preview: 136, full: 740)
         for distance: CGFloat in [0, 1, 16, 32, 80, 240, 520, 604] {
