@@ -78,6 +78,11 @@ struct ComposeScreen: View {
         /// Bluesky allows one kind of media per post.
         var hasMedia: Bool { !images.isEmpty || video != nil }
 
+        func charactersRemaining(autoThread: Bool) -> Int {
+            let count = autoThread ? (plan.parts.last?.count ?? text.count) : text.count
+            return ForumPostPlan.limit - count - (hasSpoiler && count > 0 ? 4 : 0)
+        }
+
         // Count without allocating attachment-bearing segments or UUIDs. Manual
         // mode keeps even an invalid, unsplittable draft as one editable post.
         func postCount(autoThread: Bool) -> Int {
@@ -140,6 +145,7 @@ struct ComposeScreen: View {
     @State private var busyMessage: String?
     @State private var uploadProgress: Double = 0
     @State private var error: String?
+    @State private var toolbarNotice: String?
     @State private var mentionSuggestions: [ProfileViewBasic] = []
     @State private var altEditing: AltTarget?
     @State private var altDraft = ""
@@ -164,10 +170,7 @@ struct ComposeScreen: View {
     private var segment: Segment { segments[current] }
     private var autoThread: Bool { request.watchNewTopic || request.forumReply || forumDraft || community != nil }
     private var postCount: Int { segments.reduce(0) { $0 + $1.postCount(autoThread: autoThread) } }
-    private var remaining: Int {
-        let count = autoThread ? (segment.plan.parts.last?.count ?? segment.text.count) : segment.text.count
-        return Self.maxChars - count - (segment.hasSpoiler && count > 0 ? 4 : 0)
-    }
+    private var remaining: Int { segment.charactersRemaining(autoThread: autoThread) }
     private func expanded(_ seg: Segment) -> [Segment] {
         let parts = seg.plan.parts
         let cardIndex = seg.link.flatMap { card in parts.firstIndex { $0.contains(card.uri) } } ?? 0
@@ -622,21 +625,10 @@ struct ComposeScreen: View {
             }
             .disabled(segment.hasMedia)
 
-            Button {
-                segments[current].hasSpoiler.toggle()
-            } label: {
-                Image(systemName: segment.hasSpoiler ? "eye.slash.fill" : "eye.slash")
-                    .foregroundStyle(segment.hasSpoiler ? Color.accentColor : .secondary)
-            }
-            .help("Wrap text in a spoiler")
-
-            Button {
-                segments[current].mediaSensitive.toggle()
-            } label: {
-                Image(systemName: segment.mediaSensitive ? "exclamationmark.triangle.fill" : "exclamationmark.triangle")
-                    .foregroundStyle(segment.mediaSensitive ? .orange : .secondary)
-            }
-            .help("Label media as sensitive")
+            labelButton("Text spoiler", icon: "eye.slash", setting: \.hasSpoiler,
+                        tint: .accentColor, hint: "Wrap text in a spoiler")
+            labelButton("Sensitive media", icon: "exclamationmark.triangle", setting: \.mediaSensitive,
+                        tint: .orange, hint: "Label this post as graphic media")
 
             Button {
                 segments.append(Segment())
@@ -656,15 +648,49 @@ struct ComposeScreen: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .overlay(alignment: .top) {
-            if let error {
-                Text(error)
-                    .font(.caption2)
-                    .foregroundStyle(.red)
-                    .lineLimit(2)
-                    .padding(.horizontal, 14)
-                    .offset(y: -14)
+            VStack(spacing: 4) {
+                if let error {
+                    Text(error)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                        .padding(.horizontal, 14)
+                }
+                if let toolbarNotice {
+                    Text(toolbarNotice)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .accessibilityHidden(true)
+                }
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .alignmentGuide(.top) { $0[.bottom] + 6 }
+            .allowsHitTesting(false)
         }
+        .onChange(of: segment.id) { toolbarNotice = nil }
+        .task(id: toolbarNotice) {
+            guard toolbarNotice != nil else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            toolbarNotice = nil
+        }
+    }
+
+    private func labelButton(_ name: String, icon: String, setting: WritableKeyPath<Segment, Bool>,
+                             tint: Color, hint: String) -> some View {
+        let enabled = segment[keyPath: setting]
+        return Button {
+            segments[current][keyPath: setting].toggle()
+            toolbarNotice = name + (segment[keyPath: setting] ? " · On" : " · Off")
+        } label: {
+            Image(systemName: enabled ? icon + ".fill" : icon)
+                .foregroundStyle(enabled ? tint : .secondary)
+        }
+        .accessibilityLabel(name)
+        .accessibilityValue(enabled ? "On" : "Off")
+        .accessibilityHint(hint)
+        .help(hint)
     }
 
     private var overflowMenu: some View {
@@ -1346,13 +1372,16 @@ struct CharCountRing: View {
                 .stroke(remaining < 0 ? Color.red : (remaining < 30 ? .orange : Color.accentColor),
                         style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            if remaining < 30 {
-                Text("\(remaining)")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(remaining < 0 ? .red : .secondary)
-            }
+            Text(verbatim: String(remaining))
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .frame(width: 24)
+                .foregroundStyle(remaining < 0 ? Color.red : .primary)
         }
-        .frame(width: 26, height: 26)
-        .accessibilityLabel("\(remaining) characters remaining")
+        .frame(width: 30, height: 30)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(remaining < 0 ? "\(-remaining) characters over the limit" : "\(remaining) characters remaining")
     }
 }

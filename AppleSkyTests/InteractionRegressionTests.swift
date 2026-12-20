@@ -366,6 +366,24 @@ struct ForumPostPlanTests {
 }
 
 struct ComposerPlanningTests {
+    @Test @MainActor func composerCounterIncludesSpoilersAndTracksTheActivePart() {
+        var segment = ComposeScreen.Segment()
+        #expect(segment.charactersRemaining(autoThread: false) == 300)
+        segment.text = "👩🏽‍🎨"
+        #expect(segment.charactersRemaining(autoThread: false) == 299)
+        segment.mediaSensitive = true
+        #expect(segment.charactersRemaining(autoThread: false) == 299)
+        segment.hasSpoiler = true
+        #expect(segment.charactersRemaining(autoThread: false) == 295)
+        segment.text = String(repeating: "a", count: 296)
+        #expect(segment.charactersRemaining(autoThread: false) == 0)
+        segment.text += "b"
+        #expect(segment.charactersRemaining(autoThread: false) == -1)
+        #expect(segment.charactersRemaining(autoThread: true) == 295)
+        segment.hasSpoiler = false
+        #expect(segment.charactersRemaining(autoThread: false) == 3)
+    }
+
     @Test @MainActor func segmentTracksEditsAndSpoilerToggles() {
         var segment = ComposeScreen.Segment(text: String(repeating: "a", count: 297))
         #expect(segment.plan.parts == [segment.text])
