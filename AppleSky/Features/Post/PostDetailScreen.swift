@@ -88,9 +88,33 @@ extension ThreadView {
     }
 }
 
+/// Ancestors have exact heights above the reading anchor. Mount a small
+/// group nearest the focus instead of constructing up to 80 rows on a tap.
+struct ThreadContextWindow {
+    static let batch = 6
+    let posts: [PostView]
+    let hasEarlier: Bool
+
+    init(_ parents: [PostView], limit: Int, include: (PostView) -> Bool) {
+        var nearest = [PostView]()
+        var more = false
+        for post in parents.reversed() where include(post) {
+            if nearest.count >= limit { more = true; break }
+            nearest.append(post)
+        }
+        posts = nearest.reversed()
+        hasEarlier = more
+    }
+}
+
 /// A fetched thread is replaced as a unit. Keep just its current layout,
 /// including the IDs used by the jump buttons, across unrelated view updates.
 final class ThreadReplyLayout {
+    // The 13th visible level keeps a continuation link. Fetch one extra
+    // level to detect replies even when the server omits replyCount.
+    static let lastIndentLevel = 12
+    static let requestDepth = lastIndentLevel + 2
+
     struct Options: Equatable {
         var sort: ThreadSort = .hotness
         var hidden: Set<String> = []
@@ -144,7 +168,7 @@ final class ThreadReplyLayout {
                 let id = (depth == 0 ? "top-" : "nest-") + post.uri
                 if depth == 0 { topIDs.append(id) }
                 // Keep the original limits on indentation and inline nesting.
-                let descend = count > 0 && depth < 12
+                let descend = count > 0 && depth < Self.lastIndentLevel
                 let more = count > 0 || (post.replyCount ?? 0) > 0
                 rows.append(Row(id: id, node: node, indent: min(depth, 5), childCount: count,
                                 collapsed: collapsed, hiddenByOwner: hidden,
@@ -185,14 +209,13 @@ struct PostDetailScreen: View {
     @State private var revision = 0
     @State private var lastVisit: (uri: String, generation: Int, at: ContinuousClock.Instant)?
     @State private var error: String?
-    @State private var replyText = ""
-    @State private var replyBusy = false
     @FocusState private var replyFocused: Bool
     @State private var lightboxMedia: LightboxSelection?
     @State private var interactions = InteractionStore.shared
     /// Replies the thread's author has hidden, plus whether *I* am that author.
     @State private var hiddenReplies: Set<String> = []
     @State private var showingHidden = false
+    @State private var parentLimit = ThreadContextWindow.batch
     @State private var readingPosition = ScrollPosition(id: "main", anchor: .top)
     @State private var threadSort: ThreadSort = .hotness
     @State private var showingGate = false
@@ -224,10 +247,9 @@ struct PostDetailScreen: View {
         .toolbarBackground(isStandalone ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
             if isStandalone, let post = focusedPost {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .principal) {
                     PostAuthorTitle(author: post.author)
                 }
-                .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 2) {
                         WatchButton(post: post, floating: true, labeled: true)
@@ -348,7 +370,7 @@ struct PostDetailScreen: View {
     @ViewBuilder
     private func bottomBar(_ post: PostView) -> some View {
         if session.isLoggedIn {
-            replyBar(post)
+            ThreadComposer(post: post, replyFocused: $replyFocused, sendFailure: $sendFailure)
         } else {
             Button {
                 router.showingLogin = true
@@ -372,7 +394,7 @@ struct PostDetailScreen: View {
             if opening, let task = PostSeed.shared.opening.take(uri: uri, generation: generation) {
                 fetched = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             } else {
-                fetched = try await session.withAuthRetry { [uri] t in try await BskyAPI.thread(t, uri: uri) }
+                fetched = try await session.withAuthRetry { [uri] t in try await BskyAPI.thread(t, uri: uri, depth: ThreadReplyLayout.requestDepth) }
             }
             guard !Task.isCancelled, session.generation == generation else { return }
             // Insert the context and resolve the initial anchor in the same layout pass.
@@ -408,7 +430,7 @@ struct PostDetailScreen: View {
             let start = revision
             do {
                 let fetched = try await session.withAuthRetry { [uri] t in
-                    try await BskyAPI.thread(t, uri: uri, parentHeight: 0)
+                    try await BskyAPI.thread(t, uri: uri, depth: ThreadReplyLayout.requestDepth, parentHeight: 0)
                 }
                 guard !Task.isCancelled, generation == session.generation, start == revision,
                       let thread, fetched.post?.uri == uri else { continue }
@@ -474,10 +496,11 @@ struct PostDetailScreen: View {
                 sort: threadSort, hidden: interactions.hiddenURIs, hiddenByOwner: hiddenReplies,
                 showingHidden: showingHidden, collapsed: collapsed))
         }
-        let parents = commentsOnly ? [] : (layout?.parents ?? []).filter {
+        let context = ThreadContextWindow(commentsOnly ? [] : layout?.parents ?? [], limit: parentLimit) {
             !interactions.isHidden($0.uri) && !settings.hidesAsNsfw($0)
                 && $0.author.viewer?.muted != true && $0.author.viewer?.blocking == nil
         }
+        let parents = context.posts
         let topIds = layout?.topIDs ?? []
         let focused = focusedPost
         return ScrollViewReader { proxy in
@@ -487,6 +510,20 @@ struct PostDetailScreen: View {
                     // heights before anchoring "main" so scrolling back never refines an
                     // estimate above the reader. The much larger reply tree stays lazy.
                     VStack(alignment: .leading, spacing: 0) {
+                        if context.hasEarlier {
+                            Button {
+                                // Reveal the preceding page with one familiar row for context.
+                                parentLimit += ThreadContextWindow.batch
+                                if let anchor = parents.first?.uri {
+                                    readingPosition.scrollTo(id: anchor, anchor: .bottom)
+                                }
+                            } label: {
+                                Label("Show earlier posts", systemImage: "chevron.up")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                        }
                         ForEach(parents) { parent in
                             CompactPostRow(post: interactions.currentVersion(of: parent), indent: 0,
                                            deferThumbnail: parent.uri != parents.last?.uri)
@@ -560,6 +597,7 @@ struct PostDetailScreen: View {
                 }
                 .onChange(of: uri) { _, _ in
                     jumps.reset()
+                    parentLimit = ThreadContextWindow.batch
                     readingPosition = ScrollPosition(id: "main", anchor: .top)
                 }
                 .onChange(of: threadSort) { jumps.resumeManualScroll() }
@@ -746,11 +784,59 @@ struct PostDetailScreen: View {
         if rootDid == session.activeDid { gate = record.gate }
     }
 
+    /// How the comments are ordered, right above them. Changing it re-sorts on the spot and,
+    /// signed in, saves it as the account's reply order so every thread follows it.
+    private var commentSortRow: some View {
+        HStack {
+            if !commentsOnly {
+                Text("Comments").font(.subheadline.weight(.semibold))
+            }
+            Spacer()
+            Menu {
+                Picker("Sort comments", selection: Binding(get: { threadSort }, set: { changeSort($0) })) {
+                    ForEach(ThreadSort.commentSorts, id: \.self) { sort in
+                        Label(sort.shortLabel, systemImage: sort.icon).tag(sort)
+                    }
+                }
+            } label: {
+                Label(threadSort.shortLabel, systemImage: "arrow.up.arrow.down")
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+            }
+            .menuOrder(.fixed)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Sort comments, \(threadSort.shortLabel)")
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func changeSort(_ sort: ThreadSort) {
+        guard sort != threadSort else { return }
+        threadSort = sort
+        guard session.isLoggedIn else { return }
+        session.chooseCommentOrder(sort)
+    }
+
+}
+
+/// Draft and upload state belong to the composer. Typing should not
+/// recompute the thread, its toolbar, or the ancestor chain.
+private struct ThreadComposer: View {
+    let post: PostView
+    @FocusState.Binding var replyFocused: Bool
+    @Binding var sendFailure: String?
+    @Environment(Router.self) private var router
+    @Environment(SessionStore.self) private var session
+    @State private var replyText = ""
+    @State private var replyBusy = false
+
     /// Quick text replies happen right here in the band where the actions used to live;
     /// anything with an image, a video, alt text or a content warning hands off to the full
     /// composer, carrying whatever is already typed. The image and send buttons sit inside
     /// the field itself, so the whole thing is one target under a thumb.
-    private func replyBar(_ post: PostView) -> some View {
+    var body: some View {
         let canSend = !replyBusy && !replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(spacing: 10) {
             TextField("Write a comment…", text: $replyText, axis: .vertical)
@@ -798,41 +884,6 @@ struct PostDetailScreen: View {
         .glassEffect(in: .rect(cornerRadius: 22))
     }
 
-    /// How the comments are ordered, right above them. Changing it re-sorts on the spot and,
-    /// signed in, saves it as the account's reply order so every thread follows it.
-    private var commentSortRow: some View {
-        HStack {
-            if !commentsOnly {
-                Text("Comments").font(.subheadline.weight(.semibold))
-            }
-            Spacer()
-            Menu {
-                Picker("Sort comments", selection: Binding(get: { threadSort }, set: { changeSort($0) })) {
-                    ForEach(ThreadSort.commentSorts, id: \.self) { sort in
-                        Label(sort.shortLabel, systemImage: sort.icon).tag(sort)
-                    }
-                }
-            } label: {
-                Label(threadSort.shortLabel, systemImage: "arrow.up.arrow.down")
-                    .font(.footnote.weight(.medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-            }
-            .menuOrder(.fixed)
-            .buttonStyle(.plain)
-            .accessibilityLabel("Sort comments, \(threadSort.shortLabel)")
-        }
-        .padding(.vertical, 8)
-    }
-
-    private func changeSort(_ sort: ThreadSort) {
-        guard sort != threadSort else { return }
-        threadSort = sort
-        guard session.isLoggedIn else { return }
-        session.chooseCommentOrder(sort)
-    }
-
     private func sendReply(to post: PostView) async {
         replyBusy = true
         defer { replyBusy = false }
@@ -846,26 +897,32 @@ struct PostDetailScreen: View {
     }
 }
 
-/// The focused post: full media, text, stats row, action bar.
+/// Keep the author in the title slot. In a leading toolbar group iOS
+/// can collapse the text button and leave only the adjacent avatar.
 private struct PostAuthorTitle: View {
     let author: ProfileViewBasic
     @Environment(Router.self) private var router
 
     var body: some View {
-        HStack(spacing: 7) {
-            FollowableAvatar(author: author, size: 30, openProfile: openProfile)
-            Button(action: openProfile) {
-                VStack(alignment: .leading, spacing: 0) {
-                    AuthorNameView(author: author, font: .subheadline.weight(.semibold), badgeSize: 11)
+        HStack(spacing: 6) {
+            FollowableAvatar(author: author, size: 28, openProfile: openProfile)
+                .fixedSize()
+            VStack(alignment: .leading, spacing: 0) {
+                AuthorNameView(author: author, font: .subheadline.weight(.semibold), badgeSize: 11)
+                    .minimumScaleFactor(0.85)
+                if author.name != "@" + author.handle {
                     Text(verbatim: "@\(author.handle)").font(.caption2).foregroundStyle(.secondary)
                 }
-                .lineLimit(1)
-                .frame(maxWidth: 132, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .lineLimit(1)
+            .layoutPriority(1)
+            .frame(minWidth: 52, idealWidth: 114, maxWidth: 140, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: openProfile)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { openProfile() }
         }
-        .padding(.leading, 6).padding(.trailing, 10)
+        .padding(.horizontal, 7)
         .glassEffect(.regular, in: .capsule)
         .accessibilityIdentifier("post-author")
     }
@@ -873,6 +930,7 @@ private struct PostAuthorTitle: View {
     private func openProfile() { router.push(.profile(actor: author.did)) }
 }
 
+/// The focused post: full media, text, stats row, action bar.
 struct MainPostView: View {
     let post: PostView
     let showWatch: Bool

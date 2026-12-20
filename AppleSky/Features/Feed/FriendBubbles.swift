@@ -1,15 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// A mutual (follow each other) who liked or reposted the post you're looking at.
-struct FriendEngagement: Identifiable, Hashable, Sendable {
-    enum Kind: Hashable, Sendable { case like, repost }
-
-    var profile: ProfileViewBasic
-    var kind: Kind
-    var id: String { "\(profile.did)-\(kind == .like ? "like" : "repost")" }
-}
-
 /// Samples recent likes/reposts and keeps mutuals. Same approach as Bluesky's known-likers
 /// prototype: one page of each endpoint (max 100), filtered client-side.
 enum FriendEngagements {
@@ -27,14 +18,18 @@ enum FriendEngagements {
         let checkLikes = needsPage(count: post.likeCount)
         let checkReposts = needsPage(count: post.repostCount)
         guard checkLikes || checkReposts else { return [] }
-        let key = EmptyFriendActivity.Key(uri: uri, cid: post.cid, likes: post.likeCount,
+        let key = FriendActivityCache.Key(uri: uri, cid: post.cid, likes: post.likeCount,
                                           reposts: post.repostCount, generation: session.generation)
-        guard !session.emptyFriendActivity.contains(key) else { return [] }
+        if limit == maxBubbles, let cached = session.friendActivity.value(key) {
+            return cached.filter { InteractionStore.shared.followUri(for: $0.profile) != nil }
+        }
+        let revision = session.friendActivity.revision
         async let likesPage = checkLikes ? try? session.withAuthRetry { t in try await BskyAPI.likes(t, uri: uri) } : nil
         async let repostsPage = checkReposts ? try? session.withAuthRetry { t in try await BskyAPI.repostedBy(t, uri: uri) } : nil
         let likes = await likesPage?.likes
         let reposts = await repostsPage?.repostedBy
-        guard !Task.isCancelled, session.activeDid == me, session.generation == key.generation else { return [] }
+        guard !Task.isCancelled, session.activeDid == me, session.generation == key.generation,
+              session.friendActivity.revision == revision else { return [] }
 
         var seen = Set<String>()
         var out: [FriendEngagement] = []
@@ -46,14 +41,16 @@ enum FriendEngagements {
         }
         for like in likes ?? [] {
             consider(like.actor, kind: .like)
-            if out.count == limit { return out }
-        }
-        for actor in reposts ?? [] {
-            consider(actor, kind: .repost)
             if out.count == limit { break }
         }
-        if out.isEmpty, !checkLikes || likes != nil, !checkReposts || reposts != nil {
-            session.emptyFriendActivity.record(key)
+        if out.count < limit {
+            for actor in reposts ?? [] {
+                consider(actor, kind: .repost)
+                if out.count == limit { break }
+            }
+        }
+        if limit == maxBubbles, !checkLikes || likes != nil, !checkReposts || reposts != nil {
+            session.friendActivity.record(key, friends: out)
         }
         return out
     }

@@ -12,6 +12,18 @@ import Synchronization
 
 @MainActor
 struct FeedStoreTests {
+    @Test func deepContextStartsWithNearestVisibleParentsInReadingOrder() {
+        let chain = (1...80).map { makeItem(String($0)).post }
+        let window = ThreadContextWindow(chain, limit: ThreadContextWindow.batch) { $0.uri != "79" }
+        #expect(window.posts.map(\.uri) == ["74", "75", "76", "77", "78", "80"])
+        #expect(window.hasEarlier)
+        let expanded = ThreadContextWindow(chain, limit: 12) { $0.uri != "79" }
+        #expect(Array(expanded.posts.suffix(6)) == window.posts)
+        let hidden = ThreadContextWindow(chain, limit: 6) { Int($0.uri)! > 74 }
+        #expect(!hidden.hasEarlier)
+        #expect(hidden.posts.count == 6)
+    }
+
 
     private func makeStore() -> FeedStore {
         FeedStore(session: SessionStore(), settings: AppSettings())

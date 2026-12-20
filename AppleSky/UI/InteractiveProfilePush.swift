@@ -257,7 +257,10 @@ private struct InteractiveProfilePushModifier: ViewModifier {
                   slide?.reusable(key, session: session, mode: settings.mediaMode,
                                   safeOnly: settings.nsfw == .sfw) == nil else { return }
             // Skip posts we only see in passing. The feed itself waits for the gesture.
-            if !reservingLeadingEdge { try? await Task.sleep(for: .milliseconds(120)) }
+            // Give the opening post, its thread and any video the first network slots.
+            // A swipe during this delay starts the profile request immediately.
+            do { try await Task.sleep(for: .milliseconds(reservingLeadingEdge ? 450 : 120)) }
+            catch { return }
             guard !Task.isCancelled, preparationKey == key else { return }
             let entry = ProfileArrival(post: post, viewer: key.viewer)
             prepared = entry

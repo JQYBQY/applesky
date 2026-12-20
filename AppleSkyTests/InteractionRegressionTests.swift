@@ -84,7 +84,11 @@ struct InteractionRegressionTests {
         let previews = TransitionPreviews()
         let url = try #require(URL(string: "https://example.com/photo"))
         var image: UIImage? = UIImage()
-        previews.remember(try #require(image), for: url)
+        previews.remember(try #require(image), for: url, pixels: 800)
+        #expect(previews.reusable(for: url, pixels: 400) === image)
+        #expect(previews.reusable(for: url, pixels: 399) == nil)
+        #expect(previews.reusable(for: url, pixels: 801) == nil)
+        #expect(previews.reusable(for: url.appendingPathComponent("other"), pixels: 400) == nil)
         #expect(previews.image(for: url) === image)
         #expect(previews.image(for: url.appendingPathComponent("other")) == nil)
         image = nil

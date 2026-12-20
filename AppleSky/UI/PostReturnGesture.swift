@@ -22,6 +22,20 @@ enum PostReturnMotion {
     }
 }
 
+/// Uniform scale keeps text and media undistorted. An oversized card is
+/// bounded by its visible intersection with the navigation viewport.
+struct PostEntrance {
+    let center: CGPoint
+    let scale: CGFloat
+
+    init?(target: CGRect, viewport: CGRect) {
+        let visible = target.intersection(viewport)
+        guard !visible.isEmpty, viewport.width > 0, viewport.height > 0 else { return nil }
+        center = CGPoint(x: visible.midX, y: visible.midY)
+        scale = min(0.92, max(0.2, min(visible.width / viewport.width, visible.height / viewport.height)))
+    }
+}
+
 /// A single snapshot at tap time gives the outgoing page something to
 /// reveal while SwiftUI keeps the previous screen off the navigation stack's
 /// visible hierarchy. No duplicate feed, AVPlayers or per-frame rendering.
@@ -32,6 +46,39 @@ final class PostReturnSource {
     let background: UIView
     let target: CGRect
     let size: CGSize
+    private var entered = false
+    var canEnter: Bool { !entered && !target.isEmpty && previous != nil && previous?.navigationController?.topViewController === previous }
+
+    /// Animate only the presentation layer. Layout, hit testing and the scroll
+    /// view have their final dimensions from the first frame.
+    func enter(_ page: UIView, in host: UIView) {
+        guard !entered else { return }
+        entered = true
+        guard let container = page.superview, page !== host, page.isDescendant(of: host),
+              let motion = PostEntrance(target: target, viewport: host.bounds) else { return }
+        background.frame = host.convert(host.bounds, to: container)
+        container.insertSubview(background, belowSubview: page)
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = motion.scale
+        scale.toValue = 1
+        let position = CABasicAnimation(keyPath: "position")
+        position.fromValue = host.convert(motion.center, to: container)
+        position.toValue = page.layer.position
+        let group = CAAnimationGroup()
+        group.animations = [scale, position]
+        group.duration = 0.18
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak background, weak container] in
+            MainActor.assumeIsolated {
+                if background?.superview === container { background?.removeFromSuperview() }
+            }
+        }
+        page.layer.add(group, forKey: Self.entranceKey)
+        CATransaction.commit()
+    }
+
+    static let entranceKey = "AppleSky.postEntrance"
 
     init?(card: UIView) {
         guard !UIAccessibility.isReduceMotionEnabled, let previous = card.pushedController,
@@ -49,7 +96,7 @@ final class PostReturnSource {
     }
 }
 
-/// Keep native zoom for entry and Back. Only a rightward, one-finger
+/// Keep native zoom for Back. Only a rightward, one-finger
 /// drag on a card-originated post owns an interactive return.
 struct PostReturnGesture: UIViewControllerRepresentable {
     let uri: String
@@ -97,6 +144,7 @@ struct PostReturnGesture: UIViewControllerRepresentable {
                 page.preferredTransition = nil
                 return
             }
+            source.enter(page.view, in: nav.view)
             // Zoom installs its own interactive dismissal in addition to the
             // stack's edge and content pans. Only our drag owns this page.
             let options = UIViewController.Transition.ZoomOptions()
@@ -179,6 +227,8 @@ struct PostReturnGesture: UIViewControllerRepresentable {
                   let source = PostZoomAnchors.shared.returns[uri],
                   let previous = source.previous, nav.viewControllers.dropLast().last === previous,
                   source.size == host.bounds.size, !source.target.isEmpty else { return false }
+            // Even an immediate swipe back must snapshot the full-sized post.
+            page.view.layer.removeAnimation(forKey: PostReturnSource.entranceKey)
             // If a snapshot is unavailable, decline before winning the pan.
             guard let post = host.snapshotView(afterScreenUpdates: false) else { return false }
             preview = PostReturnPreview(background: source.background, post: post, target: source.target)

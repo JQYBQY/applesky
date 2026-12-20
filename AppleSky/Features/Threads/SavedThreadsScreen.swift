@@ -419,12 +419,13 @@ struct WatchButton: View {
         } label: {
             if labeled {
                 HStack(spacing: 3) {
-                    if watched { Image(systemName: "checkmark").font(.caption2.bold()) }
+                    if watched && !floating { Image(systemName: "checkmark").font(.caption2.bold()) }
                     Text(watched ? "Watching" : "Watch")
-                        .font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                        .font((floating ? Font.caption2 : .caption).weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.75)
                 }
                 .foregroundStyle(watched || overMedia ? Color.white : Color.accentColor)
-                .frame(width: overMedia ? 72 : (floating ? 82 : 76), height: floating ? 34 : 28)
+                .frame(width: floating ? 60 : 76, height: floating ? 26 : 28)
                 .background(watched ? Color.accentColor : (overMedia ? Color.clear : Color.accentColor.opacity(0.13)), in: Capsule())
                 .padding(.leading, floating ? 5 : 0)
                 .padding(.trailing, overMedia ? 5 : 0)

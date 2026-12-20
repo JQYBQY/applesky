@@ -21,13 +21,24 @@ final class PostSeed {
     /// Start the request before SwiftUI mounts the destination. A refresh or
     /// a different viewer never consumes an old request.
     func prepare(_ post: PostView) {
-        if let session {
-            opening.start(uri: post.uri, generation: session.generation) { [uri = post.uri] in
-                try await session.withAuthRetry { try await BskyAPI.thread($0, uri: uri) }
-            }
-        }
+        requestThread(post.uri)
         store(post)
     }
+
+    /// Use the double-tap recognition interval for the thread request. Only a
+    /// confirmed open should warm full media, record a read or change navigation.
+    func anticipate(_ uri: String) {
+        guard NetworkMonitor.shared.canPreloadVideo, session?.isLoggedIn == true else { return }
+        requestThread(uri, speculative: true)
+    }
+
+    private func requestThread(_ uri: String, speculative: Bool = false) {
+        guard let session else { return }
+        opening.start(uri: uri, generation: session.generation, speculative: speculative) {
+            try await session.withAuthRetry { try await BskyAPI.thread($0, uri: uri, depth: ThreadReplyLayout.requestDepth) }
+        }
+    }
+
     /// Bound so a long session can't keep every opened post in memory forever.
     private static let cap = 40
 
@@ -71,24 +82,41 @@ final class OpeningThread {
     private var pending: (uri: String, generation: Int, until: ContinuousClock.Instant,
                           task: Task<ThreadView, Error>)?
 
-    func start(uri: String, generation: Int, now: ContinuousClock.Instant = .now,
+    private var expiry: Task<Void, Never>?
+
+    func start(uri: String, generation: Int, now: ContinuousClock.Instant = .now, speculative: Bool = false,
                fetch: @escaping @MainActor () async throws -> ThreadView) {
-        if let pending, pending.uri == uri, pending.generation == generation, pending.until > now { return }
+        if let pending, pending.uri == uri, pending.generation == generation, pending.until > now {
+            if !speculative { expiry?.cancel(); expiry = nil }
+            return
+        }
         cancel()
         pending = (uri, generation, now + .seconds(3), Task(priority: .userInitiated) {
             try Task.checkCancellation()
             return try await fetch()
         })
+        if speculative {
+            // A Like, link or embedded control can consume the tap instead.
+            expiry = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.cancel()
+            }
+        }
     }
 
     func take(uri: String, generation: Int, now: ContinuousClock.Instant = .now) -> Task<ThreadView, Error>? {
         guard let pending, pending.uri == uri else { return nil }
         guard pending.generation == generation, pending.until > now else { cancel(); return nil }
+        expiry?.cancel()
+        expiry = nil
         self.pending = nil
         return pending.task
     }
 
     func cancel() {
+        expiry?.cancel()
+        expiry = nil
         pending?.task.cancel()
         pending = nil
     }

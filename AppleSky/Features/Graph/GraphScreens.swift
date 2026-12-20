@@ -353,6 +353,7 @@ struct ListScreen: View {
         try? await session.withAuthRetry { [uri] t in
             muted ? try await BskyAPI.unmuteList(t, uri: uri) : try await BskyAPI.muteList(t, uri: uri)
         }
+        session.friendActivity.clear()
         await load()
     }
 
@@ -365,6 +366,7 @@ struct ListScreen: View {
                 try await BskyAPI.blockList(t, did: did, listUri: uri)
             }
         }
+        session.friendActivity.clear()
         await load()
     }
 }

@@ -3,11 +3,23 @@ import Testing
 @testable import AppleSky
 
 struct PostReturnTests {
+    @Test func entranceUsesOnlyTheVisibleCard() throws {
+        let screen = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let card = CGRect(x: 195, y: 100, width: 195, height: 422)
+        let motion = try #require(PostEntrance(target: card, viewport: screen))
+        #expect(motion.scale == 0.5)
+        #expect(motion.center == CGPoint(x: 292.5, y: 311))
+        let clipped = CGRect(x: -100, y: -100, width: 200, height: 200)
+        #expect(PostEntrance(target: clipped, viewport: screen)?.center == CGPoint(x: 50, y: 50))
+        #expect(PostEntrance(target: .zero, viewport: screen) == nil)
+        #expect(PostEntrance(target: card, viewport: .zero) == nil)
+    }
+
     @MainActor @Test func openingRequestIsSingleUseAndViewerScoped() async throws {
         let requests = OpeningThread()
         let now = ContinuousClock.now
         let result = ThreadView()
-        requests.start(uri: "one", generation: 1, now: now) { result }
+        requests.start(uri: "one", generation: 1, now: now, speculative: true) { result }
         requests.start(uri: "one", generation: 1, now: now) { ThreadView() }
         #expect(requests.take(uri: "other", generation: 1, now: now) == nil)
         let task = try #require(requests.take(uri: "one", generation: 1, now: now))

@@ -201,7 +201,7 @@ private struct PostZoomProbe: UIViewRepresentable {
     }
 }
 
-/// System zoom handles entry and the Back button. Card drags use a disposable preview.
+/// System zoom handles fallback entry and Back. Card drags use a disposable preview.
 /// Never transform the navigation controller, which also contains the Home pager.
 private struct PostZoomIfPost: ViewModifier {
     let destination: Destination

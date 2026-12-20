@@ -229,8 +229,15 @@ private struct RenderedPostCard: View {
     private var threadLink: some View {
         if let thread {
             Button {
-                if let uri = thread.parentURI { router.push(.post(uri: uri)) }
-                else { openPost() }
+                if let uri = thread.parentURI {
+                    if let parent = item.reply?.parent?.asPostView, parent.uri == uri,
+                       !settings.hidesAsNsfw(parent), !interactions.isHidden(uri),
+                       MediaWindow.eligible(parent, allowSensitive: true) {
+                        router.open(parent)
+                    } else {
+                        router.push(.post(uri: uri))
+                    }
+                } else { openPost() }
             } label: {
                 FeedThreadLabel(context: thread)
             }
@@ -318,6 +325,8 @@ private struct RenderedPostCard: View {
             // double tap would hold the reveal tap back by a beat. One-column attaches
             // the gesture on text and media separately so a video tap isn't swallowed.
             .doubleTapToLike(post, enabled: !blurred && !usesListLayout && !usesArtLayout)
+            .simultaneousGesture(TapGesture().onEnded { PostSeed.shared.anticipate(item.post.uri) },
+                                 isEnabled: !blurred && !usesListLayout && !usesArtLayout)
             .onAppear { if !profilePreview { interactions.matches.remember(post) } }
             if settings.cardView != .artOnly && item.reason?.isRepost != true {
                 EarlierPostLink(post: post, compact: true)
@@ -336,6 +345,7 @@ private struct RenderedPostCard: View {
 
     private func markRead() {
         // Visibility changes only need the stable ID, never a reconciled post.
+        wasOnScreen = false
         let uri = item.post.uri
         settings.markSeen(uri)
         ReadingLog.shared.post(item.post)
@@ -667,6 +677,8 @@ private struct RenderedPostCard: View {
                     }
                     .buttonStyle(.plain)
                     .doubleTapToLike(post, enabled: !blurred)
+                    .simultaneousGesture(TapGesture().onEnded { PostSeed.shared.anticipate(item.post.uri) },
+                                         isEnabled: !blurred)
                 }
 
                 let media = self.media
@@ -1114,6 +1126,7 @@ struct PostContextMenu: View {
                 _ = try? await session.withAuthRetry { t in
                     try await BskyAPI.block(t, did: did, subject: post.author.did)
                 }
+                session.friendActivity.clear()
             }
         } label: {
             Label("Block @\(post.author.handle)", systemImage: "hand.raised")

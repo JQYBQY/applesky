@@ -195,17 +195,23 @@ struct VideoGestureTests {
         #expect(!item.outputs.contains { $0 is AVPlayerItemVideoOutput })
     }
 
-    @MainActor @Test func emptyFriendActivityExpiresAndRespectsChanges() {
-        let cache = EmptyFriendActivity()
+    @MainActor @Test func friendActivityExpiresAndRespectsChanges() {
+        let cache = FriendActivityCache()
         let now = ContinuousClock.now
-        func key(_ likes: Int = 2, generation: Int = 1) -> EmptyFriendActivity.Key {
+        func key(_ likes: Int = 2, generation: Int = 1) -> FriendActivityCache.Key {
             .init(uri: "one", cid: "a", likes: likes, reposts: 0, generation: generation)
         }
-        cache.record(key(), now: now)
-        #expect(cache.contains(key(), now: now + .seconds(29)))
-        #expect(!cache.contains(key(), now: now + .seconds(30)))
-        #expect(!cache.contains(key(3), now: now))
-        #expect(!cache.contains(key(generation: 2), now: now))
+        cache.record(key(), friends: [], now: now)
+        #expect(cache.value(key(), now: now + .seconds(29))?.isEmpty == true)
+        let friend = FriendEngagement(profile: ProfileViewBasic(did: "did:plc:m", handle: "m.test"), kind: .like)
+        cache.record(key(), friends: [friend], now: now)
+        #expect(cache.value(key(), now: now) == [friend])
+        #expect(cache.value(key(3), now: now) == nil)
+        #expect(cache.value(key(generation: 2), now: now) == nil)
+        #expect(cache.value(key(), now: now + .seconds(30)) == nil)
+        cache.record(key(), friends: [friend], now: now)
+        cache.clear()
+        #expect(cache.value(key(), now: now) == nil)
     }
 
     @MainActor @Test func switchingAppsKeepsTheReelClockAndPauseIntent() async throws {

@@ -335,9 +335,9 @@ final class SessionStore {
     }
 
     let liveReplies = LiveReplies()
-    let emptyFriendActivity = EmptyFriendActivity()
+    let friendActivity = FriendActivityCache()
     /// Bumped whenever auth state changes so dependent views can reload.
-    private(set) var generation = 0
+    private(set) var generation = 0 { didSet { friendActivity.clear() } }
     /// Remembered accounts, most recent first. Each entry starts an OAuth flow.
     private(set) var savedLogins: [SavedLogin] = []
     /// A session the server ended that couldn't be renewed silently. Sign-in opens by itself to
@@ -699,31 +699,45 @@ final class SessionStore {
     }
 }
 
-/// Returning to a Reel or canceling an app switch should not refetch
-/// 200 profiles just to find the same empty result. Never retain people,
-/// errors, or results from a different signed-in session.
+/// A mutual (follow each other) who liked or reposted the post you're looking at.
+struct FriendEngagement: Identifiable, Hashable, Sendable {
+    enum Kind: Hashable, Sendable { case like, repost }
+
+    var profile: ProfileViewBasic
+    var kind: Kind
+    var id: String { "\(profile.did)-\(kind == .like ? "like" : "repost")" }
+}
+
+/// Only the displayed mutuals are kept in memory, never the two source
+/// pages. Clear on an account change and expire after a quick swipe back.
 @MainActor
-final class EmptyFriendActivity {
+final class FriendActivityCache {
     struct Key: Hashable {
         let uri, cid: String
         let likes, reposts: Int?
         let generation: Int
     }
 
-    private var expires: [Key: ContinuousClock.Instant] = [:]
+    private var results: [Key: (until: ContinuousClock.Instant, friends: [FriendEngagement])] = [:]
 
-    func contains(_ key: Key, now: ContinuousClock.Instant = .now) -> Bool {
-        guard let deadline = expires[key] else { return false }
-        return now < deadline
+    private(set) var revision: UInt = 0
+    func clear() {
+        revision &+= 1
+        results.removeAll()
     }
 
-    func record(_ key: Key, now: ContinuousClock.Instant = .now) {
-        if expires.count >= 64 {
-            expires = expires.filter { $0.value > now && $0.key.generation == key.generation }
-            if expires.count >= 64, let first = expires.min(by: { $0.value < $1.value }) {
-                expires[first.key] = nil
+    func value(_ key: Key, now: ContinuousClock.Instant = .now) -> [FriendEngagement]? {
+        guard let result = results[key], now < result.until else { results[key] = nil; return nil }
+        return result.friends
+    }
+
+    func record(_ key: Key, friends: [FriendEngagement], now: ContinuousClock.Instant = .now) {
+        if results.count >= 32 {
+            results = results.filter { $0.value.until > now && $0.key.generation == key.generation }
+            if results.count >= 32, let first = results.min(by: { $0.value.until < $1.value.until }) {
+                results[first.key] = nil
             }
         }
-        expires[key] = now + .seconds(30)
+        results[key] = (now + .seconds(30), friends)
     }
 }

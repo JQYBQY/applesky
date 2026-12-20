@@ -243,7 +243,13 @@ final class Router {
         let anchors = PostZoomAnchors.shared
         anchors.pin(post.uri)
         let destination = Destination.post(uri: post.uri, videos: videos)
-        if anchors.cardSources[post.uri] != nil || !anchors.hasFrame(for: post.uri) {
+        if let source = anchors.returns[post.uri], source.canEnter {
+            // The destination is live immediately. Animate its appearance separately
+            // so the system push does not lock out scroll, reply and video gestures.
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { push(destination) }
+        } else if anchors.cardSources[post.uri] != nil || !anchors.hasFrame(for: post.uri) {
             // Grid cards already have a live matched source.
             push(destination)
         } else {

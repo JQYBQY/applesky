@@ -47,7 +47,7 @@ actor ImageLoader {
     /// Fire-and-forget decode, so a tap on a card can start the full-size image before the
     /// post screen asks for it.
     nonisolated func prefetch(_ url: URL, targetWidth: CGFloat) {
-        guard memory.object(forKey: Self.memoryKey(url, pixels: Int(targetWidth * 2))) == nil else { return }
+        guard cached(url, targetWidth: targetWidth)?.exact != true else { return }
         Task { _ = await image(for: url, targetWidth: targetWidth) }
     }
 
@@ -58,6 +58,7 @@ actor ImageLoader {
     nonisolated func cached(_ url: URL, targetWidth: CGFloat) -> (image: UIImage, exact: Bool)? {
         let pixels = Int(targetWidth * 2)
         if let hit = memory.object(forKey: Self.memoryKey(url, pixels: pixels)) { return (hit, true) }
+        if let image = previews.reusable(for: url, pixels: pixels) { return (image, true) }
         // A small post avatar can stand in for the larger profile avatar
         // while the full decode runs. Never put it in the larger bucket.
         guard (128..<256).contains(pixels) else { return nil }
@@ -76,13 +77,13 @@ actor ImageLoader {
         let scale = 2.0 // decode at 2x for crispness without paying 3x cost on Pro-display phones
         let pixelWidth = Int(targetWidth * scale)
         let key = Self.memoryKey(url, pixels: pixelWidth)
-        if let hit = memory.object(forKey: key) { return hit }
+        if let hit = memory.object(forKey: key) ?? previews.reusable(for: url, pixels: pixelWidth) { return hit }
 
         let bucket = key as String
         let generation = writes.generation
         return await decodes.value(for: bucket) { [originals, memory, previews, dir, writes] in
             // The actor hop may have raced a completed decode.
-            if let hit = memory.object(forKey: bucket as NSString) { return hit }
+            if let hit = memory.object(forKey: bucket as NSString) ?? previews.reusable(for: url, pixels: pixelWidth) { return hit }
             // A feed thumbnail, a Reel and a prefetch may request different
             // pixel sizes of one URL. Fetch the encoded bytes only once.
             let data = await Self.encoded(url, originals: originals, dir: dir, writes: writes, generation: generation)
@@ -90,7 +91,7 @@ actor ImageLoader {
                   let img = Self.downsample(data: data, maxPixel: max(pixelWidth, 64)) else { return nil }
             memory.setObject(img, forKey: bucket as NSString,
                              cost: Int(img.size.width * img.size.height * img.scale * img.scale * 4))
-            if pixelWidth >= 128 { previews.remember(img, for: url) }
+            if pixelWidth >= 128 { previews.remember(img, for: url, pixels: pixelWidth) }
             return img
         }
     }
@@ -177,11 +178,22 @@ actor ImageLoader {
 final class TransitionPreviews: @unchecked Sendable {
     private final class Ref {
         weak var image: UIImage?
-        init(_ image: UIImage) { self.image = image }
+        let pixels: Int
+        init(_ image: UIImage, pixels: Int) { self.image = image; self.pixels = pixels }
     }
     private let images = NSCache<NSURL, Ref>()
     init() { images.countLimit = 256 }
-    func remember(_ image: UIImage, for url: URL) { images.setObject(Ref(image), forKey: url as NSURL) }
+    func remember(_ image: UIImage, for url: URL, pixels: Int = 0) {
+        images.setObject(Ref(image, pixels: pixels), forKey: url as NSURL)
+    }
+
+    /// A decoded timeline image or Reel poster can also serve the grid.
+    /// Match the URL exactly and never pin a lightbox-sized bitmap to a tiny cell.
+    func reusable(for url: URL, pixels: Int) -> UIImage? {
+        guard pixels >= 128, let ref = images.object(forKey: url as NSURL),
+              ref.pixels >= pixels, ref.pixels <= pixels * 2 else { return nil }
+        return ref.image
+    }
     func image(for url: URL) -> UIImage? { images.object(forKey: url as NSURL)?.image }
     func clear() { images.removeAllObjects() }
 }

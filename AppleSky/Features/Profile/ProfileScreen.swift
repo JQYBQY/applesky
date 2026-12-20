@@ -1044,6 +1044,7 @@ struct ProfileScreen: View {
                         InteractionStore.shared.matches.exclude(author: p.did)
                         try? await session.withAuthRetry { t in try await BskyAPI.muteActor(t, actor: p.did) }
                     }
+                    session.friendActivity.clear()
                     await loadProfile()
                 }
             } label: {
@@ -1058,6 +1059,7 @@ struct ProfileScreen: View {
                         InteractionStore.shared.matches.exclude(author: p.did)
                         _ = try? await session.withAuthRetry { t in try await BskyAPI.block(t, did: did, subject: p.did) }
                     }
+                    session.friendActivity.clear()
                     await loadProfile()
                 }
             } label: {
