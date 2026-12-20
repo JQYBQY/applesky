@@ -13,7 +13,8 @@ struct RootView: View {
     @State private var messageBadge: (viewer: String, count: Int)?
     @State private var messageRequest = 0
     /// The signed-in account's picture, cut to a circle for the Profile tab.
-    @State private var profileTabAvatar: UIImage?
+    @State private var profileTabAvatar: (url: String, image: UIImage)?
+    @State private var switchedTo: String?
 
     var body: some View {
         @Bindable var router = router
@@ -42,6 +43,7 @@ struct RootView: View {
                 .presentationDetents([.medium, .large])
         }
         .overlay(alignment: .top) { OfflineBanner() }
+        .overlay { AccountSwitchFeedback(switchedTo: $switchedTo) }
         .onChange(of: ActivityAlerts.shared.openFor, initial: true) { _, did in
             guard let did else { return }
             ActivityAlerts.shared.openFor = nil
@@ -165,8 +167,8 @@ struct RootView: View {
                     Text("Profile")
                 } icon: {
                     // Your own picture once there's one to show.
-                    if let profileTabAvatar {
-                        Image(uiImage: profileTabAvatar)
+                    if let profileTabAvatar, profileTabAvatar.url == session.active?.avatar {
+                        Image(uiImage: profileTabAvatar.image)
                     } else {
                         Image(systemName: "person.crop.circle")
                     }
@@ -179,7 +181,10 @@ struct RootView: View {
         .background(ProfileTabGestures(onDoubleTap: switchToPreviousAccount,
                                        onLongPress: { router.showingAccountSwitcher = true }))
         .task(id: session.active?.avatar) {
-            profileTabAvatar = await Self.tabAvatar(from: session.active?.avatar)
+            guard let url = session.active?.avatar else { profileTabAvatar = nil; return }
+            let image = await Self.tabAvatar(from: url)
+            guard !Task.isCancelled, session.active?.avatar == url else { return }
+            profileTabAvatar = image.map { (url, $0) }
         }
         .task(id: session.generation) { await refreshBadges() }
         .onChange(of: scenePhase) { _, phase in
@@ -202,12 +207,13 @@ struct RootView: View {
         }
         session.switchAccount(to: previous.did)
         router.tab = .profile
+        switchedTo = previous.did
     }
 
     /// A small circle of the account's picture, drawn as-is — a tab icon is otherwise tinted
     /// like a symbol.
-    private static func tabAvatar(from string: String?) async -> UIImage? {
-        guard let string, let url = URL(string: string),
+    private static func tabAvatar(from string: String) async -> UIImage? {
+        guard let url = URL(string: string),
               let image = await ImageLoader.shared.image(for: url, targetWidth: 84),
               image.size.width > 0, image.size.height > 0 else { return nil }
         let side: CGFloat = 28
@@ -232,7 +238,7 @@ struct RootView: View {
     @ViewBuilder
     private var profileRoot: some View {
         if let did = session.activeDid {
-            ProfileScreen(actor: did)
+            ProfileScreen(actor: did).id(did)
         } else {
             SignInPrompt(feature: "Your profile")
         }
@@ -262,6 +268,76 @@ struct RootView: View {
             try await BskyAPI.unreadNotificationCount(t)
         }), !Task.isCancelled, viewer == session.activeDid, generation == session.generation else { return }
         session.notificationReads.applyBadge(count, requestedAt: version)
+    }
+}
+
+/// Animate only the confirmation so account changes never animate the feed or its navigation stack.
+private struct AccountSwitchFeedback: View {
+    @Binding var switchedTo: String?
+    @Environment(SessionStore.self) private var session
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        ZStack {
+            if let switchedTo, let account = session.active, account.did == switchedTo {
+                Color.black.opacity(0.32)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                confirmation(handle: account.handle, avatar: account.avatar)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .id(switchedTo)
+                    .transition(reduceMotion ? .opacity : .asymmetric(
+                        insertion: .scale(scale: 0.18, anchor: .bottomTrailing).combined(with: .opacity),
+                        removal: .scale(scale: 0.94).combined(with: .opacity)))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .animation(reduceMotion || switchedTo == nil ? .easeOut(duration: 0.18) : .snappy(duration: 0.34),
+                   value: switchedTo)
+        .task(id: switchedTo) {
+            guard let did = switchedTo, let account = session.active, account.did == did else { return }
+            AccessibilityNotification.Announcement("Switched to @\(account.handle)").post()
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            if switchedTo == did { switchedTo = nil }
+        }
+        .onChange(of: session.activeDid) { _, did in
+            if did != switchedTo { switchedTo = nil }
+        }
+        .onChange(of: phase) { _, phase in
+            if phase == .background { switchedTo = nil }
+        }
+    }
+
+    private func confirmation(handle: String, avatar: String?) -> some View {
+        VStack(spacing: 4) {
+            ZStack {
+                Circle().fill(Color.accentColor.opacity(0.15))
+                Text(handle.prefix(1).uppercased()).font(.title.bold())
+                CachedImage(url: avatar.flatMap(URL.init(string:)), targetWidth: 68, showsPlaceholder: false)
+            }
+            .frame(width: 68, height: 68)
+            .clipShape(Circle())
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title2)
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, Color.accentColor)
+                    .background(.white, in: Circle())
+            }
+            .padding(.bottom, 6)
+            Text("Switched to").font(.subheadline).foregroundStyle(.secondary)
+            Text(verbatim: "@" + handle)
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(22)
+        .frame(minWidth: 200, maxWidth: 320)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .padding(.horizontal, 24)
     }
 }
 

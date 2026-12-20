@@ -29,6 +29,14 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(app.buttons["Boards"].exists, "Boards should not be a tab")
     }
 
+    func testProfileDoubleTapAsGuestOpensAccountPicker() {
+        let profile = app.tabBars.firstMatch.buttons["Profile"]
+        XCTAssertTrue(profile.waitForExistence(timeout: 10))
+        profile.doubleTap()
+        XCTAssertTrue(app.navigationBars["Accounts"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Add account"].firstMatch.exists)
+    }
+
     func testProfileHoldKeepsPreviousTab() {
         let bar = app.tabBars.firstMatch
         let profile = bar.buttons["Profile"]
