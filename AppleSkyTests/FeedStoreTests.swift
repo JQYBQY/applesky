@@ -214,6 +214,20 @@ struct FeedStoreTests {
         #expect(rows.map { $0.indent } == [0, 1, 2, 3, 4, 5, 5, 5, 5, 0])
     }
 
+    @Test func firstReelWaitsForItsOwnFeedAndHonorsMediaRestrictions() {
+        let store = FeedStore(session: SessionStore(), settings: AppSettings(), channel: .onePost)
+        #expect(store.shownItems.isEmpty && store.awaitingFirstPage)
+        var post = makeItem("first").post
+        #expect(ReelPreload.playlist(for: post, allowSensitive: true) == nil)
+        let playlist = "https://video.example/first.m3u8"
+        post.embed = EmbedView(type: "app.bsky.embed.video#view", playlist: playlist)
+        #expect(ReelPreload.playlist(for: post, allowSensitive: false)?.absoluteString == playlist)
+        post.labels = [ATLabel(val: "graphic-media")]
+        #expect(ReelPreload.playlist(for: post, allowSensitive: false) == nil)
+        post.author.viewer = ViewerState(muted: true)
+        #expect(ReelPreload.playlist(for: post, allowSensitive: true) == nil)
+    }
+
     @Test func reelPreparationOnlyChecksTheAdjacentPlayablePost() {
         let first = makeItem("first")
         var next = makeItem("next")

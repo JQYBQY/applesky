@@ -26,10 +26,13 @@ enum ReelPreload {
     static func playlist(after index: Int, in items: [FeedViewPost], allowSensitive: Bool) -> URL? {
         guard items.indices.contains(index), items.indices.contains(index + 1) else { return nil }
         let post = items[index + 1].post
-        guard post.uri != items[index].post.uri, let embed = post.embed,
-              embed.isVideo || embed.media?.playlist != nil,
-              post.author.viewer?.muted != true, post.author.viewer?.blockedBy != true,
-              post.author.viewer?.blocking == nil, allowSensitive || !ContentLabels.isNsfw(post),
+        guard post.uri != items[index].post.uri else { return nil }
+        return playlist(for: post, allowSensitive: allowSensitive)
+    }
+
+    static func playlist(for post: PostView, allowSensitive: Bool) -> URL? {
+        guard let embed = post.embed, embed.isVideo || embed.media?.playlist != nil,
+              MediaWindow.eligible(post, allowSensitive: allowSensitive),
               let url = PostMedia.source(embed)?.playlistURL,
               url.scheme?.lowercased() == "https", url.host != nil else { return nil }
         return url

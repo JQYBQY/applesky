@@ -130,6 +130,18 @@ final class VideoPlayback {
     var fraction: Double { duration > 0 ? min(max(current / duration, 0), 1) : 0 }
     var remaining: Double { max(duration - current, 0) }
 
+    /// A paused item attached to the Reel's own layer can draw frame zero.
+    /// Leave audio, observers and exclusive playback with the visible feed.
+    func prepareFirstFrame(url: URL) {
+        let player = player(for: url)
+        player.isMuted = true
+        if (player.currentItem?.asset as? AVURLAsset)?.url != url {
+            let item = VideoPlaybackManager.shared.makeItem(for: url)
+            item.preferredForwardBufferDuration = 1
+            player.replaceCurrentItem(with: item)
+        }
+    }
+
     func load(url: URL, autoplay: Bool) {
         let player = player(for: url)
         let existing = player.currentItem
@@ -141,6 +153,7 @@ final class VideoPlayback {
             duration = 0
             shortClipReplayed = false
             removeObservers()
+            item.preferredForwardBufferDuration = 0
             if existing !== item { player.replaceCurrentItem(with: item) }
             configuredItem = item
             muted = preference.muted
@@ -611,6 +624,7 @@ struct MinimalVideoPlayer: View {
     var autoplay = true
     /// Flow keeps the poster and control row mounted across pane changes.
     var playbackEnabled = true
+    var primeFirstFrame = false
     /// The post this video belongs to, so a double tap on the picture can like it.
     var post: PostView? = nil
     /// Thumbnail that stands in until the player has drawn its first frame, so a video
@@ -636,6 +650,15 @@ struct MinimalVideoPlayer: View {
     @State private var fullScreen = false
     @Namespace private var videoZoom
 
+    private enum Request: Equatable {
+        case idle, prepare(URL), play(URL)
+    }
+
+    private var request: Request {
+        if playbackEnabled { return .play(url) }
+        return primeFirstFrame ? .prepare(url) : .idle
+    }
+
     private var clampedAspect: Double { max(0.4, min(aspect, 2.5)) }
 
     var body: some View {
@@ -643,20 +666,23 @@ struct MinimalVideoPlayer: View {
                    bottomInset: bottomInset, isFullScreen: false, context: fillsHeight ? .reel : .inline,
                    onFullScreen: { if autoplay && !fullScreen { fullScreen = true } },
                    inlineZoom: (url, videoZoom), pictureBlocked: !autoplay || fullScreen,
-                   playbackEnabled: playbackEnabled,
+                   playbackEnabled: playbackEnabled, primeFirstFrame: primeFirstFrame,
                    boostTopInset: boostTopInset, post: post, posterURL: posterURL,
                    onEnded: onEnded, collapseCaption: collapseCaption, onLayer: { inlineLayer = $0 })
         .allowsHitTesting(playbackEnabled)
         .accessibilityHidden(!playbackEnabled)
-        .task(id: playbackEnabled ? url : nil) {
+        .task(id: request) {
             // The cover still owns this player while a scene change suspends Flow.
             guard !Task.isCancelled, !fullScreen else { return }
-            guard playbackEnabled else {
+            switch request {
+            case .idle:
                 stopPlayback()
-                return
+            case .prepare(let url):
+                video.prepareFirstFrame(url: url)
+            case .play(let url):
+                ActiveVideo.shared.bind(video, url: url, post: post)
+                video.load(url: url, autoplay: autoplay)
             }
-            ActiveVideo.shared.bind(video, url: url, post: post)
-            video.load(url: url, autoplay: autoplay)
         }
         .onDisappear {
             guard !fullScreen else { return }
@@ -711,6 +737,7 @@ struct VideoStage: View {
     var inlineZoom: (URL, Namespace.ID)? = nil
     var pictureBlocked = false
     var playbackEnabled = true
+    var primeFirstFrame = false
     @Environment(AppSettings.self) private var settings
     /// Clears one-post top chrome (safe area + feed button) when the player fills the page.
     var boostTopInset: CGFloat = 0
@@ -734,7 +761,7 @@ struct VideoStage: View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 Group {
-                    if playbackEnabled {
+                    if playbackEnabled || primeFirstFrame {
                         picture
                     } else {
                         Color.black.overlay { poster }
@@ -839,7 +866,7 @@ struct VideoStage: View {
         if let posterURL {
             CachedImage(url: posterURL, targetWidth: 600, contentMode: .fit)
                 .aspectRatio(aspect, contentMode: .fit)
-                .opacity(playbackEnabled && frameReady.ready ? 0 : 1)
+                .opacity((playbackEnabled || primeFirstFrame) && frameReady.ready ? 0 : 1)
                 .animation(.easeOut(duration: 0.12), value: frameReady.ready)
                 .allowsHitTesting(false)
         }

@@ -696,6 +696,8 @@ final class SmokeTests: XCTestCase {
         let close = app.buttons["Close Flow"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 10),
                       "Swiping left should land on Flow")
+        XCTAssertFalse(app.staticTexts["Nothing to show"].exists, "First entry must not flash the empty feed")
+        XCTAssertTrue(app.buttons["Reply"].firstMatch.waitForExistence(timeout: 10))
         for label in ["Reply", "Repost", "Like", "Save to board", "Share"] {
             let action = app.buttons[label].firstMatch
             XCTAssertTrue(action.exists, "Missing action: " + label)

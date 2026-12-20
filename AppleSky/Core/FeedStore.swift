@@ -126,6 +126,13 @@ final class FeedStore {
     private(set) var packingScope = UUID()
     /// Consecutive pages that ended up serving nothing (see `maxEmptyRetries`).
     private var emptyRetryCount = 0
+    private var bottomRetryPending = false
+
+    /// Includes the gap before the initial task starts and the delayed retry
+    /// when filtering hid a whole page.
+    var awaitingFirstPage: Bool {
+        generation == 0 || isLoading || isLoadingMore || bottomRetryPending
+    }
     /// Only the current generation can mark its page interrupted. Keep any
     /// successful siblings, but don't automatically re-request a cancelled source.
     private var pageInterrupted = false
@@ -284,9 +291,12 @@ final class FeedStore {
     private func scheduleBottomRetry(_ gen: Int) {
         guard emptyRetryCount < Self.maxEmptyRetries, !reachedEnd else { return }
         emptyRetryCount += 1
+        bottomRetryPending = true
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
-            guard let self, gen == self.generation, !self.isLoading, !self.isLoadingMore, !self.reachedEnd else { return }
+            guard let self, gen == self.generation else { return }
+            self.bottomRetryPending = false
+            guard !self.isLoading, !self.isLoadingMore, !self.reachedEnd else { return }
             await self.loadMore()
         }
     }
@@ -344,6 +354,7 @@ final class FeedStore {
         guestOffset = 0
         reachedEnd = false
         emptyRetryCount = 0
+        bottomRetryPending = false
         loadedMix = mixSignature
     }
 

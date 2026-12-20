@@ -51,6 +51,7 @@ struct ImmersiveFeedPane: View {
     @Binding var currentId: String?
     /// False while this pane is off screen: no video playback out there.
     let isActive: Bool
+    let primeFirstFrame: Bool
     /// True while the comments are open, so Home can hold its swiping and hide the tab bar —
     /// and set back to false by Home to close them when it moves away.
     @Binding var commentsOpen: Bool
@@ -227,6 +228,7 @@ struct ImmersiveFeedPane: View {
     private func pager(bottomInset: CGFloat, topInset: CGFloat, compactMediaHeight: CGFloat) -> some View {
         let pageItems = items
         let mixing = settings.isMixingFeeds(for: .onePost)
+        let selectedID = currentId ?? pageItems.first?.id
         return ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
                 ForEach(pageItems) { item in
@@ -234,7 +236,8 @@ struct ImmersiveFeedPane: View {
                                       // Only the on-screen post — not every lazy neighbor — owns
                                       // players, friend fetches, and autoscroll. Fall back to the
                                       // first item until scrollPosition has a current id.
-                                      isActive: isActive && item.id == (currentId ?? pageItems.first?.id),
+                                      isActive: isActive && item.id == selectedID,
+                                      primeFirstFrame: primeFirstFrame && item.id == selectedID,
                                       bottomInset: bottomInset,
                                       compact: commentsFor?.uri == item.post.uri,
                                       compactMediaHeight: compactMediaHeight,
@@ -272,8 +275,14 @@ struct ImmersiveFeedPane: View {
         .refreshable { await store.refresh() }
         .overlay {
             if items.isEmpty {
-                ContentUnavailableView("Nothing to show", systemImage: "rectangle.portrait")
-                    .allowsHitTesting(false) // Let the underlying pager receive pull-to-refresh.
+                if store.awaitingFirstPage {
+                    ProgressView().accessibilityLabel("Loading Reels").allowsHitTesting(false)
+                } else if let error = store.error {
+                    ErrorRetryView(message: error) { await store.refresh() }
+                } else {
+                    ContentUnavailableView("Nothing to show", systemImage: "rectangle.portrait")
+                        .allowsHitTesting(false) // Keep pull-to-refresh available.
+                }
             }
         }
     }
@@ -470,6 +479,7 @@ private struct ImmersivePostPage: View {
     /// True only for the post currently on screen *and* while Flow is the visible pane —
     /// neighbors in the lazy pager must not spin up players, network, or autoscroll timers.
     let isActive: Bool
+    let primeFirstFrame: Bool
     /// The pane's bottom safe area — the pager ignores it, the control bar does not.
     let bottomInset: CGFloat
     /// The comments are open on this post: it shrinks into the top of the screen, whole, and its
@@ -767,6 +777,8 @@ private struct ImmersivePostPage: View {
                     // caption and pills lifted clear of it. No tap-to-lightbox over the
                     // picture — that tap belongs to the controls.
                     MinimalVideoPlayer(url: playlist, aspect: first.aspect, playbackEnabled: isActive,
+                                       primeFirstFrame: primeFirstFrame && ReelPreload.playlist(
+                                           for: post, allowSensitive: settings.nsfw == .nsfw) == playlist,
                                        post: post, posterURL: first.thumbURL,
                                        bottomInset: compact ? 0 : playerInset, fillsHeight: true,
                                        // Safe area + feed-picker pad (6) + height (40) + gap.

@@ -21,6 +21,8 @@ struct HomePager: View {
     /// One-post mode reads Home's feed until you give it feeds of its own; then it gets this,
     /// with its own place in the feed and its own pagination.
     @State private var onePostStore: FeedStore?
+    @State private var openedReels = false
+    @State private var onePostRefresh: Task<Void, Never>?
     @State private var visible = VisibleCards()
     @State private var pane: HomePane? = .feed
     @State private var restoredPane = false
@@ -38,6 +40,16 @@ struct HomePager: View {
     /// Whichever feed one-post mode is reading right now.
     private var immersiveStore: FeedStore? {
         settings.onePostHasOwnFeeds ? onePostStore : store
+    }
+
+    // Prime the independent feed once, while Home is in the foreground.
+    // A shared feed already has its posts and follows the visible Home card.
+    private var canPrimeReels: Bool {
+        guard !openedReels, current == .feed, router.tab == .home, router.homePath.isEmpty,
+              scenePhase == .active, store?.isCurrentViewer == true, settings.onePostHasOwnFeeds,
+              !settings.textOnly, NetworkMonitor.shared.canPreloadImages else { return false }
+        let power = ProcessInfo.processInfo
+        return !power.isLowPowerModeEnabled && power.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
     }
 
     var body: some View {
@@ -92,6 +104,11 @@ struct HomePager: View {
             restoredPane = true
             pane = router.homePane
         }
+        .onChange(of: canPrimeReels, initial: true) { _, ready in
+            if ready, onePostStore == nil { reloadOnePostFeed() }
+        }
+        .onChange(of: settings.nsfw) { reloadOnePostFeed() }
+        .onChange(of: settings.hideSeen) { reloadOnePostFeed() }
         .onChange(of: settings.mediaMode.postFilter) {
             reloadOnePostFeed()
         }
@@ -103,6 +120,7 @@ struct HomePager: View {
                 router.homePane = new
                 if feedPanel != new.feedChannel { feedPanel = nil }
             }
+            if new == .immersive { openedReels = true }
             if new == .immersive, onePostStore == nil, settings.onePostHasOwnFeeds, store != nil {
                 reloadOnePostFeed()
             }
@@ -146,7 +164,9 @@ struct HomePager: View {
             } else {
                 s = FeedStore(session: session, settings: settings)
                 store = s
+                onePostRefresh?.cancel()
                 onePostStore = nil
+                openedReels = current == .immersive
                 immersiveId = nil
             }
             if current == .immersive, settings.onePostHasOwnFeeds, onePostStore == nil {
@@ -185,6 +205,7 @@ struct HomePager: View {
             ImmersiveFeedPane(store: immersiveStore, currentId: $immersiveId,
                               isActive: current == .immersive && router.tab == .home
                                   && router.homePath.isEmpty && scenePhase == .active,
+                              primeFirstFrame: canPrimeReels && NetworkMonitor.shared.canPreloadVideo,
                               commentsOpen: $onePostCommentsOpen, showingFeeds: panelBinding(.onePost),
                               close: { move(to: .feed) },
                               onFeedChange: reloadOnePostFeed)
@@ -217,23 +238,30 @@ struct HomePager: View {
 
     /// One-post mode's feeds changed: it gets its own store, or goes back to Home's.
     private func reloadOnePostFeed() {
+        onePostRefresh?.cancel()
         guard settings.onePostHasOwnFeeds else {
             onePostStore = nil
             syncOnePost()
             return
         }
-        // A separate Reels feed is only needed once the user visits it.
-        guard current == .immersive else {
+        guard current == .immersive || canPrimeReels else {
             onePostStore = nil
             return
         }
         let s = FeedStore(session: session, settings: settings, channel: .onePost)
+        immersiveId = nil
         onePostStore = s
-        Task {
+        onePostRefresh = Task {
             await s.refresh()
-            guard onePostStore === s, s.isCurrentViewer else { return }
-            // The post you were on belongs to the feed you just left.
-            immersiveId = s.shownItems.first?.id
+            guard !Task.isCancelled, onePostStore === s, s.isCurrentViewer else { return }
+            let first = s.shownItems.first
+            if canPrimeReels, let post = first?.post,
+               MediaWindow.eligible(post, allowSensitive: settings.nsfw == .nsfw),
+               let source = PostMedia.source(post.embed), source.isVideo, let poster = source.previewURL {
+                // The lazy pager may not have mounted the video surface yet.
+                ImageLoader.shared.prefetch(poster, targetWidth: 600)
+            }
+            immersiveId = first?.id
             restoreFlow(in: s)
         }
     }

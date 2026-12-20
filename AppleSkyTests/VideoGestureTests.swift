@@ -226,6 +226,28 @@ struct VideoGestureTests {
         #expect(!video.playing && attempts == 4)
     }
 
+    @MainActor @Test func firstReelHandsOffItsPausedItemWithoutTakingHomeAudio() throws {
+        let url = try silentClip()
+        defer { try? FileManager.default.removeItem(at: url) }
+        var audioActivations = 0
+        let video = VideoPlayback { audioActivations += 1 }
+        defer { video.unloadFlowVideo() }
+        video.prepareFirstFrame(url: url)
+        let player = video.player
+        let prepared = try #require(player.currentItem)
+        #expect(player.isMuted && player.rate == 0)
+        #expect(!video.playing && audioActivations == 0)
+        #expect(!VideoPlaybackManager.shared.isCurrent(player))
+        #expect(prepared.preferredForwardBufferDuration == 1)
+        video.load(url: url, autoplay: true)
+        #expect(video.player === player)
+        #expect(player.currentItem === prepared)
+        #expect(prepared.preferredForwardBufferDuration == 0)
+        #expect(video.playing)
+        video.unloadFlowVideo()
+        #expect(!video.hasAllocatedPlayer && player.currentItem == nil)
+    }
+
     @MainActor @Test func flowBarCanStayMountedWithoutLoadingAnOffscreenPlayer() {
         let video = VideoPlayback()
         video.toggleCaptions()
