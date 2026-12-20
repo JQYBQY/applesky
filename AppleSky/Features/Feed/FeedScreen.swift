@@ -138,7 +138,7 @@ struct FeedScreen: View {
                         },
                         onReachEnd: { Task { await store.loadMore() } },
                         threadRoots: store.positions.roots,
-                        appendScope: store.packingScope,
+                        appendScope: store.packingScope, trustedPrefix: true,
                         backdrop: .homeBackdrop,
                         viewSettings: $router.showingQuickSettings,
                         topSpacing: topSpacing,

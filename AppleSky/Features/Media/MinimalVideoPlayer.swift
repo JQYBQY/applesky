@@ -1020,8 +1020,18 @@ private struct VideoProgressFill: View {
     let minimum: CGFloat
 
     var body: some View {
-        Capsule().fill(.white)
-            .frame(width: max(minimum, width * video.fraction))
+        // Keep layout fixed as playback advances. Only the filled path changes.
+        ProgressCapsule(length: max(minimum, width * video.fraction))
+            .fill(.white)
+            .frame(width: width)
+    }
+
+    private struct ProgressCapsule: Shape {
+        let length: CGFloat
+        func path(in rect: CGRect) -> Path {
+            Capsule().path(in: CGRect(x: rect.minX, y: rect.minY,
+                                      width: min(rect.width, length), height: rect.height))
+        }
     }
 }
 

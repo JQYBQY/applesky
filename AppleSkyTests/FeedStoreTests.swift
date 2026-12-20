@@ -101,6 +101,20 @@ struct FeedStoreTests {
         #expect(revived.updatingActivity(thread.created) === revived)
     }
 
+    @Test func editChangesOnlyInvalidateObserversOfThatPost() {
+        let store = InteractionStore()
+        let a = makeItem("observed").post
+        let b = makeItem("unrelated").post
+        let changed = Mutex(false)
+        _ = withObservationTracking {
+            store.currentVersion(of: a)
+        } onChange: { changed.withLock { $0 = true } }
+        store.confirmEdit(b, replacing: b.cid)
+        #expect(!changed.withLock { $0 })
+        store.confirmEdit(a, replacing: a.cid)
+        #expect(changed.withLock { $0 })
+    }
+
     @Test func imageDisplayPinsExactHitsUpgradesPreviewsAndIgnoresOldLoads() {
         let display = ImageDisplay<String, Int>()
         let hit = display.resolve("a") { (1, true) }
@@ -196,6 +210,59 @@ struct FeedStoreTests {
         }
     }
 
+    @Test func unchangedGridSkipsReadingExistingIDsAndOnlyMeasuresNewRows() {
+        final class Row: Identifiable {
+            let key: Int
+            var reads = 0
+            init(_ key: Int) { self.key = key }
+            var id: Int { reads += 1; return key }
+        }
+        let rows = (0..<1020).map(Row.init)
+        let cache = MasonryDistributeCache<Row>()
+        var measured = 0
+        func pack(_ count: Int, _ scope: UUID) -> [MasonryColumn<Row>] {
+            cache.pack(Array(rows.prefix(count)), columns: 2, width: 180,
+                       mode: .full, textOnly: false, typeSize: .large,
+                       appendScope: scope, trustedPrefix: true, spacing: 4) { _, _ in
+                measured += 1
+                return 85
+            }
+        }
+        let scope = UUID()
+        _ = pack(1000, scope)
+        _ = pack(1000, scope)
+        let result = pack(1020, scope)
+        #expect(rows.allSatisfy { $0.reads == 0 })
+        #expect(measured == 1020)
+        #expect(result.map(\.count) == [510, 510])
+        _ = pack(1020, UUID())
+        #expect(measured == 2040)
+    }
+
+    @Test func profileVisibilityFollowsAppendsHidesAndRefreshes() {
+        let first = ProfileRowData(makeItem("first"))
+        var reply = makeItem("reply")
+        reply.reply = FeedReplyRef(root: ThreadPostBox(uri: "first"))
+        let second = ProfileRowData(reply)
+        let cache = ProfileVisibleRows()
+        var source = UUID()
+        func visible(_ rows: [ProfileRowData], hidden: Set<String> = [], mode: MediaMode = .all) -> [ProfileRowData] {
+            cache.update(rows, source: source, mode: mode, safeOnly: false, followsMode: true, hidden: hidden)
+        }
+        #expect(visible([first]) == [first])
+        let scope = cache.scope
+        #expect(visible([first, second]) == [first, second])
+        #expect(cache.scope == scope)
+        #expect(cache.roots == ["first"])
+        #expect(visible([first, second], hidden: ["reply"]) == [first])
+        #expect(cache.scope != scope)
+        #expect(cache.roots.isEmpty)
+        #expect(visible([first, second], mode: .video).isEmpty)
+        #expect(visible([first, second]) == [first, second])
+        source = UUID()
+        #expect(visible([second, first]) == [second, first])
+    }
+
     @Test func spoilerDetectionMatchesSegmentParsing() {
         for text in ["plain", "|", "||", "|||", "||||", "😀||hidden||", "line||a\nb||more||", "a|b|c"] {
             #expect(RichText.hasSpoilers(text) == RichText.spoilerSegments(text).contains { $0.isSpoiler })
@@ -285,11 +352,14 @@ struct FeedStoreTests {
         defer { interactions.posts.removeValue(forKey: b.post.uri) }
         store.items = [a]
         #expect(store.positions.byID[a.id] == 0)
+        let before = store.packingScope
         store.appendPage([b, a])
+        #expect(store.packingScope == before)
         #expect(store.positions.byURI[a.post.uri] == 0)
         #expect(store.positions.byID[b.id] == 1)
         interactions.posts[b.post.uri] = .init(hidden: true)
         store.appendPage([reply])
+        #expect(store.packingScope != before)
         #expect(store.positions.byID[reply.id] == 2)
         #expect(store.positions.roots == [a.post.uri])
         store.appendPage([b, reply])
@@ -299,6 +369,9 @@ struct FeedStoreTests {
         store.appendPage([a])
         #expect(store.positions.byID[reply.id] == 3)
         #expect(store.positions.byID[b.id] == 1)
+        let after = store.packingScope
+        store.items = Array(store.items.reversed())
+        #expect(store.packingScope != after)
     }
 
     @Test func visiblePositionsFollowRepostsAndRefreshes() {

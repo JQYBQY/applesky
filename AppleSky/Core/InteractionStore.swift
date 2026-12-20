@@ -14,7 +14,7 @@ import Observation
 final class InteractionStore {
     static let shared = InteractionStore()
 
-    private var edits: [String: (previous: String, latest: PostView)] = [:]
+    private var edits = PostLookup<String, (previous: String, latest: PostView)>()
     var pendingEdits: Set<String> = []
 
     func currentVersion(of post: PostView) -> PostView {
@@ -24,9 +24,9 @@ final class InteractionStore {
 
     func confirmEdit(_ post: PostView, replacing previous: String) {
         pendingEdits.remove(post.uri)
-        if edits.count >= 64, let oldest = edits.min(by: {
+        if edits.storage.count >= 64, let oldest = edits.storage.min(by: {
             ($0.value.latest.editedAt ?? "") < ($1.value.latest.editedAt ?? "")
-        }) { edits.removeValue(forKey: oldest.key) }
+        }) { edits[oldest.key] = nil }
         edits[post.uri] = (previous, post)
         PostSeed.shared.store(post, warmMedia: false)
     }
@@ -182,7 +182,7 @@ final class InteractionStore {
         flushSave()
         guard did != activeAccount else { return }
         activeAccount = did
-        edits.removeAll()
+        edits = PostLookup()
         pendingEdits.removeAll()
         matches = PostMatchIndex()
         if let did, let stored = Self.read(did: did) {
@@ -199,7 +199,7 @@ final class InteractionStore {
     func reset() {
         flushSave()
         activeAccount = nil
-        edits.removeAll()
+        edits = PostLookup()
         pendingEdits.removeAll()
         matches = PostMatchIndex()
         posts = [:]

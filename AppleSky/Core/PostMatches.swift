@@ -207,21 +207,24 @@ final class PostMatchIndex {
         }
     }
 
-    func earlier(than post: PostView) -> [EarlierMatch] {
+    func earlier(than post: PostView, firstOnly: Bool = false) -> [EarlierMatch] {
         guard eligible(post) else { return [] }
         let cached = entries[post.uri].flatMap { $0.post.cid == post.cid && $0.post.indexedAt == post.indexedAt ? $0 : nil }
         guard let date = cached?.time ?? post.indexedAt.flatMap(parseISODate) else { return [] }
         var seen = Set<String>()
-        return (cached?.keys ?? MatchKey.keys(post)).compactMap { key in
-            guard let candidates = byKey[key] else { return nil }
+        var results: [EarlierMatch] = []
+        for key in cached?.keys ?? MatchKey.keys(post) {
+            guard let candidates = byKey[key] else { continue }
             var earliest: Entry?
             for (uri, candidate) in candidates where uri != post.uri && candidate.time < date {
                 if let earliest, (candidate.time, uri) >= (earliest.time, earliest.post.uri) { continue }
                 if eligible(candidate.post) { earliest = candidate }
             }
-            guard let earliest, seen.insert(earliest.post.uri).inserted else { return nil }
-            return EarlierMatch(key: key, earlier: earliest.post)
+            guard let earliest, seen.insert(earliest.post.uri).inserted else { continue }
+            results.append(EarlierMatch(key: key, earlier: earliest.post))
+            if firstOnly { break }
         }
+        return results
     }
 
     var recent: [PostView] {

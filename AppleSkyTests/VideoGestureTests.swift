@@ -32,6 +32,29 @@ struct VideoGestureTests {
         }
     }
 
+    @MainActor @Test func nextReelSurvivesPreviewExpiryAndReleasesWhenLeaving() async throws {
+        let next = try silentClip(), other = try silentClip()
+        defer {
+            try? FileManager.default.removeItem(at: next)
+            try? FileManager.default.removeItem(at: other)
+        }
+        let pool = VideoWarmup(expiry: .milliseconds(25), canPreload: { true })
+        pool.preparePreview(next, resolution: CGSize(width: 320, height: 180))
+        pool.prepareNextReel(next)
+        pool.warm(other)
+        #expect(pool.hasPlayer(for: other))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(!pool.hasPlayer(for: other))
+        #expect(pool.takePlayer(for: next, asPreview: true) == nil)
+        let player = try #require(pool.takePlayer(for: next))
+        #expect(player.currentItem?.preferredMaximumResolution == .zero)
+        #expect(player.currentItem?.preferredForwardBufferDuration == 0)
+        pool.prepareNextReel(other)
+        #expect(pool.hasPlayer(for: other))
+        pool.prepareNextReel(nil)
+        #expect(!pool.hasPlayer(for: other))
+    }
+
     private func silentClip() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))

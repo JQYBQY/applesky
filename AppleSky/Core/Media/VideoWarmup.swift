@@ -17,6 +17,13 @@ final class VideoWarmup {
     private let maxEntries = 2
 
     private var nextReel: URL?
+    private let expiry: Duration
+    private let canPreload: () -> Bool
+
+    init(expiry: Duration = .seconds(8), canPreload: @escaping () -> Bool = { NetworkMonitor.shared.canPreloadVideo }) {
+        self.expiry = expiry
+        self.canPreload = canPreload
+    }
 
     /// Only the immediately following page can reserve a speculative stream.
     /// A post opened deliberately can still use the other slot.
@@ -26,7 +33,9 @@ final class VideoWarmup {
             old.player.replaceCurrentItem(with: nil)
         }
         nextReel = nil
-        guard let url, entries[url] == nil, NetworkMonitor.shared.canPreloadVideo else { return }
+        guard let url, canPreload() else { return }
+        // Promote an existing preview too, so scrolling another grid cannot
+        // evict the stream immediately ahead of the viewer.
         warm(url)
         if entries[url] != nil { nextReel = url }
     }
@@ -34,7 +43,7 @@ final class VideoWarmup {
     /// Reserve at most one slot for scrolling previews. Never evict a
     /// deliberate navigation or a Reel to make room for a speculative card.
     func preparePreview(_ url: URL, resolution: CGSize) {
-        guard NetworkMonitor.shared.canPreloadVideo, entries[url] == nil else { return }
+        guard canPreload(), entries[url] == nil else { return }
         if let old = entries.first(where: { $0.value.preview }) {
             entries.removeValue(forKey: old.key)
             old.value.player.replaceCurrentItem(with: nil)
@@ -64,10 +73,12 @@ final class VideoWarmup {
         evict()
         // A navigation can be cancelled or the post can open behind a blur.
         // Do not pin a paused stream for the rest of the session.
-        Task { [weak self, weak player] in
-            try? await Task.sleep(for: .seconds(8))
+        Task { [weak self, weak player, expiry] in
+            try? await Task.sleep(for: expiry)
             guard let self, let player, entries[url]?.player === player else { return }
-            if nextReel == url { nextReel = nil }
+            // The active pager releases its one reservation when the
+            // target changes, it goes off screen, or the scene deactivates.
+            guard nextReel != url else { return }
             entries.removeValue(forKey: url)
             player.replaceCurrentItem(with: nil)
         }
@@ -75,7 +86,10 @@ final class VideoWarmup {
 
     /// Hands over a warmed player, if this URL was warmed and nobody took it yet.
     func takePlayer(for url: URL, asPreview: Bool = false) -> AVPlayer? {
-        if nextReel == url { nextReel = nil }
+        if nextReel == url {
+            guard !asPreview else { return nil }
+            nextReel = nil
+        }
         guard let player = entries.removeValue(forKey: url)?.player,
               player.status != .failed, let item = player.currentItem, item.status != .failed else { return nil }
         // Opening a post directly must not inherit preview quality limits.
@@ -86,12 +100,15 @@ final class VideoWarmup {
         return player
     }
 
-    /// Oldest warms fall off the back so the pool stays tiny.
+    /// Prefer evicting a preview over the next Reel or an explicit tap.
     private func evict() {
         guard entries.count > maxEntries else { return }
-        let excess = entries.count - maxEntries
-        for (url, entry) in entries.sorted(by: { $0.value.warmedAt < $1.value.warmedAt }).prefix(excess) {
-            if nextReel == url { nextReel = nil }
+        // One insert can put us one over capacity. Keep the reserved URL
+        // out of the candidate set even when it is the oldest entry.
+        if let (url, entry) = entries.lazy.filter({ $0.key != self.nextReel }).min(by: {
+            if $0.value.preview != $1.value.preview { return $0.value.preview }
+            return $0.value.warmedAt < $1.value.warmedAt
+        }) {
             entries.removeValue(forKey: url)
             // Don't leave an orphaned decoder spinning after we drop the handle.
             entry.player.pause()

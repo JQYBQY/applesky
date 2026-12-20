@@ -14,6 +14,16 @@ final class PostZoomAnchors {
     @ObservationIgnored private(set) var frames: [String: CGRect] = [:]
     @ObservationIgnored private var frameOrder: [String] = []
     @ObservationIgnored var cardSources: [String: UUID] = [:]
+    @ObservationIgnored private(set) var returns: [String: PostReturnSource] = [:]
+    @ObservationIgnored private var returnOrder: [String] = []
+
+    func captureReturn(_ uri: String, card: UIView) {
+        returnOrder.removeAll { $0 == uri }
+        returns[uri] = PostReturnSource(card: card)
+        if returns[uri] != nil { returnOrder.append(uri) }
+        if returnOrder.count > 2 { returns[returnOrder.removeFirst()] = nil }
+    }
+
     private var pinnedFrameRevision = 0
     /// Posts currently on a navigation path (or still finishing their dismiss zoom).
     private(set) var pinned: Set<String> = []
@@ -74,6 +84,8 @@ final class PostZoomAnchors {
             // Drop the frame once nothing needs it — otherwise pinned→unpinned entries
             // linger in `frames` after falling out of the LRU window.
             cardSources[uri] = nil
+            returns[uri] = nil
+            returnOrder.removeAll { $0 == uri }
             frames.removeValue(forKey: uri)
             frameOrder.removeAll { $0 == uri }
         }
@@ -122,7 +134,7 @@ struct ZoomNavigationStack<Root: View>: View {
                 .navigationDestination(for: Destination.self) { destination in
                     DestinationView(destination: destination)
                         .environment(\.zoomNamespace, zoom)
-                        .modifier(PostZoomIfPost(destination: destination, rootItem: rootItem, zoom: zoom))
+                        .modifier(PostZoomIfPost(destination: destination, rootItem: rootItem, zoom: zoom, path: $path))
                 }
         }
         .modifier(ProfileSlideLayer(path: path))
@@ -171,6 +183,7 @@ final class PostZoomFrame {
     func capture(_ uri: String, direct: Bool = false) {
         PostZoomAnchors.shared.cardSources[uri] = direct ? cardID : nil
         guard let view, let window = view.window else { return }
+        PostZoomAnchors.shared.captureReturn(uri, card: view)
         PostZoomAnchors.shared.report(uri, frame: view.convert(view.bounds, to: window))
     }
 }
@@ -192,13 +205,26 @@ private struct PostZoomIfPost: ViewModifier {
     let destination: Destination
     let rootItem: SidebarItem
     let zoom: Namespace.ID
+    @Binding var path: [Destination]
+
+    private func returnGesture(_ uri: String) -> some View {
+        PostReturnGesture(uri: uri) {
+            guard path.last == destination else { return }
+            path.removeLast()
+        }
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
+    }
+
     private var anchors = PostZoomAnchors.shared
 
     func body(content: Content) -> some View {
         if case .post(let uri, _) = destination, let id = anchors.cardSources[uri] {
-            content.navigationTransition(.zoom(sourceID: id, in: zoom))
+            content.background { returnGesture(uri) }
+                .navigationTransition(.zoom(sourceID: id, in: zoom))
         } else if case .post(let uri, _) = destination, anchors.hasFrame(for: uri) {
-            content.navigationTransition(.zoom(sourceID: uri, in: zoom))
+            content.background { returnGesture(uri) }
+                .navigationTransition(.zoom(sourceID: uri, in: zoom))
         } else {
             content.background {
                 if rootItem.hidesStackBar {

@@ -137,6 +137,48 @@ final class ProfileRowData: Identifiable, Hashable, Sendable {
     }
 }
 
+/// A section only appends within a videoID. Revisit earlier rows only when
+/// the source or a filter changes, and collect thread roots in the same pass.
+@MainActor
+final class ProfileVisibleRows {
+    nonisolated init() {}
+
+    private struct Filter: Equatable {
+        let source: UUID
+        let mode: MediaMode
+        let safeOnly: Bool
+        let followsMode: Bool
+        let hidden: Set<String>
+    }
+
+    private var filter: Filter?
+    private var inspected = 0
+    private(set) var rows: [ProfileRowData] = []
+    private(set) var roots: Set<String> = []
+    private(set) var scope = UUID()
+
+    func update(_ items: [ProfileRowData], source: UUID, mode: MediaMode, safeOnly: Bool,
+                followsMode: Bool, hidden: Set<String>) -> [ProfileRowData] {
+        let current = Filter(source: source, mode: mode, safeOnly: safeOnly,
+                             followsMode: followsMode, hidden: hidden)
+        if filter != current || items.count < inspected {
+            filter = current
+            scope = UUID()
+            rows = []
+            roots = []
+            inspected = 0
+        }
+        for row in items.dropFirst(inspected) {
+            guard row.visible(mode: mode, safeOnly: safeOnly, followsMode: followsMode),
+                  !hidden.contains(row.item.post.uri) else { continue }
+            rows.append(row)
+            if let root = row.item.threadRootURI { roots.insert(root) }
+        }
+        inspected = items.count
+        return rows
+    }
+}
+
 enum ProfilePaging {
     /// The system chooses the resting position, including interrupted
     /// flicks and cancelled drags. Commit only after it settles.
@@ -316,6 +358,7 @@ struct ProfileScreen: View {
     struct SectionFeed: Sendable {
         var videoID = UUID()
         let packing = MasonryDistributeCache<ProfileRowData>()
+        let visibleRows = ProfileVisibleRows()
         var items: [ProfileRowData] = []
         var continuation = ProfileContinuation()
         var cursor: String? { continuation.cursor }
@@ -1388,10 +1431,9 @@ private struct ProfileCards<Placeholder: View>: View, Equatable {
         let safeOnly = settings.nsfw == .sfw
         let follows = section.followsPostTypeSetting
         let hidden = InteractionStore.shared.hiddenURIs
-        let visible = feed.items.filter {
-            $0.visible(mode: mode, safeOnly: safeOnly, followsMode: follows)
-                && !hidden.contains($0.item.post.uri)
-        }
+        let cache = feed.visibleRows
+        let visible = cache.update(feed.items, source: feed.videoID, mode: mode, safeOnly: safeOnly,
+                                   followsMode: follows, hidden: hidden)
         if visible.isEmpty {
             placeholder()
         } else {
@@ -1409,13 +1451,14 @@ private struct ProfileCards<Placeholder: View>: View, Equatable {
                         }
                     }
                     .onDisappear { preload.stop() }
-                    .environment(\.loadedThreadRoots, Set(visible.lazy.compactMap { $0.item.threadRootURI }))
+                    .environment(\.loadedThreadRoots, cache.roots)
                     .padding(.bottom, 8)
                 } else {
                     MasonryColumns(items: visible, containerWidth: width,
                                    estimatedHeight: { row, w in
                                        PostCardView.estimatedHeight(item: row.item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
-                                   }, onReachEnd: nil, appendScope: feed.videoID, packing: feed.packing,
+                                   }, onReachEnd: nil, threadRoots: cache.roots,
+                                   appendScope: cache.scope, trustedPrefix: true, packing: feed.packing,
                                    preloadEnabled: !preview) { row, w in
                         PostCardView(item: row.item, width: w, profilePreview: preview, profileCard: true)
                     }

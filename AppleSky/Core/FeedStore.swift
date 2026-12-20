@@ -57,7 +57,11 @@ struct FeedPositions {
 final class FeedStore {
     /// Set access is for the refresh-merge tests; production code assigns pages internally.
     var items: [FeedViewPost] = [] {
-        didSet { visibleCache = nil; positionCache = nil }
+        didSet {
+            visibleCache = nil
+            positionCache = nil
+            if !appendingPage { layoutID = UUID() }
+        }
     }
     @ObservationIgnored private var visibleCache: (hidden: Set<String>, rows: [FeedViewPost])?
     private(set) var isLoading = false
@@ -123,7 +127,17 @@ final class FeedStore {
     private var generation = 0
     // A refreshed row can have the same ID but a new image or text length.
     // Only page appends may reuse the previous column heights.
-    private(set) var packingScope = UUID()
+    @ObservationIgnored private var appendingPage = false
+    @ObservationIgnored private var layoutID = UUID()
+    @ObservationIgnored private var layoutHidden: Set<String> = []
+    var packingScope: UUID {
+        let hidden = InteractionStore.shared.hiddenURIs
+        if layoutHidden != hidden {
+            layoutHidden = hidden
+            layoutID = UUID()
+        }
+        return layoutID
+    }
     /// Consecutive pages that ended up serving nothing (see `maxEmptyRetries`).
     private var emptyRetryCount = 0
     private var bottomRetryPending = false
@@ -151,7 +165,11 @@ final class FeedStore {
     @ObservationIgnored private var sourceIds: [String: String] = [:]
     /// Read posts taken out of the feed by "Hide read posts".
     private(set) var hiddenRead: Set<String> = [] {
-        didSet { visibleCache = nil; positionCache = nil }
+        didSet {
+            visibleCache = nil
+            positionCache = nil
+            layoutID = UUID()
+        }
     }
 
     /// A store and its cursors, pending posts and visible history belong to one
@@ -227,7 +245,6 @@ final class FeedStore {
         do {
             let page = try await loadPage(gen)
             guard gen == generation else { return }
-            packingScope = UUID()
             let sameMix = itemsMix == mixSignature
             if keepingLoaded || pageInterrupted, sameMix, !items.isEmpty {
                 items = mergedItems(page)
@@ -617,7 +634,9 @@ final class FeedStore {
         var visible = visibleCache
         var positions = positionCache
         let start = filtered ? (visible?.rows.count ?? 0) : items.count
+        appendingPage = true
         items += page
+        appendingPage = false
         guard visible != nil || positions != nil else { return }
         // A hide/unhide may have occurred since either snapshot was consumed.
         if filtered && visible?.hidden != hidden { return }

@@ -65,6 +65,7 @@ struct ImmersiveFeedPane: View {
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
     @State private var interactions = InteractionStore.shared
+    @Environment(\.scenePhase) private var scenePhase
     @State private var pagerMoving = false
     var preload = MediaPreloader()
     @State private var pendingAdvance: String?
@@ -81,7 +82,7 @@ struct ImmersiveFeedPane: View {
     }
 
     private var upcomingVideo: URL? {
-        guard isActive, !settings.textOnly, commentsFor == nil, !showingFeeds,
+        guard isActive, scenePhase == .active, !settings.textOnly, commentsFor == nil, !showingFeeds,
               NetworkMonitor.shared.canPreloadVideo,
               let id = currentId ?? items.first?.id, let index = store.positions.byID[id] else { return nil }
         return ReelPreload.playlist(after: index, in: items, allowSensitive: settings.nsfw == .nsfw)
@@ -157,6 +158,13 @@ struct ImmersiveFeedPane: View {
             if !open, commentsFor != nil { closeComments() }
         }
         .fullScreenCover(item: $lightbox) { MediaLightbox($0) }
+        .onDisappear { VideoWarmup.shared.prepareNextReel(nil) }
+        .onChange(of: isActive) { _, active in
+            if !active { VideoWarmup.shared.prepareNextReel(nil) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { VideoWarmup.shared.prepareNextReel(nil) }
+        }
         .task(id: pagerMoving ? nil : next) {
             // Wait out a fast swipe and let the new foreground player claim
             // its warmed item before recycling the previous reservation.
@@ -1208,6 +1216,7 @@ private struct ReelMoreMenu: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 18, weight: .semibold))
+                .rotationEffect(.degrees(90))
                 .foregroundStyle(.white)
                 .frame(width: 44, height: ReelControlLayout.actionHeight)
                 .background(.white.opacity(0.16), in: Circle())

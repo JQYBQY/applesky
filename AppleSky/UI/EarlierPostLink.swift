@@ -7,8 +7,8 @@ struct EarlierPostLink: View {
 
     var body: some View {
         let index = InteractionStore.shared.matches
-        let matches = index.earlier(than: post)
-        ForEach(Array(matches.prefix(compact ? 1 : matches.count)), id: \.earlier.uri) { match in
+        let matches = index.earlier(than: post, firstOnly: compact)
+        ForEach(matches, id: \.earlier.uri) { match in
             Button {
                 router.push(.post(uri: match.earlier.uri))
             } label: {

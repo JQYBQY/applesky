@@ -11,30 +11,37 @@ final class MasonryDistributeCache<Item: Identifiable> {
     var textOnly = false
     var mode: CardViewMode?
     var appendScope: UUID?
+    private var rowCount = 0
+    private var trustedPrefix = false
+    private var rowSpacing: CGFloat = 0
     var heights: [CGFloat] = []
     var typeSize: DynamicTypeSize?
 
     func pack(_ items: [Item], columns count: Int, width colWidth: CGFloat,
               mode: CardViewMode, textOnly: Bool, typeSize: DynamicTypeSize,
-              appendScope: UUID?, spacing: CGFloat, estimatedHeight: (Item, CGFloat) -> CGFloat) -> [MasonryColumn<Item>] {
+              appendScope: UUID?, trustedPrefix: Bool = false, spacing: CGFloat, estimatedHeight: (Item, CGFloat) -> CGFloat) -> [MasonryColumn<Item>] {
         guard count > 1 else { return [MasonryColumn(rows: items, offsets: nil)] }
         let sameLayout = self.columns == count && self.width == colWidth &&
             self.mode == mode && self.textOnly == textOnly && self.appendScope == appendScope && self.typeSize == typeSize
-        // Verify the prefix without allocating an array of every ID on each redraw.
-        let matches = sameLayout && items.count >= self.ids.count &&
-            (items.count == self.ids.count || appendScope != nil) &&
-            self.ids.indices.allSatisfy { self.ids[$0] == items[$0].id }
-        if !matches || self.ids.count != items.count {
-            let extend = matches && appendScope != nil
-            let start = extend ? self.ids.count : 0
-            if !extend {
-                self.ids.removeAll(keepingCapacity: true)
-                self.indices = Array(repeating: [], count: count)
-                self.heights = Array(repeating: 0, count: count)
+        // Home and filtered profile sections invalidate their scope on *any*
+        // change to an existing row. Other callers still need ID validation.
+        let trusted = trustedPrefix && appendScope != nil
+        let matches = sameLayout && self.trustedPrefix == trusted && rowSpacing == spacing &&
+            items.count >= rowCount && (items.count == rowCount || appendScope != nil) &&
+            (trusted || ids.indices.allSatisfy { ids[$0] == items[$0].id })
+        if !matches || rowCount != items.count {
+            let start = matches ? rowCount : 0
+            if !matches {
+                ids.removeAll(keepingCapacity: !trusted)
+                indices = Array(repeating: [], count: count)
+                heights = Array(repeating: 0, count: count)
             }
-            self.ids.reserveCapacity(items.count)
+            self.trustedPrefix = trusted
+            rowCount = items.count
+            rowSpacing = spacing
+            if !trusted { ids.reserveCapacity(items.count) }
             for i in start..<items.count {
-                self.ids.append(items[i].id)
+                if !trusted { ids.append(items[i].id) }
                 // Give each column a real cell before balancing later rows.
                 var target = i < count ? i : 0
                 if i >= count {
@@ -86,6 +93,7 @@ struct MasonryColumns<Item: TimelineEntry, Cell: View>: View where Item.ID: Equa
     var threadRoots: Set<String>? = nil
     /// Only callers with immutable rows and a fresh ID on reset can reuse a prefix.
     var appendScope: UUID? = nil
+    var trustedPrefix = false
     // A profile owns the placement across section switches, never the card views.
     var packing: MasonryDistributeCache<Item>? = nil
     var preloadEnabled = true
@@ -119,7 +127,7 @@ struct MasonryColumns<Item: TimelineEntry, Cell: View>: View where Item.ID: Equa
         let colWidth = max(0, Self.columnWidth(containerWidth: containerWidth, columns: count))
         let width = PostCardView.mediaWidth(column: colWidth, mode: mode)
         let cols = (packing ?? localPacking).pack(items, columns: count, width: colWidth,
-            mode: mode, textOnly: settings.textOnly, typeSize: typeSize, appendScope: appendScope,
+            mode: mode, textOnly: settings.textOnly, typeSize: typeSize, appendScope: appendScope, trustedPrefix: trustedPrefix,
             spacing: Self.spacing, estimatedHeight: estimatedHeight)
         HStack(alignment: .top, spacing: spacing) {
             ForEach(0..<cols.count, id: \.self) { c in
@@ -175,6 +183,7 @@ struct MasonryGrid<Item: TimelineEntry, Cell: View>: View {
     let onReachEnd: () -> Void
     var threadRoots: Set<String>? = nil
     var appendScope: UUID? = nil
+    var trustedPrefix = false
     var backdrop: PostSurface = .backdrop
     var viewSettings: Binding<Bool> = .constant(false)
     /// Inset both the first row and native refresh control beneath floating controls.
@@ -197,7 +206,7 @@ struct MasonryGrid<Item: TimelineEntry, Cell: View>: View {
                                    estimatedHeight: estimatedHeight,
                                    onReachEnd: onReachEnd,
                                    threadRoots: threadRoots,
-                                   appendScope: appendScope,
+                                   appendScope: appendScope, trustedPrefix: trustedPrefix,
                                    cell: cell)
                         .padding(.bottom, 24)
                         .id("masonry-top")
