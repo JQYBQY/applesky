@@ -29,10 +29,12 @@ Full parity map with artsky: [docs/FEATURES.md](docs/FEATURES.md). Highlights:
 - **Double tap to like** — on feed cards, on Flow pages, and on comments in a thread. The heart pops right where you tapped.
 - **Video player** — scrub line, playback speed, mute, Picture in Picture and full screen, used in the
   post detail, Flow and the lightbox.
-- **Multi-image posts show every image** in the feed card, stacked, instead of one plus a badge.
-- **Instagram-style bottom bar** — Home, Search, New post, Notifications (with an unread badge)
-  and your Profile. Profiles have Home's eye button too, for cards, post type and SFW / Blurred / NSFW (Text and Replies always show, whatever the post type is set to). Messages, boards and settings stay behind the account button. Tapping
-  Home again scrolls to the top.
+- **Multi-image posts** stack in the feed. In Forum, swipe through the photos horizontally.
+- **Bottom bar** — Home, Search, New post, Messages and Profile. The Notifications bell is at
+  the top right of Home. Messages and Notifications each show their own unread count.
+  Tapping Home again scrolls to the top.
+- **Profiles** keep Follow beside the menu for accounts you can follow. The eye button controls
+  cards, post type and SFW / Blurred / NSFW (Text and Replies always show).
 - **Swipe left on a post for its author** — on a post screen and in Flow. On a
   profile, sideways swipes move between its sections (right from the first goes back).
 - **Artboards** — `app.purplesky.collection` records, byte-compatible with artsky: create, rename,

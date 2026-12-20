@@ -1,8 +1,7 @@
 import SwiftUI
 
 /// Toolbar button showing the signed-in account's avatar (a generic glyph when
-/// logged out). Opens `AccountPanel`. The unread count used to ride on this avatar; it's on
-/// the Notifications tab in the bottom bar now.
+/// logged out). Opens the account panel. The Home bell shows unread notifications.
 struct AccountToolbarButton: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router

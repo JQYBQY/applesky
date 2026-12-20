@@ -21,9 +21,6 @@ struct FeedScreen: View {
     @State private var scrollToTop = 0
     /// False for the jump that hiding read posts makes.
     @State private var scrollToTopAnimated = true
-    @State private var unreadMessages = 0
-
-    @Environment(\.scenePhase) private var scenePhase
 
     private let controlHeight: CGFloat = 40
 
@@ -85,14 +82,6 @@ struct FeedScreen: View {
         }
         .task(id: session.active?.did) {
             await store.loadSavedFeeds()
-        }
-        .task(id: session.active?.did) { await loadUnreadMessages() }
-        // Coming back from anywhere — messages included — is when the badge is worth rechecking.
-        .onChange(of: router.homePath.isEmpty) { _, atRoot in
-            if atRoot { Task { await loadUnreadMessages() } }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await loadUnreadMessages() } }
         }
         // Tapping Home again scrolls the feed back to the top. Hiding read posts is the eye
         // button's job — a tab tap shouldn't quietly change what the feed contains.
@@ -208,28 +197,23 @@ struct FeedScreen: View {
 
                 Spacer(minLength: 0)
 
-                messagesButton
+                notificationsButton
             }
         }
     }
 
-    /// Straight into DMs, with whatever is waiting counted on the button.
-    private var messagesButton: some View {
-        messageControl.glassEffect(.regular.interactive(), in: .circle)
-    }
-
-    private var messageControl: some View {
-        Button {
-            guard session.isLoggedIn else { router.showingLogin = true; return }
-            router.push(.messages)
+    private var notificationsButton: some View {
+        let unread = session.notificationReads.badge
+        return Button {
+            router.push(.notifications)
         } label: {
-            Image(systemName: "paperplane")
+            Image(systemName: "bell")
                 .font(.title3)
                 .frame(width: controlHeight, height: controlHeight)
                 .contentShape(Circle())
                 .overlay(alignment: .topTrailing) {
-                    if unreadMessages > 0 {
-                        Text(unreadMessages > 9 ? "9+" : "\(unreadMessages)")
+                    if unread > 0 {
+                        Text(unread > 99 ? "99+" : "\(unread)")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 4)
@@ -240,16 +224,8 @@ struct FeedScreen: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(unreadMessages > 0 ? "Messages, \(unreadMessages) unread" : "Messages")
-    }
-
-    /// Unread conversations, requests included — refreshed when the account changes, when the
-    /// messages sheet closes, and when the app comes back to the foreground.
-    private func loadUnreadMessages() async {
-        guard session.isLoggedIn else { unreadMessages = 0; return }
-        let response = try? await session.withChatRetry { t in
-            try await BskyAPI.listConvos(t, readState: "unread")
-        }
-        unreadMessages = response?.convos.reduce(0) { $0 + ($1.unreadCount ?? 0) } ?? 0
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("Notifications")
+        .accessibilityValue(unread > 0 ? "\(unread) unread" : "")
     }
 }

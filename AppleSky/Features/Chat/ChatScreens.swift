@@ -231,7 +231,13 @@ struct ChatListScreen: View {
     private func leave(_ convo: ConvoView) async {
         working.insert(convo.id)
         defer { working.remove(convo.id) }
-        try? await session.withChatRetry { t in try await BskyAPI.leaveConvo(t, convoId: convo.id) }
+        do {
+            try await session.withChatRetry { t in try await BskyAPI.leaveConvo(t, convoId: convo.id) }
+            session.messageReadRevision += 1
+        } catch {
+            self.error = friendlyError(error)
+            return
+        }
         convos.remove(id: convo.id)
         if requests.isEmpty { inbox = .messages }
     }
@@ -413,7 +419,11 @@ struct ConvoScreen: View {
             guard scenePhase == .active else { return }
             await loadPeer()
             guard !Task.isCancelled, await load(), !Task.isCancelled else { return }
-            try? await session.withChatRetry { t in try await BskyAPI.updateRead(t, convoId: convoId) }
+            if (try? await session.withChatRetry({ t in
+                try await BskyAPI.updateRead(t, convoId: convoId)
+            })) != nil {
+                session.messageReadRevision += 1
+            }
             // Scene changes cancel the sleep and refresh immediately on return.
             var quietPolls = 0
             while !Task.isCancelled {

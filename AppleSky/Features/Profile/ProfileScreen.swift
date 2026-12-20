@@ -404,6 +404,12 @@ struct ProfileScreen: View {
         }
     }
 
+    private var quickFollowTarget: ProfileViewBasic? {
+        guard let viewer = session.active?.did, viewer == profileViewer,
+              let author = profile?.basic, interactions.canQuickFollow(author, viewer: viewer) else { return nil }
+        return author
+    }
+
     private func destination(width: CGFloat) -> some View {
         Group {
             if let p = displayedProfile, profile != nil || error == nil {
@@ -424,7 +430,21 @@ struct ProfileScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let profile {
-                ToolbarItem(placement: .primaryAction) {
+                if let author = quickFollowTarget, let viewer = profileViewer {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Follow") {
+                            Task { @MainActor in
+                                // A stale tap must never toggle an existing follow off.
+                                guard session.activeDid == viewer, quickFollowTarget?.did == author.did else { return }
+                                await interactions.toggleFollow(profile: author, session: session)
+                            }
+                        }
+                        .buttonStyle(.glassProminent)
+                        .accessibilityIdentifier("profile-toolbar-follow")
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         profileMenu(profile)
                     } label: {
@@ -689,7 +709,7 @@ struct ProfileScreen: View {
         case .home, .compose: router.homePath
         case .profile: router.profilePath
         case .search: router.searchPath
-        case .notifications: router.notificationsPath
+        case .messages: router.messagesPath
         }
         guard case let .profile(current, entry)? = path.last, current == actor,
               entry === arrival, entry == nil || opening != nil else { return nil }

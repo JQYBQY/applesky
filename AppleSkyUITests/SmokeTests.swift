@@ -16,15 +16,16 @@ final class SmokeTests: XCTestCase {
         app.launch()
     }
 
-    /// The bottom bar: Home, Search, New post, Notifications and Profile. Boards stays behind
+    /// The bottom bar: Home, Search, New post, Messages and Profile. Boards stays behind
     /// the account button.
     func testTabsExistAndSwitch() {
-        for tab in ["Home", "Search", "Notifications", "Profile"] {
-            let button = app.buttons[tab].firstMatch
+        for tab in ["Home", "Search", "Messages", "Profile"] {
+            let button = app.tabBars.firstMatch.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 10), "\(tab) tab missing")
             button.tap()
         }
         XCTAssertTrue(app.buttons["New post"].firstMatch.exists, "New post missing from the bottom bar")
+        XCTAssertFalse(app.tabBars.firstMatch.buttons["Notifications"].exists)
         XCTAssertFalse(app.buttons["Boards"].exists, "Boards should not be a tab")
     }
 
@@ -32,7 +33,7 @@ final class SmokeTests: XCTestCase {
         let bar = app.tabBars.firstMatch
         let profile = bar.buttons["Profile"]
         XCTAssertTrue(profile.waitForExistence(timeout: 10))
-        for name in ["Home", "Search", "Notifications"] {
+        for name in ["Home", "Search", "Messages"] {
             let previous = bar.buttons[name]
             previous.tap()
             profile.press(forDuration: 0.8)
@@ -124,18 +125,18 @@ final class SmokeTests: XCTestCase {
                        "- should lower it back to off")
     }
 
-    /// Home's header is Settings, the feed switcher and Messages; the account panel lives behind
+    /// Home's header is Settings, the feed switcher and Notifications; the account panel lives behind
     /// the Profile avatar button.
-    func testHomeHeaderHasSettingsAndMessages() {
+    func testHomeHeaderHasSettingsAndNotifications() {
         app.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 15),
                       "Settings should be the top-left button on Home")
-        XCTAssertTrue(app.buttons["Messages"].firstMatch.exists,
-                      "Messages should be the top-right button on Home")
+        XCTAssertTrue(app.buttons["Notifications"].firstMatch.exists,
+                      "Notifications should be the top-right button on Home")
         XCTAssertLessThan(app.buttons["Settings"].firstMatch.frame.midX, app.frame.width * 0.35,
                           "Settings belongs on the leading side")
-        XCTAssertGreaterThan(app.buttons["Messages"].firstMatch.frame.midX, app.frame.width * 0.65,
-                             "Messages belongs on the trailing side")
+        XCTAssertGreaterThan(app.buttons["Notifications"].firstMatch.frame.midX, app.frame.width * 0.65,
+                             "Notifications belongs on the trailing side")
     }
 
     func testHomePostsStartBelowFloatingButtonsAndReturnThere() {
@@ -146,9 +147,9 @@ final class SmokeTests: XCTestCase {
         }
         let settings = app.buttons["Settings"].firstMatch
         let feed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Feed:'")).firstMatch
-        let messages = app.buttons["Messages"].firstMatch
+        let notifications = app.buttons["Notifications"].firstMatch
         let first = cards.firstMatch.frame
-        let buttons = [settings, feed, messages]
+        let buttons = [settings, feed, notifications]
         let frames = buttons.map { $0.frame }
         let bottom = frames.map(\.maxY).max() ?? 0
         XCTAssertGreaterThanOrEqual(first.minY, bottom, "The first post must clear the controls")
@@ -172,7 +173,10 @@ final class SmokeTests: XCTestCase {
     }
 
     func testNotificationsHasNoAccountButton() {
-        app.tabBars.firstMatch.buttons["Notifications"].tap()
+        app.tabBars.firstMatch.buttons["Home"].tap()
+        let bell = app.buttons["Notifications"].firstMatch
+        XCTAssertTrue(bell.waitForExistence(timeout: 10))
+        bell.tap()
         XCTAssertTrue(app.buttons["Sign in"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Account"].firstMatch.exists)
     }

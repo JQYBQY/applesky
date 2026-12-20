@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Root tabs along an Instagram-style bottom bar: Home, Search, New post, Notifications and
+/// Root tabs along an Instagram-style bottom bar: Home, Search, New post, Messages and
 /// your Profile. It's the system tab bar, so every screen — pushed ones included — insets its
-/// content above it for free. Messages, boards and settings stay behind the avatar button.
+/// content above it for free. The Notifications bell lives on Home.
 struct RootView: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -10,7 +10,8 @@ struct RootView: View {
     /// iPad and a phone in landscape get a sidebar; a portrait phone gets the bottom bar.
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
-    @State private var notificationVisit = 0
+    @State private var messageBadge: (viewer: String, count: Int)?
+    @State private var messageRequest = 0
     /// The signed-in account's picture, cut to a circle for the Profile tab.
     @State private var profileTabAvatar: UIImage?
 
@@ -48,15 +49,7 @@ struct RootView: View {
             // A tap can resume a still-mounted tab with an old filter.
             session.notificationReads.clearBadge()
             ActivityAlerts.shared.clearNotification()
-            router.notificationFilter = nil
-            notificationVisit += 1
-            if horizontalSizeClass == .regular {
-                router.sidebar = .notifications
-                router.homePath.removeAll()
-            } else {
-                router.notificationsPath.removeAll()
-                router.tab = .notifications
-            }
+            router.openNotificationAlert(wide: horizontalSizeClass == .regular)
         }
         .task {
             if ProcessInfo.processInfo.arguments.contains("--uitest-browser") {
@@ -81,10 +74,6 @@ struct RootView: View {
                 return
             }
             if tapped == router.tab, tapped == .home { router.homeRetapSignal += 1 }
-            // Leaving Notifications is when they've just been marked seen — clear the badge.
-            if router.tab == .notifications, tapped != .notifications {
-                Task { await refreshUnread() }
-            }
             router.tab = tapped
         }
     }
@@ -133,8 +122,8 @@ struct RootView: View {
         switch router.sidebar ?? .home {
         case .home: HomePager().id(session.active?.did)
         case .search: SearchScreen()
-        case .notifications: NotificationsScreen().id(notificationVisit)
-        case .messages: ChatListScreen()
+        case .notifications: NotificationsScreen().id(router.notificationVisit)
+        case .messages: ChatListScreen().id(session.activeDid)
         case .boards: BoardsScreen(actor: nil)
         case .savedThreads: SavedThreadsScreen()
         case .lists: ListsScreen(actor: session.activeDid ?? "")
@@ -158,10 +147,12 @@ struct RootView: View {
                 // Never shown: choosing this tab opens the composer instead (`tabSelection`).
                 Color.clear
             }
-            Tab("Notifications", systemImage: "bell", value: AppTab.notifications) {
-                stack($router.notificationsPath, rootItem: .notifications) { NotificationsScreen().id(notificationVisit) }
+            Tab("Messages", systemImage: "paperplane", value: AppTab.messages) {
+                stack($router.messagesPath, rootItem: .messages) {
+                    ChatListScreen().id(session.activeDid)
+                }
             }
-            .badge(session.notificationReads.badge)
+            .badge(messageBadge?.viewer == session.activeDid ? (messageBadge?.count ?? 0) : 0)
             Tab(value: AppTab.profile) {
                 stack($router.profilePath, rootItem: .profile) {
                     profileRoot
@@ -190,9 +181,15 @@ struct RootView: View {
         .task(id: session.active?.avatar) {
             profileTabAvatar = await Self.tabAvatar(from: session.active?.avatar)
         }
-        .task(id: session.generation) { await refreshUnread() }
+        .task(id: session.generation) { await refreshBadges() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await refreshUnread() } }
+            if phase == .active { Task { await refreshBadges() } }
+        }
+        .onChange(of: router.homePath.contains(.notifications)) { _, showing in
+            if !showing { Task { await refreshUnread() } }
+        }
+        .onChange(of: session.messageReadRevision) {
+            Task { await refreshUnreadMessages() }
         }
     }
 
@@ -241,8 +238,22 @@ struct RootView: View {
         }
     }
 
-    /// The Notifications badge. Refreshed when the account changes, when the app comes back
-    /// to the foreground, and when you leave the Notifications tab (which marks them seen).
+    private func refreshBadges() async {
+        async let notifications: Void = refreshUnread()
+        await refreshUnreadMessages()
+        await notifications
+    }
+
+    private func refreshUnreadMessages() async {
+        messageRequest += 1
+        let request = messageRequest
+        guard let viewer = session.active?.did else { messageBadge = nil; return }
+        guard let page = try? await session.withChatRetry({ t in
+            try await BskyAPI.listConvos(t, readState: "unread")
+        }), !Task.isCancelled, viewer == session.activeDid, request == messageRequest else { return }
+        messageBadge = (viewer, page.convos.reduce(0) { $0 + ($1.unreadCount ?? 0) })
+    }
+
     private func refreshUnread() async {
         guard let viewer = session.activeDid else { return }
         let version = session.notificationReads.revision

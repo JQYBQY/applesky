@@ -2,9 +2,9 @@ import Foundation
 
 /// The bottom bar, left to right. `compose` is a button that lives in the bar: tapping it
 /// opens the composer over whatever tab you're on, and it never becomes the selected tab.
-/// Messages, boards and settings stay behind the account button.
+/// Notifications open from the bell on Home.
 enum AppTab: String, Codable {
-    case home, search, compose, notifications, profile
+    case home, search, compose, messages, profile
 }
 
 /// Physical page order. Preserve old raw values in navigation snapshots.
@@ -113,7 +113,7 @@ struct NavigationResume: Codable, Equatable {
     let pane: HomePane
     let feedItem: String?
     let flowItem: String?
-    let screens: [SavedScreen]
+    private(set) var screens: [SavedScreen]
     struct ProfileSection: Codable, Equatable {
         let actor: String
         let section: String
@@ -142,9 +142,21 @@ struct NavigationResume: Codable, Equatable {
     }
 
     static func load(viewer: String?, from url: URL = file) -> Self? {
-        guard let data = try? Data(contentsOf: url),
-              let saved = try? JSONDecoder().decode(Self.self, from: data),
-              saved.viewer == viewer, saved.tab != .compose, saved.screens.count <= 12 else { return nil }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        if let saved = try? decoder.decode(Self.self, from: data) {
+            guard saved.viewer == viewer, saved.tab != .compose, saved.screens.count <= 12 else { return nil }
+            return saved
+        }
+        // Older versions saved Notifications as a tab. Keep its filter and
+        // drill-down screens, with the bell's destination at the bottom.
+        guard var old = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              old["tab"] as? String == "notifications" else { return nil }
+        old["tab"] = AppTab.home.rawValue
+        guard let migrated = try? JSONSerialization.data(withJSONObject: old),
+              var saved = try? decoder.decode(Self.self, from: migrated),
+              saved.viewer == viewer, saved.screens.count <= 12 else { return nil }
+        saved.screens = [.notifications] + saved.screens.suffix(11)
         return saved
     }
 

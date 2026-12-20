@@ -82,21 +82,63 @@ struct NavigationResumeTests {
         let author = ProfileViewBasic(did: "did:plc:artist", handle: "artist.example")
         let source = PostView(uri: uri, cid: "cid", author: author, record: PostRecord(text: "Do not persist this text"))
         router.browserRequest = BrowserRequest(url: URL(string: "https://private.example/?sensitive")!, post: source)
-        router.tab = .notifications
-        router.notificationsPath = [.linkPosts(url: "https://private.example/"), .post(uri: uri)]
+        router.tab = .messages
+        router.messagesPath = [.linkPosts(url: "https://private.example/"), .post(uri: uri)]
         let saved = router.location(wide: false)
         #expect(saved.screens == [.post(uri)])
         let json = String(decoding: try JSONEncoder().encode(saved), as: UTF8.self)
         #expect(!json.contains("private.example") && !json.contains("persist this text"))
-        router.notificationsPath = []
+        router.messagesPath = []
         #expect(router.location(wide: false).screens == [.post(uri)])
+    }
+
+    @Test func messageTabKeepsItsConversationWhenAnAlertOpens() throws {
+        let router = Router()
+        router.tab = .messages
+        let chat = Destination.convo(id: "abc", title: "Private title")
+        router.push(chat)
+        #expect(!router.currentPathIsEmpty)
+        let saved = router.location(wide: false)
+        #expect(saved.tab == .messages && saved.screens == [.convo("abc")])
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        saved.save(to: url)
+        let restored = Router()
+        restored.restore(for: nil, from: url)
+        #expect(restored.tab == .messages)
+        #expect(restored.messagesPath == [.convo(id: "abc", title: "Messages")])
+        router.notificationFilter = "mentions"
+        router.openNotificationAlert(wide: false)
+        #expect(router.tab == .home && router.homePath == [.notifications])
+        #expect(router.notificationFilter == nil && router.messagesPath == [chat])
+        router.push(.post(uri: uri))
+        router.openNotificationAlert(wide: false)
+        #expect(router.homePath == [.notifications] && router.notificationVisit == 2)
+        router.openNotificationAlert(wide: true)
+        #expect(router.sidebar == .notifications && router.homePath.isEmpty)
+    }
+
+    @Test func previousNotificationTabRestoresBehindTheHomeBell() throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var snapshot = NavigationResume(viewer: viewer, tab: .home, sidebar: .home, pane: .feed,
+                                        feedItem: nil, flowItem: nil, path: [.post(uri: uri)], browserPost: nil)
+        snapshot.notificationFilter = "mentions"
+        var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any])
+        legacy["tab"] = "notifications"
+        try JSONSerialization.data(withJSONObject: legacy).write(to: url)
+        let router = Router()
+        router.restore(for: viewer, from: url)
+        #expect(router.tab == .home && router.homePath == [.notifications, .post(uri: uri)])
+        #expect(router.messagesPath.isEmpty && router.notificationFilter == "mentions")
+        #expect(NavigationResume.load(viewer: nil, from: url) == nil)
     }
 
     @Test func filterAndSectionBelongToTheirOwnScreens() {
         let router = Router()
         router.notificationFilter = "subscribed"
         router.profileSection = .init(actor: "did:plc:a", section: "text")
-        router.tab = .notifications
+        router.push(.notifications)
         #expect(router.location(wide: false).notificationFilter == "subscribed")
         #expect(router.location(wide: false).profileSection == nil)
         router.tab = .home

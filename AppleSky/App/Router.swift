@@ -50,13 +50,30 @@ final class Router {
 
     var homePath: [Destination] = []
     var searchPath: [Destination] = []
-    var notificationsPath: [Destination] = []
+    var messagesPath: [Destination] = []
     var profilePath: [Destination] = []
 
     private(set) var viewer: String?
     var profileSection: NavigationResume.ProfileSection?
     @ObservationIgnored var pendingProfileSection: NavigationResume.ProfileSection?
     var notificationFilter: String?
+    private(set) var notificationVisit = 0
+
+    func openNotificationAlert(wide: Bool) {
+        notificationFilter = nil
+        notificationVisit += 1
+        if wide {
+            sidebar = .notifications
+            homePath.removeAll()
+        } else {
+            tab = .home
+            if let existing = homePath.firstIndex(of: .notifications) {
+                homePath = Array(homePath[...existing])
+            } else {
+                push(.notifications)
+            }
+        }
+    }
 
     /// Only the window router restores state. Sheets create their own empty routers.
     func restore(for did: String?, from url: URL = NavigationResume.file) {
@@ -77,7 +94,7 @@ final class Router {
         case .home, .compose: homePath = path
         case .search: searchPath = path
         case .profile: profilePath = path
-        case .notifications: notificationsPath = path
+        case .messages: messagesPath = path
         }
     }
 
@@ -87,7 +104,7 @@ final class Router {
         case .home, .compose: homePath
         case .search: searchPath
         case .profile: profilePath
-        case .notifications: notificationsPath
+        case .messages: messagesPath
         }
         var result = NavigationResume(viewer: viewer, tab: selected, sidebar: sidebar ?? .home,
                                       pane: homePane, feedItem: feedItem, flowItem: flowItem,
@@ -97,7 +114,7 @@ final class Router {
             ((wide ? sidebar == .profile : selected == .profile) && profileSection.actor == viewer) {
             result.profileSection = profileSection
         }
-        if (wide ? sidebar == .notifications : selected == .notifications) || result.screens.contains(.notifications) {
+        if (wide && sidebar == .notifications) || result.screens.contains(.notifications) {
             result.notificationFilter = notificationFilter
         }
         return result
@@ -116,7 +133,7 @@ final class Router {
         sidebar = .home
         homePath = []
         searchPath = []
-        notificationsPath = []
+        messagesPath = []
         profilePath = []
         browserRequest = nil
         homePane = .feed
@@ -159,7 +176,7 @@ final class Router {
         // `compose` is never actually selected; it shares Home's stack for completeness.
         case .home, .compose: homePath.isEmpty
         case .search: searchPath.isEmpty
-        case .notifications: notificationsPath.isEmpty
+        case .messages: messagesPath.isEmpty
         case .profile: profilePath.isEmpty
         }
     }
@@ -191,7 +208,7 @@ final class Router {
         switch tab {
         case .home, .compose: homePath.append(d)
         case .search: searchPath.append(d)
-        case .notifications: notificationsPath.append(d)
+        case .messages: messagesPath.append(d)
         case .profile: profilePath.append(d)
         }
     }
@@ -249,6 +266,7 @@ final class Router {
 
 /// Shared destination mapping used by every tab's NavigationStack.
 struct DestinationView: View {
+    @Environment(Router.self) private var router
     let destination: Destination
 
     var body: some View {
@@ -272,7 +290,7 @@ struct DestinationView: View {
         case .messages: ChatListScreen()
         case .savedThreads: SavedThreadsScreen()
         case .forumTopic(let uri): ForumDiscussion(uri: uri)
-        case .notifications: NotificationsScreen(pushed: true)
+        case .notifications: NotificationsScreen(pushed: true).id(router.notificationVisit)
         case .newPostNotifications: NewPostNotificationsScreen()
         case .settings: SettingsScreen()
         case .moderationSettings: ModerationSettingsScreen()

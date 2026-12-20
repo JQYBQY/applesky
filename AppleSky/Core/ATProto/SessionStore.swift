@@ -299,6 +299,8 @@ final class SessionStore {
     private(set) var activeDid: String? = nil
     private(set) var forum: ForumWatch? = nil
     var notificationReads = NotificationReads()
+    // Conversations can be opened from profiles and sheets as well as the inbox.
+    var messageReadRevision = 0
 
     func viewedSubscription(_ uri: String) {
         // Most scrolled posts have no alert. Avoid invalidating the inbox for them.
