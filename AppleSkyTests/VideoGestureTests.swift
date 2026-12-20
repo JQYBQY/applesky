@@ -134,6 +134,50 @@ struct VideoGestureTests {
         #expect(!item.outputs.contains { $0 is AVPlayerItemVideoOutput })
     }
 
+    @MainActor @Test func emptyFriendActivityExpiresAndRespectsChanges() {
+        let cache = EmptyFriendActivity()
+        let now = ContinuousClock.now
+        func key(_ likes: Int = 2, generation: Int = 1) -> EmptyFriendActivity.Key {
+            .init(uri: "one", cid: "a", likes: likes, reposts: 0, generation: generation)
+        }
+        cache.record(key(), now: now)
+        #expect(cache.contains(key(), now: now + .seconds(29)))
+        #expect(!cache.contains(key(), now: now + .seconds(30)))
+        #expect(!cache.contains(key(3), now: now))
+        #expect(!cache.contains(key(generation: 2), now: now))
+    }
+
+    @MainActor @Test func switchingAppsKeepsTheReelClockAndPauseIntent() async throws {
+        let url = try silentClip()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let video = VideoPlayback(activateAudio: {})
+        defer { video.unloadFlowVideo() }
+        video.suspendReel()
+        #expect(!video.hasAllocatedPlayer)
+        video.load(url: url, autoplay: true, reelCaptions: true)
+        let item = try #require(video.player.currentItem)
+        for _ in 0..<100 where video.duration == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(video.duration > 0)
+        video.beginScrub()
+        video.scrub(to: 2)
+        video.suspendReel()
+        #expect(!video.scrubbing && !video.playing && !video.pausedByUser)
+        #expect(video.fraction > 0 && video.fraction < 1)
+        video.load(url: url, autoplay: true, reelCaptions: true)
+        #expect(video.player.currentItem === item)
+        #expect(video.playing)
+        video.pause()
+        let progress = video.fraction
+        video.suspendReel()
+        video.load(url: url, autoplay: true, reelCaptions: true)
+        #expect(!video.playing && video.pausedByUser)
+        #expect(video.fraction == progress)
+        video.unloadFlowVideo()
+        #expect(!video.hasAllocatedPlayer && video.fraction == progress)
+    }
+
     @Test func friendActivitySkipsOnlyKnownEmptyPages() {
         #expect(!FriendEngagements.needsPage(count: 0))
         #expect(FriendEngagements.needsPage(count: nil))

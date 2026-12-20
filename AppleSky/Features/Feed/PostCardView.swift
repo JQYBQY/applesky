@@ -64,79 +64,21 @@ struct PostCardView: View {
     /// Share Home's palette without enabling Home's read tracking.
     var profileCard = false
 
-    @Environment(SessionStore.self) private var session
-    @Environment(\.profileVideos) private var profileVideos
-    @Environment(AppSettings.self) private var settings
-    @Environment(Router.self) private var router
-    @State private var interactions = InteractionStore.shared
-    @State private var revealed = false
-    /// Was on screen at some point; scrolling it off again is reading it.
-    @State private var wasOnScreen = false
-    @State private var readHere = false
-    @State private var lightbox: LightboxSelection?
-    @State private var zoomFrame = PostZoomFrame()
-    @Environment(\.zoomNamespace) private var cardNamespace
-    @Namespace private var videoZoom
-    @State private var commentsFor: PostView?
-    @State private var artPage: Int? = 0
-    private var usesArtLayout: Bool { settings.cardView == .artOnly }
-
-    private var post: PostView { interactions.currentVersion(of: item.post) }
-    @State private var mediaCache = PostMediaCache()
-    private var media: PostMedia? { settings.textOnly ? nil : mediaCache.media(for: post) }
-    private var displayedText: String { post.displayText(textOnly: settings.textOnly) }
-    private var isNsfw: Bool { ContentLabels.isNsfw(post) }
-    private var blurred: Bool { settings.nsfw == .blurred && isNsfw && !revealed }
-    private var quoted: EmbedRecordView? { post.embed?.quotedRecord }
-    /// Liked posts wear a pink outline instead of carrying a heart button.
-    private var isLiked: Bool { interactions.likeUri(for: post) != nil }
-    @Environment(\.colorScheme) private var scheme
-    /// Never apply opacity to an entire card, including its media and controls.
-    private var cardFill: PostSurface {
-        guard tracksRead || profileCard else { return .preview }
-        return isRead ? .readCard : .homePreview
-    }
-    /// Only the background changes shade when a post has been read.
-    private var isRead: Bool { tracksRead && (readHere || settings.hasSeen(item.post.uri)) }
-
     /// Media is stacked with no gap — a multi-image post shouldn't show the card through
     /// the cracks between pictures.
-    private static let mediaSpacing: CGFloat = 0
+    fileprivate static let mediaSpacing: CGFloat = 0
     /// One-column list: avatar in its own column, content (text, then media) to the right.
-    private static let listAvatar: CGFloat = 44
-    private static let listAvatarGap: CGFloat = 10
-    private static let listHPad: CGFloat = 16
-    private static let listMediaRadius: CGFloat = 12
-
-    private var listContentWidth: CGFloat { Self.mediaWidth(column: width, mode: .oneColumn) }
+    fileprivate static let listAvatar: CGFloat = 44
+    fileprivate static let listAvatarGap: CGFloat = 10
+    fileprivate static let listHPad: CGFloat = 16
+    fileprivate static let listMediaRadius: CGFloat = 12
 
     static func mediaWidth(column: CGFloat, mode: CardViewMode) -> CGFloat {
         guard mode == .oneColumn, column >= 280 else { return column }
         return max(80, column - listHPad * 2 - listAvatar - listAvatarGap)
     }
 
-    /// One-column is a list only when the cell is actually full-width. A half-width
-    /// search cell stays a masonry card so the row doesn't get squeezed in two.
-    private var usesListLayout: Bool { settings.cardView == .oneColumn && width >= 280 }
-    @Environment(\.loadedThreadRoots) private var threadRoots
-    private var thread: FeedThreadContext? { item.threadContext(roots: threadRoots) }
-
-    @ViewBuilder
-    private var threadLink: some View {
-        if let thread {
-            Button {
-                if let uri = thread.parentURI { router.push(.post(uri: uri)) }
-                else { openPost() }
-            } label: {
-                FeedThreadLabel(context: thread)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private var isReply: Bool { item.reply?.parent != nil || post.record?.reply != nil }
-
-    private static func height(aspect: Double, width: CGFloat) -> CGFloat {
+    fileprivate static func height(aspect: Double, width: CGFloat) -> CGFloat {
         width / max(0.4, min(aspect, 2.5))
     }
 
@@ -194,7 +136,7 @@ struct PostCardView: View {
     /// One-column list estimate: header + text + full-width stacked media + action row.
     /// Unused for balancing — there's only one column — but Search and boards still pass it through.
     @MainActor
-    private static func listEstimatedHeight(item: FeedViewPost, width: CGFloat, textScale: CGFloat) -> CGFloat {
+    fileprivate static func listEstimatedHeight(item: FeedViewPost, width: CGFloat, textScale: CGFloat) -> CGFloat {
         let contentWidth = max(80, width - listHPad * 2 - listAvatar - listAvatarGap)
         var h: CGFloat = (12 + 28 + 8) * textScale
         let textLen = min(item.post.text.count, 280)
@@ -223,6 +165,80 @@ struct PostCardView: View {
         }
         return count > 1 ? "\(position): \(alt)" : alt
     }
+
+    var body: some View {
+        RenderedPostCard(item: InteractionStore.shared.currentRow(item), width: width,
+                         visible: visible, feedSource: feedSource, tracksRead: tracksRead,
+                         profilePreview: profilePreview, profileCard: profileCard)
+    }
+}
+
+private struct RenderedPostCard: View {
+    let item: FeedViewPost
+    let width: CGFloat
+    let visible: VisibleCards?
+    let feedSource: FeedSource?
+    let tracksRead: Bool
+    let profilePreview: Bool
+    let profileCard: Bool
+
+    @Environment(SessionStore.self) private var session
+    @Environment(\.profileVideos) private var profileVideos
+    @Environment(AppSettings.self) private var settings
+    @Environment(Router.self) private var router
+    @State private var interactions = InteractionStore.shared
+    @State private var revealed = false
+    /// Was on screen at some point; scrolling it off again is reading it.
+    @State private var wasOnScreen = false
+    @State private var readHere = false
+    @State private var lightbox: LightboxSelection?
+    @State private var zoomFrame = PostZoomFrame()
+    @Environment(\.zoomNamespace) private var cardNamespace
+    @Namespace private var videoZoom
+    @State private var commentsFor: PostView?
+    @State private var artPage: Int? = 0
+    private var usesArtLayout: Bool { settings.cardView == .artOnly }
+
+    private var post: PostView { item.post }
+    @State private var mediaCache = PostMediaCache()
+    private var media: PostMedia? { settings.textOnly ? nil : mediaCache.media(for: post) }
+    private var displayedText: String { post.displayText(textOnly: settings.textOnly) }
+    private var isNsfw: Bool { ContentLabels.isNsfw(post) }
+    private var blurred: Bool { settings.nsfw == .blurred && isNsfw && !revealed }
+    private var quoted: EmbedRecordView? { post.embed?.quotedRecord }
+    /// Liked posts wear a pink outline instead of carrying a heart button.
+    private var isLiked: Bool { interactions.likeUri(for: post) != nil }
+    @Environment(\.colorScheme) private var scheme
+    /// Never apply opacity to an entire card, including its media and controls.
+    private var cardFill: PostSurface {
+        guard tracksRead || profileCard else { return .preview }
+        return isRead ? .readCard : .homePreview
+    }
+    /// Only the background changes shade when a post has been read.
+    private var isRead: Bool { tracksRead && (readHere || settings.hasSeen(item.post.uri)) }
+
+    private var listContentWidth: CGFloat { PostCardView.mediaWidth(column: width, mode: .oneColumn) }
+
+    /// One-column is a list only when the cell is actually full-width. A half-width
+    /// search cell stays a masonry card so the row doesn't get squeezed in two.
+    private var usesListLayout: Bool { settings.cardView == .oneColumn && width >= 280 }
+    @Environment(\.loadedThreadRoots) private var threadRoots
+    private var thread: FeedThreadContext? { item.threadContext(roots: threadRoots) }
+
+    @ViewBuilder
+    private var threadLink: some View {
+        if let thread {
+            Button {
+                if let uri = thread.parentURI { router.push(.post(uri: uri)) }
+                else { openPost() }
+            } label: {
+                FeedThreadLabel(context: thread)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var isReply: Bool { item.reply?.parent != nil || post.record?.reply != nil }
 
     /// What VoiceOver reads for the whole card, in the order a sighted reader takes it in.
     private var accessibilitySummary: String {
@@ -534,12 +550,10 @@ struct PostCardView: View {
             if image.isVideo && !profilePreview {
                 FeedVideoView(item: image, width: width, blurred: blurred, profileCard: profileCard)
             } else {
-                ZStack {
-                    CachedImage(url: image.thumbURL ?? image.fullURL, targetWidth: width, contentMode: .fit)
-                    if !blurred, let url = image.fullURL, url != image.thumbURL {
-                        CachedImage(url: url, targetWidth: width * 2, contentMode: .fit, showsPlaceholder: false)
-                    }
-                }
+                let selected = index == ArtFeedLayout.page(artPage ?? 0, count: count)
+                ProgressivePhoto(preview: image.thumbURL ?? image.fullURL, width: width,
+                                 full: selected && !blurred && image.fullURL != image.thumbURL ? image.fullURL : nil,
+                                 fullWidth: width * 2)
             }
         }
         .frame(width: width, height: height)
@@ -549,7 +563,7 @@ struct PostCardView: View {
         .onTapGesture { openPreview(image, at: index) }
         .doubleTapToLike(post, enabled: !blurred)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(image.isVideo ? (image.alt ?? "Video") : Self.imageLabel(image.alt, index: index, of: count))
+        .accessibilityLabel(image.isVideo ? (image.alt ?? "Video") : PostCardView.imageLabel(image.alt, index: index, of: count))
         .accessibilityAction { openPreview(image, at: index) }
         .accessibilityAction { openLightbox(start: index) }
         .accessibilityIdentifier("art-media")
@@ -605,15 +619,15 @@ struct PostCardView: View {
 
     private var listLabel: some View {
         VStack(alignment: .leading, spacing: 4) {
-            listContext.padding(.leading, Self.listAvatar + Self.listAvatarGap)
+            listContext.padding(.leading, PostCardView.listAvatar + PostCardView.listAvatarGap)
             listContent
         }
-        .padding(.horizontal, Self.listHPad)
+        .padding(.horizontal, PostCardView.listHPad)
         .padding(.top, 8)
     }
 
     private var listContent: some View {
-        HStack(alignment: .top, spacing: Self.listAvatarGap) {
+        HStack(alignment: .top, spacing: PostCardView.listAvatarGap) {
             // Stretches beside the media: tap the gutter under the avatar to open the
             // post — not the lightbox (media only owns taps on the picture itself).
             listAvatarColumn
@@ -676,7 +690,7 @@ struct PostCardView: View {
     /// full height of the row so a tap to the left of the media opens the post.
     private var listAvatarColumn: some View {
         VStack(spacing: 4) {
-            FollowableAvatar(author: post.author, size: Self.listAvatar) {
+            FollowableAvatar(author: post.author, size: PostCardView.listAvatar) {
                 router.push(.profile(actor: post.author.did))
             }
 
@@ -699,7 +713,7 @@ struct PostCardView: View {
             .buttonStyle(.plain)
             .accessibilityHidden(true)
         }
-        .frame(width: Self.listAvatar)
+        .frame(width: PostCardView.listAvatar)
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
@@ -754,17 +768,17 @@ struct PostCardView: View {
     @ViewBuilder
     private func listMedia(_ media: PostMedia) -> some View {
         let w = listContentWidth
-        VStack(spacing: Self.mediaSpacing) {
+        VStack(spacing: PostCardView.mediaSpacing) {
             ForEach(media.items.enumerated(), id: \.offset) { i, item in
                 listMediaButton(item, index: i, of: media.items.count,
                                 width: w,
-                                height: Self.height(aspect: item.aspect, width: w))
+                                height: PostCardView.height(aspect: item.aspect, width: w))
             }
         }
         .frame(width: w)
         .blur(radius: blurred ? 24 : 0)
-        .clipShape(RoundedRectangle(cornerRadius: Self.listMediaRadius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Self.listMediaRadius, style: .continuous)
+        .clipShape(RoundedRectangle(cornerRadius: PostCardView.listMediaRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PostCardView.listMediaRadius, style: .continuous)
             .strokeBorder(.separator.opacity(0.5), lineWidth: 0.5))
         .overlay {
             if blurred {
@@ -802,7 +816,7 @@ struct PostCardView: View {
                 FeedVideoView(item: item, width: width, blurred: blurred, profileCard: profileCard)
             } else {
                 CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: width)
-                    .accessibilityLabel(Self.imageLabel(item.alt, index: index, of: count))
+                    .accessibilityLabel(PostCardView.imageLabel(item.alt, index: index, of: count))
             }
         }
         .frame(width: width, height: height)
@@ -813,18 +827,18 @@ struct PostCardView: View {
     /// feed rather than one plus a badge.
     @ViewBuilder
     private func mediaView(_ media: PostMedia) -> some View {
-        VStack(spacing: Self.mediaSpacing) {
+        VStack(spacing: PostCardView.mediaSpacing) {
             ForEach(media.items.enumerated(), id: \.offset) { i, item in
                 Group {
                     if item.isVideo && !profilePreview {
                         FeedVideoView(item: item, width: width, blurred: blurred, profileCard: profileCard)
                     } else {
                         CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: width)
-                            .accessibilityLabel(Self.imageLabel(item.alt, index: i, of: media.items.count))
+                            .accessibilityLabel(PostCardView.imageLabel(item.alt, index: i, of: media.items.count))
                             .accessibilityIdentifier("masonry-image")
                     }
                 }
-                .frame(width: width, height: Self.height(aspect: item.aspect, width: width))
+                .frame(width: width, height: PostCardView.height(aspect: item.aspect, width: width))
                 .clipped()
                 .contentShape(Rectangle())
                 .feedPinch(item, blurred: blurred)
@@ -908,7 +922,7 @@ struct PostContextMenu: View {
             }
             let root = post.forumRoot
             let watched = session.forum?.contains(root) == true
-            Button(watched ? "Unwatch thread" : "Watch thread", systemImage: watched ? "bell.slash" : "bell") {
+            Button(watched ? "Unwatch thread" : "Watch thread", systemImage: WatchButton.symbol(watched: watched)) {
                 guard session.isLoggedIn, let watch = session.forum else {
                     beforeLogin(); router.showingLogin = true; return
                 }

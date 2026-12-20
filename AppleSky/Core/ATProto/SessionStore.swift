@@ -335,6 +335,7 @@ final class SessionStore {
     }
 
     let liveReplies = LiveReplies()
+    let emptyFriendActivity = EmptyFriendActivity()
     /// Bumped whenever auth state changes so dependent views can reload.
     private(set) var generation = 0
     /// Remembered accounts, most recent first. Each entry starts an OAuth flow.
@@ -695,5 +696,34 @@ final class SessionStore {
             guard active?.did == did, let t2 = chatTransport else { throw e }
             return try await op(t2)
         }
+    }
+}
+
+/// Returning to a Reel or canceling an app switch should not refetch
+/// 200 profiles just to find the same empty result. Never retain people,
+/// errors, or results from a different signed-in session.
+@MainActor
+final class EmptyFriendActivity {
+    struct Key: Hashable {
+        let uri, cid: String
+        let likes, reposts: Int?
+        let generation: Int
+    }
+
+    private var expires: [Key: ContinuousClock.Instant] = [:]
+
+    func contains(_ key: Key, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let deadline = expires[key] else { return false }
+        return now < deadline
+    }
+
+    func record(_ key: Key, now: ContinuousClock.Instant = .now) {
+        if expires.count >= 64 {
+            expires = expires.filter { $0.value > now && $0.key.generation == key.generation }
+            if expires.count >= 64, let first = expires.min(by: { $0.value < $1.value }) {
+                expires[first.key] = nil
+            }
+        }
+        expires[key] = now + .seconds(30)
     }
 }

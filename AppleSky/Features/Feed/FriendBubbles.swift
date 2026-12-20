@@ -27,11 +27,14 @@ enum FriendEngagements {
         let checkLikes = needsPage(count: post.likeCount)
         let checkReposts = needsPage(count: post.repostCount)
         guard checkLikes || checkReposts else { return [] }
+        let key = EmptyFriendActivity.Key(uri: uri, cid: post.cid, likes: post.likeCount,
+                                          reposts: post.repostCount, generation: session.generation)
+        guard !session.emptyFriendActivity.contains(key) else { return [] }
         async let likesPage = checkLikes ? try? session.withAuthRetry { t in try await BskyAPI.likes(t, uri: uri) } : nil
         async let repostsPage = checkReposts ? try? session.withAuthRetry { t in try await BskyAPI.repostedBy(t, uri: uri) } : nil
-        let likes = await likesPage?.likes ?? []
-        let reposts = await repostsPage?.repostedBy ?? []
-        guard !Task.isCancelled, session.activeDid == me else { return [] }
+        let likes = await likesPage?.likes
+        let reposts = await repostsPage?.repostedBy
+        guard !Task.isCancelled, session.activeDid == me, session.generation == key.generation else { return [] }
 
         var seen = Set<String>()
         var out: [FriendEngagement] = []
@@ -41,13 +44,16 @@ enum FriendEngagements {
             guard seen.insert(profile.did).inserted else { return }
             out.append(FriendEngagement(profile: profile, kind: kind))
         }
-        for like in likes {
+        for like in likes ?? [] {
             consider(like.actor, kind: .like)
             if out.count == limit { return out }
         }
-        for actor in reposts {
+        for actor in reposts ?? [] {
             consider(actor, kind: .repost)
             if out.count == limit { break }
+        }
+        if out.isEmpty, !checkLikes || likes != nil, !checkReposts || reposts != nil {
+            session.emptyFriendActivity.record(key)
         }
         return out
     }

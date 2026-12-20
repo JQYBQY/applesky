@@ -395,6 +395,10 @@ private struct ForumMedia: View {
 
 /// Private, account-local membership. Saving to a board is deliberately independent.
 struct WatchButton: View {
+    nonisolated static func symbol(watched: Bool) -> String {
+        watched ? "star.bubble.fill" : "star.bubble"
+    }
+
     let post: PostView
     var overMedia = false
     var timeline = false
@@ -413,11 +417,10 @@ struct WatchButton: View {
             watch.setWatched(!watch.contains(root), for: watch.ticket(root),
                              baseline: ForumActivity(reply: root, at: Date()))
         } label: {
-            Image(systemName: watched ? "bell.fill" : "bell")
+            Image(systemName: Self.symbol(watched: watched))
                 .font(.system(size: floating ? 20 : 17, weight: .medium))
                 .foregroundStyle(overMedia ? Color.white : (watched ? Color.accentColor : (floating ? .primary : .secondary)))
                 .frame(width: 34, height: timeline ? 30 : 34)
-                .background(Color.black.opacity(overMedia ? 0.58 : 0), in: Circle())
                 .frame(width: timeline ? 36 : 44, height: timeline ? 30 : 44).contentShape(Rectangle())
                 .padding(.vertical, timeline ? -3 : 0)
         }
@@ -729,8 +732,8 @@ private struct ForumPane: View {
                         }
                     }
                 } else if watch.isEmpty && !watch.storageError && !loading && !failed {
-                    ContentUnavailableView("No watched threads", systemImage: "bell",
-                        description: Text("Tap the bell on a post or reply to it. New replies move conversations to the top."))
+                    ContentUnavailableView("No watched threads", systemImage: WatchButton.symbol(watched: false),
+                        description: Text("Tap the starred bubble on a post or reply to it. New replies move conversations to the top."))
                 } else if rows.isEmpty && !loading && !failed && (unavailable.isEmpty || filter != .all || !query.isEmpty) && !watch.storageError {
                     Text(filter == .unread && query.isEmpty ? "You’re caught up" : "No matching threads").foregroundStyle(.secondary)
                 }

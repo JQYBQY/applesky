@@ -1,0 +1,230 @@
+import SwiftUI
+import UIKit
+
+/// Measure in window coordinates so scaling the post preview never moves the
+/// gesture's reference point. A reversal before lift cancels even a long pull.
+enum PostReturnMotion {
+    static func follows(_ velocity: CGPoint) -> Bool {
+        velocity.x > 0 && velocity.x > abs(velocity.y) * 1.35
+    }
+
+    static func transform(_ drag: CGPoint, width: CGFloat) -> CGAffineTransform {
+        let x = max(0, drag.x)
+        let scale = 1 - min(0.22, 0.29 * x / max(1, width))
+        return CGAffineTransform(translationX: x - (1 - scale) * width / 2, y: min(x, max(-x, drag.y)) * 0.35)
+            .scaledBy(x: scale, y: scale)
+    }
+
+    static func commits(distance: CGFloat, velocity: CGFloat, width: CGFloat) -> Bool {
+        guard width > 0, distance >= 18, velocity > -300 else { return false }
+        return distance + max(0, velocity) * 0.14 >= width * 0.32
+    }
+}
+
+/// A single snapshot at tap time gives the outgoing page something to
+/// reveal while SwiftUI keeps the previous screen off the navigation stack's
+/// visible hierarchy. No duplicate feed, AVPlayers or per-frame rendering.
+@MainActor
+final class PostReturnSource {
+    weak var previous: UIViewController?
+    let background: UIView
+    let target: CGRect
+    let size: CGSize
+
+    init?(card: UIView) {
+        guard !UIAccessibility.isReduceMotionEnabled, let previous = card.pushedController,
+              let nav = previous.navigationController, nav.topViewController === previous,
+              let host = nav.viewIfLoaded, host.window != nil,
+              let snapshot = host.snapshotView(afterScreenUpdates: false) else { return nil }
+        self.previous = previous
+        background = snapshot
+        background.frame = host.bounds
+        background.isUserInteractionEnabled = false
+        background.accessibilityElementsHidden = true
+        size = host.bounds.size
+        target = card.convert(card.bounds, to: host).intersection(host.bounds)
+    }
+}
+
+/// Keep native zoom for entry and Back. Only a rightward, one-finger
+/// drag on a card-originated post owns an interactive return.
+struct PostReturnGesture: UIViewControllerRepresentable {
+    let uri: String
+    let close: () -> Void
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.view.isUserInteractionEnabled = false
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.uri = uri
+        controller.close = close
+    }
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.uninstall()
+    }
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        var uri = ""
+        var close: (() -> Void)?
+        private weak var page: UIViewController?
+        private weak var pan: UIPanGestureRecognizer?
+        private var preview: PostReturnPreview?
+        private var settling = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard pan == nil, let page = view.pushedController,
+                  let source = PostZoomAnchors.shared.returns[uri],
+                  let previous = source.previous,
+                  page.navigationController?.viewControllers.dropLast().last === previous else { return }
+            self.page = page
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(dragged))
+            pan.maximumNumberOfTouches = 1
+            pan.delegate = self
+            page.view.addGestureRecognizer(pan)
+            self.pan = pan
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            uninstall()
+        }
+
+        func uninstall() {
+            if let pan { pan.view?.removeGestureRecognizer(pan) }
+            pan = nil
+            reset()
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard !settling, !UIAccessibility.isReduceMotionEnabled,
+                  !SwipeToPopExemptions.shared.contains(touch.location(in: nil)) else { return false }
+            var ancestor = touch.view
+            while let view = ancestor, view !== gesture.view {
+                if view is UITextField || (view as? UITextView)?.isEditable == true { return false }
+                if let scroll = view as? UIScrollView, scroll.isScrollEnabled,
+                   scroll.contentSize.width > scroll.bounds.width + 1,
+                   scroll.contentOffset.x > -scroll.adjustedContentInset.left + 1 { return false }
+                ancestor = view.superview
+            }
+            return true
+        }
+
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let pan, PostReturnMotion.follows(pan.velocity(in: nil)),
+                  let page, let nav = page.navigationController, nav.topViewController === page,
+                  nav.transitionCoordinator == nil, nav.presentedViewController == nil,
+                  let host = nav.viewIfLoaded, host.window != nil,
+                  let source = PostZoomAnchors.shared.returns[uri],
+                  let previous = source.previous, nav.viewControllers.dropLast().last === previous,
+                  source.size == host.bounds.size, !source.target.isEmpty else { return false }
+            // If a snapshot is unavailable, decline before winning the pan.
+            guard let post = host.snapshotView(afterScreenUpdates: false) else { return false }
+            preview = PostReturnPreview(background: source.background, post: post, target: source.target)
+            return true
+        }
+
+        // Let UIKit take over normally if this touch is not a return swipe.
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard let nav = page?.navigationController else { return false }
+            if other === nav.interactivePopGestureRecognizer ||
+                other === nav.interactiveContentPopGestureRecognizer { return true }
+            guard other is UIPanGestureRecognizer || other is UISwipeGestureRecognizer,
+                  let host = other.view, host === nav.view || host.isDescendant(of: nav.view),
+                  let pageView = page?.viewIfLoaded else {
+                return false
+            }
+            // A vertical list can begin its pan even for horizontal movement.
+            // Defer it only through the initial direction check. Leave galleries
+            // with horizontal travel and unrelated recognizers alone.
+            if let scroll = host as? UIScrollView, other === scroll.panGestureRecognizer {
+                return scroll.contentSize.width <= scroll.bounds.width + 1
+            }
+            return host === pageView || pageView.isDescendant(of: host)
+        }
+
+        @objc private func dragged(_ pan: UIPanGestureRecognizer) {
+            guard let preview, let page, let nav = page.navigationController,
+                  nav.topViewController === page, nav.transitionCoordinator == nil,
+                  nav.view.bounds.size == preview.bounds.size else { reset(); return }
+            let delta = pan.translation(in: nil)
+            switch pan.state {
+            case .began, .changed:
+                if pan.state == .began { nav.view.addSubview(preview) }
+                preview.follow(delta)
+            case .ended, .cancelled, .failed:
+                // No navigation writes until the finger is lifted and the
+                // preview has landed. Reversal and system cancellation are free.
+                let commit = pan.state == .ended && PostReturnMotion.commits(
+                    distance: delta.x, velocity: pan.velocity(in: nil).x, width: preview.bounds.width)
+                settling = true
+                UIView.animate(withDuration: commit ? 0.23 : 0.17, delay: 0,
+                               options: [.curveEaseOut, .beginFromCurrentState]) {
+                    preview.settle(commit: commit)
+                } completion: { [weak self, weak page, weak nav] finished in
+                    guard let self, self.preview === preview else { return }
+                    guard finished, commit, let page, let nav, nav.topViewController === page,
+                          nav.transitionCoordinator == nil, nav.presentedViewController == nil,
+                          nav.view.bounds.size == preview.bounds.size else { self.reset(); return }
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { self.close?() }
+                    // Dismantling normally removes it with the popped page.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                        if self?.preview === preview { self?.reset() }
+                    }
+                }
+            default: break
+            }
+        }
+
+        private func reset() {
+            preview?.removeFromSuperview()
+            preview = nil
+            settling = false
+        }
+    }
+}
+
+/// A disposable overlay. Neither the navigation stack, the live post, nor
+/// Home ever gets a transform or mask, even if a transition is interrupted.
+@MainActor
+final class PostReturnPreview: UIView {
+    private let post: UIView
+    private let target: CGRect
+
+    init(background: UIView, post: UIView, target: CGRect) {
+        self.post = post
+        self.target = target
+        super.init(frame: CGRect(origin: .zero, size: background.bounds.size))
+        accessibilityElementsHidden = true
+        backgroundColor = .systemBackground
+        background.frame = bounds
+        addSubview(background)
+        post.frame = bounds
+        post.clipsToBounds = true
+        post.layer.cornerCurve = .continuous
+        addSubview(post)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func follow(_ delta: CGPoint) {
+        post.transform = PostReturnMotion.transform(delta, width: bounds.width)
+        post.layer.cornerRadius = min(24, max(0, delta.x * 0.45))
+    }
+
+    func settle(commit: Bool) {
+        guard commit else { follow(.zero); return }
+        let scale = min(target.width / max(1, bounds.width), target.height / max(1, bounds.height))
+        post.layer.cornerRadius = 14 / max(scale, 0.001)
+        post.center = CGPoint(x: target.midX, y: target.midY)
+        post.transform = CGAffineTransform(scaleX: scale, y: scale)
+        post.alpha = 0
+    }
+}

@@ -146,6 +146,24 @@ struct FeedStoreTests {
         #expect(revived.updatingActivity(thread.created) === revived)
     }
 
+    @Test func renderedFeedRowsResolveOnlyTheirOwnMatchingRevision() {
+        let store = InteractionStore()
+        let row = makeItem("reel")
+        let changed = Mutex(false)
+        _ = withObservationTracking { store.currentRow(row) } onChange: { changed.withLock { $0 = true } }
+        store.confirmEdit(makeItem("different").post, replacing: row.post.cid)
+        #expect(!changed.withLock { $0 })
+        var revision = row.post
+        revision.cid = "edited"
+        store.confirmEdit(revision, replacing: row.post.cid)
+        #expect(changed.withLock { $0 })
+        #expect(store.currentRow(row).id == row.id)
+        #expect(store.currentRow(row).post.cid == "edited")
+        var newer = row
+        newer.post.cid = "latest"
+        #expect(store.currentRow(newer).post.cid == "latest")
+    }
+
     @Test func editChangesOnlyInvalidateObserversOfThatPost() {
         let store = InteractionStore()
         let a = makeItem("observed").post

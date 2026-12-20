@@ -40,7 +40,7 @@ struct LibraryView: View {
                     Button("Interests and projects", systemImage: "sparkles") { router.push(.library(.interests)) }
                     Button("Saved posts", systemImage: "bookmark") { router.push(.bookmarks) }
                     Button("Pins", systemImage: "rectangle.stack") { router.push(.boards) }
-                    Button("Watching", systemImage: "bell") { router.openForum(.watched) }
+                    Button("Watching", systemImage: WatchButton.symbol(watched: true)) { router.openForum(.watched) }
                 }
             }.navigationTitle("Private library")
         case .drafts:

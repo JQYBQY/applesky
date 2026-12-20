@@ -387,7 +387,7 @@ extension SidebarItem {
         case .notifications: "bell"
         case .messages: "bubble.left.and.bubble.right"
         case .boards: "rectangle.stack"
-        case .savedThreads: "bell"
+        case .savedThreads: WatchButton.symbol(watched: true)
         case .lists: "list.bullet.rectangle"
         case .profile: "person.crop.circle"
         case .settings: "gearshape"

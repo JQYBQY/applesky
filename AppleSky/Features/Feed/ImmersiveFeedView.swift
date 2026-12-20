@@ -49,8 +49,8 @@ struct ImmersiveFeedPane: View {
     /// The post on screen. The pager re-points this at whatever you were looking at in
     /// the feed each time you swipe over.
     @Binding var currentId: String?
-    /// False while this pane is off screen: no video playback out there.
-    let isActive: Bool
+    let isPresented: Bool
+    private var isActive: Bool { isPresented && scenePhase == .active }
     let primeFirstFrame: Bool
     /// True while the comments are open, so Home can hold its swiping and hide the tab bar —
     /// and set back to false by Home to close them when it moves away.
@@ -260,12 +260,13 @@ struct ImmersiveFeedPane: View {
         return ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
                 ForEach(pageItems) { item in
-                    ImmersivePostPage(item: item,
+                    ImmersivePostPage(item: interactions.currentRow(item),
                                       // Only the on-screen post — not every lazy neighbor — owns
                                       // players, friend fetches, and autoscroll. Fall back to the
                                       // first item until scrollPosition has a current id.
                                       isActive: isActive && item.id == selectedID
                                           && (!pagerMoving || item.id == playbackID),
+                                      suspended: isPresented && scenePhase != .active && item.id == selectedID,
                                       primeFirstFrame: primeFirstFrame && item.id == selectedID,
                                       bottomInset: bottomInset,
                                       compact: commentsFor?.uri == item.post.uri,
@@ -354,7 +355,7 @@ struct ImmersiveFeedPane: View {
         } ?? "Post 1")
     }
 
-    /// The watch bell stays opposite the back button.
+    /// Watch thread stays opposite the back button.
     @ViewBuilder
     private var topTrailingChrome: some View {
         HStack(spacing: 8) {
@@ -512,6 +513,7 @@ private struct ImmersivePostPage: View {
     /// True only for the post currently on screen *and* while Flow is the visible pane —
     /// neighbors in the lazy pager must not spin up players, network, or autoscroll timers.
     let isActive: Bool
+    let suspended: Bool
     let primeFirstFrame: Bool
     /// The pane's bottom safe area — the pager ignores it, the control bar does not.
     let bottomInset: CGFloat
@@ -562,7 +564,7 @@ private struct ImmersivePostPage: View {
     /// The player paints its black backing down to the top of the bottom bar.
     private var playerInset: CGFloat { bottomInset }
 
-    private var post: PostView { InteractionStore.shared.currentVersion(of: item.post) }
+    private var post: PostView { item.post }
     @State private var mediaCache = PostMediaCache()
     private var media: PostMedia? { settings.textOnly ? nil : mediaCache.media(for: post) }
     private var displayedText: String { post.displayText(textOnly: settings.textOnly) }
@@ -810,7 +812,7 @@ private struct ImmersivePostPage: View {
 
                 if first.isVideo, !blurred, let playlist = first.playlistURL {
                     // Pinching hides the page chrome without replacing the playing layer.
-                    MinimalVideoPlayer(url: playlist, aspect: first.aspect, playbackEnabled: isActive,
+                    MinimalVideoPlayer(url: playlist, aspect: first.aspect, playbackEnabled: isActive, suspended: suspended,
                                        primeFirstFrame: primeFirstFrame && ReelPreload.playlist(
                                            for: post, allowSensitive: settings.nsfw == .nsfw) == playlist,
                                        post: post, posterURL: first.thumbURL,
@@ -1021,12 +1023,8 @@ private struct ReelPhoto: View {
     let active: Bool
 
     var body: some View {
-        ZStack {
-            CachedImage(url: item.thumbURL ?? item.fullURL, targetWidth: width, contentMode: .fit)
-            if active, let full = item.fullURL ?? item.thumbURL {
-                CachedImage(url: full, targetWidth: width * 2, contentMode: .fit, showsPlaceholder: false)
-            }
-        }
+        ProgressivePhoto(preview: item.thumbURL ?? item.fullURL, width: width,
+                         full: active ? (item.fullURL ?? item.thumbURL) : nil, fullWidth: width * 2)
     }
 }
 

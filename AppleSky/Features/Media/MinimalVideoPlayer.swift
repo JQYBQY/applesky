@@ -278,7 +278,7 @@ final class VideoPlayback {
                 // Hop explicitly — `assumeIsolated` traps if the callback isn't on MainActor.
                 Task { @MainActor in
                     guard let self, let currentItem = self.backingPlayer?.currentItem,
-                          ObjectIdentifier(currentItem) == observed else { return }
+                          ObjectIdentifier(currentItem) == observed, self.endObserver != nil else { return }
                     if let post = self.tracked, self.owner == ReadingLog.shared.owner {
                         self.finished = true
                         ReadingLog.shared.progress(post, seconds: self.duration, duration: self.duration)
@@ -527,6 +527,18 @@ final class VideoPlayback {
         return UIImage(cgImage: cg)
     }
 
+    // A transient app switch is not a page change. Keep the current item,
+    // layer and exact playhead. Resume only if the user had not paused.
+    func suspendReel() {
+        guard let backingPlayer else { return }
+        backingPlayer.pause()
+        playing = false
+        resumeAfterScrub = false
+        endScrub()
+        removeObservers()
+        savePosition()
+    }
+
     /// Keep the last control state during a pane swipe, but release the stream and
     /// decoder. An inactive neighbor may never have owned a player at all.
     func unloadFlowVideo() {
@@ -654,6 +666,7 @@ struct MinimalVideoPlayer: View {
     var autoplay = true
     /// Flow keeps the poster mounted across pane changes.
     var playbackEnabled = true
+    var suspended = false
     var primeFirstFrame = false
     /// The post this video belongs to, so a double tap on the picture can like it.
     var post: PostView? = nil
@@ -683,11 +696,12 @@ struct MinimalVideoPlayer: View {
     @Namespace private var videoZoom
 
     private enum Request: Equatable {
-        case idle, prepare(URL), play(URL)
+        case idle, suspend(URL), prepare(URL), play(URL)
     }
 
     private var request: Request {
         if playbackEnabled { return .play(url) }
+        if suspended { return .suspend(url) }
         return primeFirstFrame ? .prepare(url) : .idle
     }
 
@@ -698,7 +712,7 @@ struct MinimalVideoPlayer: View {
                    bottomInset: bottomInset, isFullScreen: false, context: fillsHeight ? .reel : .inline,
                    onFullScreen: { if autoplay && !fullScreen { fullScreen = true } },
                    inlineZoom: (url, videoZoom), pictureBlocked: !autoplay || fullScreen,
-                   playbackEnabled: playbackEnabled, primeFirstFrame: primeFirstFrame,
+                   playbackEnabled: playbackEnabled, primeFirstFrame: primeFirstFrame || (suspended && video.hasAllocatedPlayer),
                    boostTopInset: boostTopInset, post: post, posterURL: posterURL,
                    onEnded: onEnded, collapseCaption: collapseCaption, reelActionsVisible: reelActionsVisible, onLayer: { inlineLayer = $0 })
         .allowsHitTesting(playbackEnabled)
@@ -709,6 +723,8 @@ struct MinimalVideoPlayer: View {
             switch request {
             case .idle:
                 stopPlayback()
+            case .suspend:
+                video.suspendReel()
             case .prepare(let url):
                 video.prepareFirstFrame(url: url)
             case .play(let url):
@@ -818,8 +834,17 @@ struct VideoStage: View {
                 }
                 if bottomInset > 0 { Color.black.frame(height: bottomInset) }
             }
-            if !isReel || (playbackEnabled && !video.zoomed) {
-                VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight, inFlow: isReel)
+            if !isReel || !video.zoomed {
+                Group {
+                    if isReel && !playbackEnabled {
+                        ParkedReelTrack(fraction: video.fraction)
+                            .frame(height: Self.scrubZoneHeight)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    } else {
+                        VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight, inFlow: isReel)
+                    }
+                }
                     .padding(.bottom, scrubPadding)
                     .opacity(motion?.controlsOpacity ?? 1)
             }
@@ -913,13 +938,15 @@ struct VideoStage: View {
     /// when the full-screen stage takes the player over.
     @ViewBuilder
     private var poster: some View {
-        if let posterURL {
-            CachedImage(url: posterURL, targetWidth: 600, contentMode: .fit)
-                .aspectRatio(aspect, contentMode: .fit)
-                .opacity((playbackEnabled || primeFirstFrame) && frameReady.ready ? 0 : 1)
-                .animation(.easeOut(duration: 0.12), value: frameReady.ready)
-                .allowsHitTesting(false)
+        ZStack {
+            if let posterURL, !(playbackEnabled || primeFirstFrame) || !frameReady.ready {
+                CachedImage(url: posterURL, targetWidth: 600, contentMode: .fit)
+                    .aspectRatio(aspect, contentMode: .fit)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            }
         }
+        .animation(.easeOut(duration: 0.12), value: frameReady.ready)
+        .allowsHitTesting(false)
     }
 
     /// Pause sits in the middle of the picture so it's obvious the video isn't running;
@@ -1009,6 +1036,22 @@ private struct FlowScrubPan: UIGestureRecognizerRepresentable {
         default:
             break
         }
+    }
+}
+
+/// Outgoing and neighboring pages need the track but no scrubbing gestures,
+/// playback observers, or exemption regions. The clock survives unloading.
+private struct ParkedReelTrack: View {
+    let fraction: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            Capsule().fill(.white.opacity(0.3))
+                .overlay(alignment: .leading) {
+                    Capsule().fill(.white).frame(width: max(3, geo.size.width * fraction))
+                }
+        }
+        .frame(height: 3)
     }
 }
 

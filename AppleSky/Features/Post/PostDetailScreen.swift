@@ -920,13 +920,8 @@ struct PostContents: View {
                             // The feed already decoded the thumb, so it stands in while
                             // the full-size image lands — that's the wait you used to see
                             // opening a post from a profile.
-                            ZStack {
-                                CachedImage(url: item.thumbURL, targetWidth: 420,
-                                            contentMode: .fit)
-                                CachedImage(url: item.fullURL ?? item.thumbURL,
-                                            targetWidth: 600, contentMode: .fit,
-                                            showsPlaceholder: false)
-                            }
+                            ProgressivePhoto(preview: item.thumbURL, width: 420,
+                                             full: item.fullURL ?? item.thumbURL, fullWidth: 600)
                             .aspectRatio(item.aspect, contentMode: .fit)
                             .feedPinch(item, blurred: blurred, fit: true)
                             // Tap only — a Button here fired on release for swipes the

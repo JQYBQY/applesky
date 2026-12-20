@@ -241,8 +241,7 @@ struct HomePager: View {
             // Only active while it's the pane showing *and* nothing is pushed over it — a
             // profile opened from a post shouldn't have the video playing underneath.
             ImmersiveFeedPane(store: immersiveStore, currentId: $immersiveId,
-                              isActive: current == .immersive && router.tab == .home
-                                  && router.homePath.isEmpty && scenePhase == .active,
+                              isPresented: current == .immersive && router.tab == .home && router.homePath.isEmpty,
                               primeFirstFrame: canPrimeReels && NetworkMonitor.shared.canPreloadVideo,
                               commentsOpen: $onePostCommentsOpen, showingFeeds: panelBinding(.onePost),
                               close: { move(to: .feed) },

@@ -286,6 +286,34 @@ struct CachedImage: View {
     /// while the full-size decode lands.
     var showsPlaceholder = true
 
+    var body: some View {
+        ImageWithFallback(url: url, targetWidth: targetWidth, contentMode: contentMode) {
+            if showsPlaceholder { Rectangle().fill(.quaternary) }
+        }
+    }
+}
+
+/// Mount a thumbnail only until the larger image is ready. A warm full
+/// image avoids the thumbnail lookup, download, decode and second layer.
+struct ProgressivePhoto: View {
+    let preview: URL?
+    let width: CGFloat
+    let full: URL?
+    let fullWidth: CGFloat
+
+    var body: some View {
+        ImageWithFallback(url: full, targetWidth: fullWidth, contentMode: .fit) {
+            CachedImage(url: preview, targetWidth: width, contentMode: .fit)
+        }
+    }
+}
+
+private struct ImageWithFallback<Placeholder: View>: View {
+    let url: URL?
+    let targetWidth: CGFloat
+    let contentMode: ContentMode
+    @ViewBuilder let placeholder: () -> Placeholder
+
     private struct Request: Hashable {
         let url: URL?
         let bucket: Int
@@ -303,8 +331,8 @@ struct CachedImage: View {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
-            } else if showsPlaceholder {
-                Rectangle().fill(.quaternary)
+            } else {
+                placeholder()
             }
         }
         .background {

@@ -22,6 +22,15 @@ final class InteractionStore {
         return edit.latest
     }
 
+    /// Resolve once at the row boundary, before the header, gallery, text,
+    /// actions and accessibility summary all read the same post.
+    func currentRow(_ row: FeedViewPost) -> FeedViewPost {
+        guard let edit = edits[row.post.uri], edit.previous == row.post.cid else { return row }
+        var updated = row
+        updated.post = edit.latest
+        return updated
+    }
+
     func confirmEdit(_ post: PostView, replacing previous: String) {
         pendingEdits.remove(post.uri)
         if edits.storage.count >= 64, let oldest = edits.storage.min(by: {
