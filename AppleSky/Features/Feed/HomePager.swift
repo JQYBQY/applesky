@@ -92,7 +92,7 @@ struct HomePager: View {
                     .id(HomePane.immersive)
             }
             .scrollTargetLayout()
-            .background(NoEdgeBounce(inFlow: current == .immersive))
+            .background(NoEdgeBounce(inFlow: current == .immersive, covered: !router.homePath.isEmpty))
         }
         .scrollTargetBehavior(.paging)
         .overlay(alignment: .top) {
@@ -111,7 +111,9 @@ struct HomePager: View {
         .defaultScrollAnchor(UnitPoint(x: HomePane.feed.initialFraction, y: 0.5), for: .initialOffset)
         .scrollPosition(id: pagePosition, anchor: .center)
         .scrollIndicators(.hidden)
-        .scrollDisabled(!router.homePath.isEmpty || onePostCommentsOpen || zoomingMedia)
+        // A push must freeze only the outer pager. Changing scrollDisabled
+        // here propagates through every retained feed, album and comment list.
+        .scrollDisabled(onePostCommentsOpen || zoomingMedia)
         // Flow still owns its leftward author gesture after the last image.
         .interactiveProfilePush(
             post: current == .immersive && onePostAtLastImage && !onePostCommentsOpen && !zoomingMedia ? onePost : nil)
@@ -342,6 +344,7 @@ struct HomePager: View {
 /// the backing `UIScrollView` once it's in a window. Dragging past an end simply stops there.
 private struct NoEdgeBounce: UIViewRepresentable {
     let inFlow: Bool
+    let covered: Bool
     func makeUIView(context: Context) -> Probe {
         let probe = Probe()
         probe.isUserInteractionEnabled = false
@@ -350,6 +353,7 @@ private struct NoEdgeBounce: UIViewRepresentable {
 
     func updateUIView(_ view: Probe, context: Context) {
         view.gate.enabled = inFlow
+        view.gate.covered = covered
     }
 
     static func dismantleUIView(_ view: Probe, coordinator: ()) { view.gate.remove() }
@@ -376,6 +380,7 @@ private struct NoEdgeBounce: UIViewRepresentable {
         weak var scroll: UIScrollView?
         weak var pan: UIPanGestureRecognizer?
         var enabled = false
+        var covered = false
 
         func attach(to scroll: UIScrollView) {
             self.scroll = scroll
@@ -398,6 +403,9 @@ private struct NoEdgeBounce: UIViewRepresentable {
         @objc private func observe() {}
 
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            // During a post return, win against the horizontal pager for
+            // either direction without competing with the return gesture.
+            if covered { return true }
             guard enabled, let pan, let scroll else { return false }
             let v = pan.velocity(in: scroll)
             return FlowPaging.reservesVerticalSwipe(x: v.x, y: v.y)
@@ -405,7 +413,7 @@ private struct NoEdgeBounce: UIViewRepresentable {
 
         func gestureRecognizer(_ gesture: UIGestureRecognizer,
                                shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            enabled && other === scroll?.panGestureRecognizer
+            (enabled || covered) && other === scroll?.panGestureRecognizer
         }
 
         func gestureRecognizer(_ gesture: UIGestureRecognizer,

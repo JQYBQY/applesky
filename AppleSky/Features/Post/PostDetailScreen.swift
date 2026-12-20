@@ -251,19 +251,8 @@ struct PostDetailScreen: View {
                     PostAuthorTitle(author: post.author)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 2) {
-                        WatchButton(post: post, floating: true, labeled: true)
-                            .accessibilityIdentifier("post-watch")
-                        PostHeaderActions(post: post, showWatch: false) {
-                            if isMyThread {
-                                Button("Reply controls", systemImage: "bubble.left.and.exclamationmark.bubble.right") {
-                                    showingGate = true
-                                }
-                            }
-                            PostContextMenu(post: post, compact: true)
-                        }
-                    }
-                    .glassEffect(.regular, in: .capsule)
+                    WatchButton(post: post, floating: true, labeled: true)
+                        .accessibilityIdentifier("post-watch")
                 }
                 .sharedBackgroundVisibility(.hidden)
             } else if isMyThread && !commentsOnly {
@@ -538,6 +527,7 @@ struct PostDetailScreen: View {
                                         CommentsHeader(post: post)
                                     } else {
                                         MainPostView(post: post, showWatch: !isStandalone,
+                                                     replyControls: isStandalone && isMyThread ? { showingGate = true } : nil,
                                                      focusReply: drawerMoving ? nil : { replyFocused = true }) { media, index in
                                             lightboxMedia = LightboxSelection(media, start: index)
                                         }
@@ -934,6 +924,7 @@ private struct PostAuthorTitle: View {
 struct MainPostView: View {
     let post: PostView
     let showWatch: Bool
+    var replyControls: (() -> Void)? = nil
     /// Focuses the comment composer down in the tab bar band — the action row's reply
     /// button. Nil in previews and anywhere there is no composer to focus.
     var focusReply: (() -> Void)? = nil
@@ -972,9 +963,9 @@ struct MainPostView: View {
             }
 
             if let focusReply {
-                // The actions belong to the post, so they travel with it — comment, repost,
-                // like, bookmark and share in a row right under the timestamp.
-                PostActionCluster(post: post, onReply: focusReply, showsMore: false)
+                // Embedded drawers already have More in the author row.
+                PostActionCluster(post: post, onReply: focusReply, showsMore: !showWatch,
+                                  replyControls: replyControls)
                     .transition(.identity)
             }
         }

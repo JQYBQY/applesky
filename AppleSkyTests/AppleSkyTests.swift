@@ -326,7 +326,8 @@ struct PostExportAndDiscoveryTests {
         post.embed = EmbedView(record: EmbedRecordView(type: "app.bsky.embed.record#viewDetached"))
         #expect(!PostImagePolicy.allows(post))
         post.embed = EmbedView(record: EmbedRecordView(author: author, value: PostRecord(text: "ok")))
-        post.embed?.record?.uri = post.uri
+        let quotedURI = post.uri
+        post.embed?.record?.uri = quotedURI
         #expect(PostImagePolicy.allows(post))
         post.embed?.record?.labels = [ATLabel(val: "porn")]
         #expect(!PostImagePolicy.allows(post))

@@ -445,6 +445,13 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(openedPostWatch.isHittable)
         XCTAssertGreaterThan(openedPostWatch.frame.midX, app.frame.width * 0.8)
         XCTAssertLessThan(openedPostWatch.frame.midY, more.frame.minY)
+        let share = app.buttons["Share"].firstMatch
+        let bookmark = app.buttons["Save to board"].firstMatch
+        XCTAssertTrue(share.exists && bookmark.exists)
+        XCTAssertEqual(more.frame.midY, share.frame.midY, accuracy: 2)
+        XCTAssertGreaterThan(more.frame.midX, share.frame.midX)
+        XCTAssertGreaterThan(share.frame.midX, bookmark.frame.midX)
+        XCTAssertGreaterThanOrEqual(bookmark.frame.height, 44)
         more.tap()
         XCTAssertTrue(app.buttons["Post tools"].firstMatch.waitForExistence(timeout: 5))
         let open = app.buttons["Open in Bluesky"].firstMatch

@@ -3,6 +3,29 @@ import Testing
 @testable import AppleSky
 
 struct PostReturnTests {
+    @MainActor @Test func feedTapCommitsOnlyOneAction() async throws {
+        let decision = FeedTapDecision()
+        var events = [String]()
+        func tap(_ point: CGPoint = .zero) {
+            decision.tap(at: point, wait: .milliseconds(10), open: { events.append("open") },
+                         like: { events.append("like") }, anticipate: { events.append("start") })
+        }
+        tap()
+        #expect(events == ["start"])
+        tap()
+        try await Task.sleep(for: .milliseconds(35))
+        #expect(events == ["start", "like"])
+        tap()
+        decision.cancel()
+        tap()
+        try await Task.sleep(for: .milliseconds(35))
+        #expect(events == ["start", "like", "start", "start", "open"])
+        events.removeAll()
+        tap()
+        tap(CGPoint(x: 100, y: 100))
+        #expect(events == ["start", "open"])
+    }
+
     @Test func entranceUsesOnlyTheVisibleCard() throws {
         let screen = CGRect(x: 0, y: 0, width: 390, height: 844)
         let card = CGRect(x: 195, y: 100, width: 195, height: 422)

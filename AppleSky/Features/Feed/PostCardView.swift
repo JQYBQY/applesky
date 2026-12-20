@@ -311,7 +311,7 @@ private struct RenderedPostCard: View {
                         } else { cardLabel }
                     }
                         .contentShape(Rectangle())
-                        .onTapGesture(perform: openPost)
+                        .feedPostTap(post, enabled: !blurred, open: openPost)
                         .accessibilityIdentifier("feed-card")
                         .accessibilityElement(children: .contain)
                         .accessibilityAction(named: "Open post", openPost)
@@ -321,12 +321,6 @@ private struct RenderedPostCard: View {
                         .contextMenu { PostContextMenu(post: post, grid: true) }
                 }
             }
-            // While the media is blurred, double-tap-to-like steps aside: its pending
-            // double tap would hold the reveal tap back by a beat. One-column attaches
-            // the gesture on text and media separately so a video tap isn't swallowed.
-            .doubleTapToLike(post, enabled: !blurred && !usesListLayout && !usesArtLayout)
-            .simultaneousGesture(TapGesture().onEnded { PostSeed.shared.anticipate(item.post.uri) },
-                                 isEnabled: !blurred && !usesListLayout && !usesArtLayout)
             .onAppear { if !profilePreview { interactions.matches.remember(post) } }
             if settings.cardView != .artOnly && item.reason?.isRepost != true {
                 EarlierPostLink(post: post, compact: true)
@@ -572,12 +566,10 @@ private struct RenderedPostCard: View {
         .clipped().contentShape(Rectangle())
         .feedPinch(image, blurred: blurred, fit: true)
         .postVideoSource(image.isVideo, index: index, in: videoZoom)
-        .onTapGesture { openPreview(image, at: index) }
-        .doubleTapToLike(post, enabled: !blurred)
+        .feedPreviewTap(post, isVideo: image.isVideo, blurred: blurred) { openPreview(image, at: index) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(image.isVideo ? (image.alt ?? "Video") : PostCardView.imageLabel(image.alt, index: index, of: count))
         .accessibilityAction { openPreview(image, at: index) }
-        .accessibilityAction { openLightbox(start: index) }
         .accessibilityIdentifier("art-media")
         .contextMenu { PostContextMenu(post: post, compact: true) }
     }
@@ -668,17 +660,12 @@ private struct RenderedPostCard: View {
                 threadLink
 
                 if !displayedText.isEmpty {
-                    Button(action: openPost) {
-                        PostTextView(text: displayedText, facets: post.record?.facets,
-                                     font: .body, sourcePost: post,
-                                     translationID: profilePreview ? nil : post.uri, translationLangs: post.record?.langs)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .doubleTapToLike(post, enabled: !blurred)
-                    .simultaneousGesture(TapGesture().onEnded { PostSeed.shared.anticipate(item.post.uri) },
-                                         isEnabled: !blurred)
+                    PostTextView(text: displayedText, facets: post.record?.facets,
+                                 font: .body, sourcePost: post,
+                                 translationID: profilePreview ? nil : post.uri, translationLangs: post.record?.langs)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .feedPostTap(post, enabled: !blurred, open: openPost)
                 }
 
                 let media = self.media
@@ -818,8 +805,7 @@ private struct RenderedPostCard: View {
             .contentShape(Rectangle())
             .feedPinch(item, blurred: blurred)
             .postVideoSource(item.isVideo, index: index, in: videoZoom)
-            .onTapGesture { openPreview(item, at: index) }
-            .doubleTapToLike(post, enabled: !blurred)
+            .feedPreviewTap(post, isVideo: item.isVideo, blurred: blurred) { openPreview(item, at: index) }
     }
 
     @ViewBuilder
@@ -856,7 +842,7 @@ private struct RenderedPostCard: View {
                 .clipped()
                 .contentShape(Rectangle())
                 .feedPinch(item, blurred: blurred)
-                .onTapGesture { openPreview(item, at: i) }
+                // The enclosing grid card owns this tap, including later images.
             }
         }
         .blur(radius: blurred ? 28 : 0)

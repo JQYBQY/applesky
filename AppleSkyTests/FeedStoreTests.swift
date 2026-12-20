@@ -910,6 +910,30 @@ struct FeedSnapshotTests {
         #expect(MemoryLayout<FeedViewPost>.stride <= 64)
     }
 
+    @Test func passingAPostSharesStorageUntilNestedFieldsChange() throws {
+        let original = makeRow().post
+        var copy = original
+        copy.author.handle = "changed.test"
+        copy.record = PostRecord(text: "draft")
+        copy.embed = EmbedView(images: [EmbedImageView(alt: "original")])
+        copy.viewer = ViewerState(like: "at://like")
+        var edited = copy
+        edited.viewer?.like = nil
+        edited.record?.text = "changed"
+        edited.embed?.images?[0].alt = "updated"
+        #expect(copy.record?.text == "draft")
+        #expect(copy.embed?.images?.first?.alt == "original")
+        #expect(copy.viewer?.like == "at://like")
+        #expect(original.author.handle != copy.author.handle)
+        #expect(MemoryLayout<PostView>.stride == MemoryLayout<UnsafeRawPointer>.stride)
+        let data = try JSONEncoder().encode(copy)
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json["uri"] as? String == original.uri)
+        #expect(json["author"] != nil && json["storage"] == nil)
+        let decoded = try JSONDecoder().decode(PostView.self, from: data)
+        #expect(Set([copy, edited, decoded]).count == 2)
+    }
+
     @Test func feedSlotsUseTheOriginalWireShape() throws {
         let full = makeRow()
         for item in [full, FeedViewPost(post: full.post)] {

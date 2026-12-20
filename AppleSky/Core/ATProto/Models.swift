@@ -412,20 +412,119 @@ struct StrongRef: Codable, Hashable, Sendable {
 }
 
 struct PostView: Codable, Hashable, Identifiable, Sendable {
-    var uri: String
-    var cid: String
-    var author: ProfileViewBasic
-    var record: PostRecord?
-    var embed: EmbedView?
-    var replyCount: Int?
-    var repostCount: Int?
-    var likeCount: Int?
-    var quoteCount: Int?
-    var bookmarkCount: Int?
-    var indexedAt: String?
-    var editedAt: String?
-    var labels: [ATLabel]?
-    var viewer: ViewerState?
+    // A post is passed to the title, media, actions and every row that
+    // references it. Share the nested records until a copy actually changes.
+    private struct Fields: Codable, Hashable, Sendable {
+        var uri: String
+        var cid: String
+        var author: ProfileViewBasic
+        var record: PostRecord?
+        var embed: EmbedView?
+        var replyCount: Int?
+        var repostCount: Int?
+        var likeCount: Int?
+        var quoteCount: Int?
+        var bookmarkCount: Int?
+        var indexedAt: String?
+        var editedAt: String?
+        var labels: [ATLabel]?
+        var viewer: ViewerState?
+    }
+
+    // Storage never escapes. All writes go through the uniqueness check
+    // below, including nested mutations such as post.viewer?.like = uri.
+    private final class Storage: @unchecked Sendable {
+        var fields: Fields
+        init(_ fields: Fields) { self.fields = fields }
+    }
+
+    private var storage: Storage
+    private var fields: Fields {
+        _read { yield storage.fields }
+        _modify {
+            if !isKnownUniquelyReferenced(&storage) { storage = Storage(storage.fields) }
+            yield &storage.fields
+        }
+    }
+
+    init(uri: String, cid: String, author: ProfileViewBasic,
+         record: PostRecord? = nil, embed: EmbedView? = nil, replyCount: Int? = nil,
+         repostCount: Int? = nil, likeCount: Int? = nil, quoteCount: Int? = nil,
+         bookmarkCount: Int? = nil, indexedAt: String? = nil, editedAt: String? = nil,
+         labels: [ATLabel]? = nil, viewer: ViewerState? = nil) {
+        storage = Storage(Fields(
+            uri: uri, cid: cid, author: author,
+            record: record, embed: embed, replyCount: replyCount,
+            repostCount: repostCount, likeCount: likeCount, quoteCount: quoteCount,
+            bookmarkCount: bookmarkCount, indexedAt: indexedAt, editedAt: editedAt,
+            labels: labels, viewer: viewer))
+    }
+
+    init(from decoder: Decoder) throws { storage = Storage(try Fields(from: decoder)) }
+    func encode(to encoder: Encoder) throws { try fields.encode(to: encoder) }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.storage === rhs.storage || lhs.fields == rhs.fields
+    }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(uri) }
+
+    var uri: String {
+        _read { yield fields.uri }
+        _modify { yield &fields.uri }
+    }
+    var cid: String {
+        _read { yield fields.cid }
+        _modify { yield &fields.cid }
+    }
+    var author: ProfileViewBasic {
+        _read { yield fields.author }
+        _modify { yield &fields.author }
+    }
+    var record: PostRecord? {
+        _read { yield fields.record }
+        _modify { yield &fields.record }
+    }
+    var embed: EmbedView? {
+        _read { yield fields.embed }
+        _modify { yield &fields.embed }
+    }
+    var replyCount: Int? {
+        _read { yield fields.replyCount }
+        _modify { yield &fields.replyCount }
+    }
+    var repostCount: Int? {
+        _read { yield fields.repostCount }
+        _modify { yield &fields.repostCount }
+    }
+    var likeCount: Int? {
+        _read { yield fields.likeCount }
+        _modify { yield &fields.likeCount }
+    }
+    var quoteCount: Int? {
+        _read { yield fields.quoteCount }
+        _modify { yield &fields.quoteCount }
+    }
+    var bookmarkCount: Int? {
+        _read { yield fields.bookmarkCount }
+        _modify { yield &fields.bookmarkCount }
+    }
+    var indexedAt: String? {
+        _read { yield fields.indexedAt }
+        _modify { yield &fields.indexedAt }
+    }
+    var editedAt: String? {
+        _read { yield fields.editedAt }
+        _modify { yield &fields.editedAt }
+    }
+    var labels: [ATLabel]? {
+        _read { yield fields.labels }
+        _modify { yield &fields.labels }
+    }
+    var viewer: ViewerState? {
+        _read { yield fields.viewer }
+        _modify { yield &fields.viewer }
+    }
     var id: String { uri }
 
     var text: String { record?.text ?? "" }
@@ -450,13 +549,13 @@ struct FeedViewPost: Codable, Hashable, Identifiable, Sendable {
         init(_ value: Value) { self.value = value }
     }
 
-    private var content: Part<PostView>
+    private var content: PostView
     private var context: Part<FeedReplyRef>?
     private var source: Part<FeedReason>?
     private(set) var id: String
 
     init(post: PostView, reply: FeedReplyRef? = nil, reason: FeedReason? = nil) {
-        content = Part(post)
+        content = post
         context = reply.map(Part.init)
         source = reason.map(Part.init)
         id = Self.slot(post.uri, reason?.by?.did)
@@ -467,9 +566,9 @@ struct FeedViewPost: Codable, Hashable, Identifiable, Sendable {
     }
 
     var post: PostView {
-        get { content.value }
+        get { content }
         set {
-            content = Part(newValue)
+            content = newValue
             id = Self.slot(newValue.uri, reason?.by?.did)
         }
     }
@@ -486,7 +585,7 @@ struct FeedViewPost: Codable, Hashable, Identifiable, Sendable {
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        (lhs.content === rhs.content || lhs.post == rhs.post) &&
+        lhs.content == rhs.content &&
         (lhs.context === rhs.context || lhs.reply == rhs.reply) &&
         (lhs.source === rhs.source || lhs.reason == rhs.reason)
     }

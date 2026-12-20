@@ -65,6 +65,7 @@ struct PostActionCluster: View {
     var showsMore = true
     var comment = false
     var replyDisabled = false
+    var replyControls: (() -> Void)? = nil
 
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -144,6 +145,10 @@ struct PostActionCluster: View {
 
     private var moreItem: some View {
         Menu {
+            if let replyControls {
+                Button("Reply controls", systemImage: "bubble.left.and.exclamationmark.bubble.right",
+                       action: replyControls)
+            }
             PostContextMenu(post: post, compact: true, beforeLogin: beforeLogin)
         } label: { itemLabel("ellipsis", count: nil) }
         .menuOrder(.fixed)
@@ -293,7 +298,15 @@ struct PostActionCluster: View {
         let small = timeline || comment
         let side: CGFloat = small ? 20 : 24
         let pointSize: CGFloat = small ? 17 : (compact ? 20 : 22)
-        let icon = Image.actionIcon(system)
+        // SharePlane has a 22 pt canvas with about 19 pt of visible ink.
+        // SF Symbols otherwise draw the bookmark taller at the same font size.
+        let icon = Group {
+            if !small && !compact && (system == "bookmark" || system == "bookmark.fill") {
+                Image(systemName: system).resizable().scaledToFit().frame(height: 19)
+            } else {
+                Image.actionIcon(system)
+            }
+        }
             .font(.system(size: pointSize, weight: small ? .regular : .medium))
             .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? restingStyle)
             .rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
