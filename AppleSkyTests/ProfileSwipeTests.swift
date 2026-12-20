@@ -6,6 +6,46 @@ import Testing
 
 @MainActor
 struct ProfileSwipeTests {
+    @Test func profileBannerPinsBeforeTitleAndFollowAndReversesOnPullDown() {
+        let layout = ProfileHeaderLayout(width: 390)
+        let motion = ProfileHeaderMotion()
+        let nameTop = layout.banner + ProfileHeaderLayout.avatarLift + ProfileHeaderLayout.spacing
+        motion.update(offset: layout.banner, layout: layout, height: 380)
+        #expect(layout.blur(at: motion.distance) == 0)
+        #expect(motion.title == 0)
+        motion.update(offset: nameTop + 16, layout: layout, height: 380)
+        #expect(layout.blur(at: motion.distance) == 1)
+        #expect(motion.title == 0.5)
+        #expect(!motion.showFollow)
+        motion.update(offset: 380, layout: layout, height: 380)
+        #expect(motion.title == 1)
+        #expect(motion.showFollow)
+        let pinned = motion.distance
+        motion.update(offset: 3000, layout: layout, height: 380)
+        #expect(motion.distance == pinned)
+        motion.update(offset: -55, layout: layout, height: 380)
+        #expect(motion.distance == 0)
+        #expect(motion.title == 0)
+        #expect(!motion.showFollow)
+    }
+
+    @Test func compactFollowWaitsForTheActualActionRow() {
+        let layout = ProfileHeaderLayout(width: 320)
+        let motion = ProfileHeaderMotion()
+        for height: CGFloat in [0, 600, 310] {
+            motion.update(offset: 300, layout: layout, height: height)
+            #expect(motion.showFollow == (height == 310))
+        }
+        let pinned = ProfileHeaderSample(width: 320, height: 310, offset: 310)
+        #expect(pinned == ProfileHeaderSample(width: 320, height: 310, offset: 850))
+        let expanded = ProfileHeaderSample(width: 320, height: 450, offset: 310)
+        #expect(pinned != expanded)
+        motion.update(offset: expanded.offset, layout: expanded.layout, height: expanded.height)
+        #expect(!motion.showFollow)
+        motion.update(offset: 299, layout: layout, height: 310)
+        #expect(!motion.showFollow)
+    }
+
     @Test func profileCardsFollowTheCurrentFilterAndSafetySettings() {
         let author = ProfileViewBasic(did: "did:plc:artist", handle: "artist.example")
         let image = EmbedImageView(thumb: "https://example.test/photo.jpg")

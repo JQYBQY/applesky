@@ -1,0 +1,174 @@
+import SwiftUI
+
+/// Distances are from the bottom of the navigation bar. The name has a
+/// stable starting position. The last action row depends on the whole bio.
+struct ProfileHeaderLayout: Equatable {
+    static let avatarLift: CGFloat = 38
+    static let spacing: CGFloat = 10
+
+    let banner: CGFloat
+    init(width: CGFloat) {
+        banner = min(120, max(58, (width * 0.17).rounded()))
+    }
+
+    func blur(at distance: CGFloat) -> CGFloat {
+        min(1, max(0, (distance - banner) / Self.avatarLift))
+    }
+
+    func title(at distance: CGFloat) -> CGFloat {
+        let start = banner + Self.avatarLift + Self.spacing
+        return min(1, max(0, (distance - start) / 32))
+    }
+
+    static func showFollow(at distance: CGFloat, height: CGFloat) -> Bool {
+        height > 0 && distance >= height - spacing
+    }
+}
+
+/// A late bio or a rotation can move the handoff point at a fixed offset.
+struct ProfileHeaderSample: Equatable {
+    let layout: ProfileHeaderLayout
+    let height: CGFloat
+    let offset: CGFloat
+
+    init(width: CGFloat, height: CGFloat, offset: CGFloat) {
+        layout = ProfileHeaderLayout(width: width)
+        self.height = height
+        self.offset = min(height, max(0, offset))
+    }
+}
+
+/// Only the banner, title and actions observe these values. Scrolling through
+/// the grid after the tabs pin produces no further changes.
+@MainActor @Observable
+final class ProfileHeaderMotion {
+    private(set) var distance: CGFloat = 0
+    private(set) var title: CGFloat = 0
+    private(set) var showFollow = false
+
+    func update(offset: CGFloat, layout: ProfileHeaderLayout, height: CGFloat) {
+        let next = min(layout.banner + ProfileHeaderLayout.avatarLift, max(0, offset))
+        if distance != next { distance = next }
+        let progress = layout.title(at: offset)
+        if title != progress { title = progress }
+        let follows = ProfileHeaderLayout.showFollow(at: offset, height: height)
+        if showFollow != follows { showFollow = follows }
+    }
+}
+
+/// Two crops of one cached image. The lower crop belongs to the scrolling
+/// header (under the avatar), the upper crop stays behind the navigation bar.
+struct ProfileBanner: View {
+    let url: URL?
+    let layout: ProfileHeaderLayout
+    let top: CGFloat
+    var pinned: ProfileHeaderMotion? = nil
+
+    var body: some View {
+        let distance = pinned?.distance ?? 0
+        let amount = layout.blur(at: distance)
+        let slice = pinned == nil ? layout.banner : top
+        Color.clear.frame(height: slice)
+            .overlay(alignment: pinned == nil ? .bottom : .top) {
+                GeometryReader { geometry in
+                    ZStack {
+                        LinearGradient(colors: [Color(red: 0.18, green: 0.29, blue: 0.43),
+                                                Color(red: 0.09, green: 0.13, blue: 0.21)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                        if let url {
+                            CachedImage(url: url, targetWidth: max(500, geometry.size.width),
+                                        showsPlaceholder: false)
+                                .frame(width: geometry.size.width, height: geometry.size.height)
+                                .clipped()
+                        }
+                        LinearGradient(colors: [.black.opacity(0.46), .black.opacity(0.12), .clear],
+                                       startPoint: .top, endPoint: .bottom)
+                    }
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                }
+                .frame(height: top + layout.banner)
+                .blur(radius: 22 * amount)
+                .offset(y: -min(distance, layout.banner))
+            }
+            .clipped()
+            .background(Color(white: 0.11))
+            .overlay(Color.black.opacity(0.42 * amount))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+struct ProfileBarTitle: View {
+    let profile: ProfileViewDetailed
+    let motion: ProfileHeaderMotion
+    let width: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        let progress = motion.title
+        VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: profile.name)
+                .font(.subheadline.bold())
+                .foregroundStyle(.white)
+            if let count = profile.postsCount {
+                Text("\(count == 0 ? "0" : compactCount(count)) \(count == 1 ? "post" : "posts")")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .lineLimit(1)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .shadow(color: .black.opacity(0.4), radius: 2)
+        .frame(width: width, height: 44, alignment: .leading)
+        .offset(y: reduced ? 0 : 40 * (1 - progress))
+        .opacity(reduced ? progress : min(1, progress * 4))
+        .clipped()
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityHidden(progress < 0.5)
+        .allowsHitTesting(false)
+    }
+}
+
+struct ProfileBarActions<Options: View>: View {
+    let motion: ProfileHeaderMotion
+    let canFollow: Bool
+    let follow: () -> Void
+    @ViewBuilder let options: () -> Options
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        let show = canFollow && motion.showFollow
+        HStack(spacing: 4) {
+            Menu(content: options) {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .bold))
+                    .frame(width: 35, height: 35)
+                    .background(.black.opacity(0.48), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .accessibilityLabel("More profile actions")
+            .accessibilityIdentifier("profile-toolbar-menu")
+            if show {
+                Button(action: follow) {
+                    Text("Follow").font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(width: 88, height: 36)
+                        .background(.black.opacity(0.52), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 0.75))
+                        .frame(height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("profile-toolbar-follow")
+                .transition(reduced ? .opacity :
+                    .offset(y: 14).combined(with: .scale(scale: 0.85)).combined(with: .opacity))
+            }
+        }
+        .frame(width: canFollow ? 136 : 44, alignment: .trailing)
+        .foregroundStyle(.white)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .animation(reduced ? nil : .snappy(duration: 0.22), value: show)
+    }
+}

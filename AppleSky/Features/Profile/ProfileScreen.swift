@@ -292,6 +292,7 @@ struct ProfileScreen: View {
     @State private var pageID: ProfileTab? = .posts
     @State private var pages = ProfilePages()
     @State private var headerHeight: CGFloat = 0
+    @State private var headerMotion = ProfileHeaderMotion()
     @State private var stripHeight: CGFloat = 44
     @State private var visibleHeight: CGFloat = 0
     @State private var showingViewSettings = false
@@ -369,33 +370,42 @@ struct ProfileScreen: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let top = max(geometry.safeAreaInsets.top, geometry.frame(in: .global).minY)
             if let previewBarHeight {
                 if let p = displayedProfile {
-                    preview(p, barHeight: previewBarHeight, width: geometry.size.width)
+                    preview(p, barHeight: previewBarHeight, width: geometry.size.width, top: top + previewBarHeight)
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                destination(width: geometry.size.width)
+                destination(width: geometry.size.width, top: top)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
 
-    private func preview(_ p: ProfileViewDetailed, barHeight: CGFloat, width: CGFloat) -> some View {
+    private func preview(_ p: ProfileViewDetailed, barHeight: CGFloat, width: CGFloat, top: CGFloat) -> some View {
         // A read-only first viewport. No nested stack, toolbar registration,
         // paging recognizers or second profile task while the finger is down.
         VStack(spacing: 0) {
-            Text(p.name).font(.headline).lineLimit(1).padding(.horizontal, 64)
-                .frame(maxWidth: .infinity).frame(height: barHeight)
-                .overlay(alignment: .leading) {
-                    Image(systemName: "chevron.left").font(.headline)
-                        .frame(width: 38, height: 38).background(.thinMaterial, in: Circle())
-                        .padding(.leading, 16)
+            Color.clear.frame(height: barHeight)
+                .overlay(alignment: .bottom) {
+                    ProfileBanner(url: p.banner.flatMap(URL.init(string:)), layout: .init(width: width),
+                                  top: top, pinned: headerMotion)
+                }
+                .overlay {
+                    HStack {
+                        Image(systemName: "chevron.left").font(.headline)
+                            .frame(width: 42, height: 42).background(.black.opacity(0.48), in: Circle())
+                        Spacer()
+                        Image(systemName: "ellipsis").font(.headline)
+                            .frame(width: 35, height: 35).background(.black.opacity(0.48), in: Circle())
+                    }
+                    .foregroundStyle(.white).padding(.horizontal, 16)
                 }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    header(p)
+                    header(p, width: width, top: top)
                     tabBar
                     feedGrid(width: width, tab: .posts)
                 }
@@ -410,17 +420,24 @@ struct ProfileScreen: View {
         return author
     }
 
-    private func destination(width: CGFloat) -> some View {
+    private func destination(width: CGFloat, top: CGFloat) -> some View {
         Group {
             if let p = displayedProfile, profile != nil || error == nil {
-                content(p, width: width)
+                content(p, width: width, top: top)
+                    .overlay(alignment: .top) {
+                        ProfileBanner(url: p.banner.flatMap(URL.init(string:)), layout: .init(width: width),
+                                      top: top, pinned: headerMotion)
+                            .offset(y: -top)
+                    }
             } else if let error {
                 ErrorRetryView(message: error) { await reload() }
             } else {
                 ProgressView()
             }
         }
-        .navigationTitle(displayedProfile?.name ?? "")
+        .navigationTitle("")
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .onChange(of: profile?.did, initial: true) {
             if let profile, !isMe { ReadingLog.shared.profile(profile.basic) }
         }
@@ -432,28 +449,29 @@ struct ProfileScreen: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let p = displayedProfile {
+                ToolbarItem(placement: .topBarLeading) {
+                    ProfileBarTitle(profile: p, motion: headerMotion,
+                                    width: max(60, min(300, width - (quickFollowTarget == nil ? 160 : 246))))
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
             if let profile {
-                if let author = quickFollowTarget, let viewer = profileViewer {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Follow") {
-                            Task { @MainActor in
-                                // A stale tap must never toggle an existing follow off.
-                                guard session.activeDid == viewer, quickFollowTarget?.did == author.did else { return }
-                                await interactions.toggleFollow(profile: author, session: session)
-                            }
-                        }
-                        .buttonStyle(.glassProminent)
-                        .accessibilityIdentifier("profile-toolbar-follow")
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
+                    let target = quickFollowTarget
+                    let viewer = profileViewer
+                    ProfileBarActions(motion: headerMotion, canFollow: target != nil) {
+                        guard let target, let viewer else { return }
+                        Task { @MainActor in
+                            // A stale tap must never toggle an existing follow off.
+                            guard session.activeDid == viewer, quickFollowTarget?.did == target.did else { return }
+                            await interactions.toggleFollow(profile: target, session: session)
+                        }
+                    } options: {
                         profileMenu(profile)
-                    } label: {
-                        Image(systemName: "ellipsis.circle").rotationEffect(.degrees(90))
                     }
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         .sheet(isPresented: $showingEdit) {
@@ -492,6 +510,7 @@ struct ProfileScreen: View {
         .task(id: scope) {
             if loadedScope != scope {
                 loadedScope = scope
+                headerMotion = ProfileHeaderMotion()
                 loadedAt = nil
                 profile = nil
                 error = nil
@@ -566,7 +585,7 @@ struct ProfileScreen: View {
         if !Task.isCancelled, generation == feedGeneration, error == nil { loadedAt = .now }
     }
 
-    private func content(_ p: ProfileViewDetailed, width: CGFloat) -> some View {
+    private func content(_ p: ProfileViewDetailed, width: CGFloat, top: CGFloat) -> some View {
         let tabs = availableTabs
         return ScrollView(.horizontal) {
             // Home's paging, with a real viewport for each vertical lazy stack.
@@ -574,7 +593,7 @@ struct ProfileScreen: View {
             // replace a feed or ask a horizontal stack for its full height.
             HStack(spacing: 0) {
                 ForEach(tabs, id: \.self) { section in
-                    verticalPage(p, width: width, section: section)
+                    verticalPage(p, width: width, top: top, section: section)
                         .containerRelativeFrame(.horizontal)
                         .zIndex(section == tab ? 1 : 0)
                         .accessibilityHidden(section != tab)
@@ -642,13 +661,14 @@ struct ProfileScreen: View {
         }
     }
 
-    private func verticalPage(_ p: ProfileViewDetailed, width: CGFloat, section: ProfileTab) -> some View {
+    private func verticalPage(_ p: ProfileViewDetailed, width: CGFloat, top: CGFloat, section: ProfileTab) -> some View {
         let active = section == tab
+        let measuredHeight = headerHeight
         return ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 ZStack {
                     if active {
-                        header(p)
+                        header(p, width: width, top: top)
                             .fixedProfileChrome()
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                     } else {
@@ -676,6 +696,15 @@ struct ProfileScreen: View {
             .dismissViewSettingsOnTap($showingViewSettings)
         }
         .scrollClipDisabled()
+        .scrollEdgeEffectHidden(true, for: .top)
+        .onScrollGeometryChange(for: ProfileHeaderSample?.self) { geo in
+            guard active else { return nil }
+            return ProfileHeaderSample(width: width, height: measuredHeight,
+                                       offset: geo.contentOffset.y + geo.contentInsets.top)
+        } action: { _, sample in
+            guard let sample, section == tab else { return }
+            headerMotion.update(offset: sample.offset, layout: sample.layout, height: sample.height)
+        }
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: CGFloat.self) { geo in
             geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom
@@ -770,21 +799,15 @@ struct ProfileScreen: View {
         .id("profile-tabs")
     }
 
-    private func header(_ p: ProfileViewDetailed) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ZStack(alignment: .bottomLeading) {
-                if let banner = p.banner.flatMap(URL.init(string:)) {
-                    CachedImage(url: banner, targetWidth: 500)
-                        .frame(height: 120)
-                        .clipped()
-                } else {
-                    Rectangle().fill(.quaternary).frame(height: 120)
+    private func header(_ p: ProfileViewDetailed, width: CGFloat, top: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: ProfileHeaderLayout.spacing) {
+            ProfileBanner(url: p.banner.flatMap(URL.init(string:)), layout: .init(width: width), top: top)
+                .overlay(alignment: .bottomLeading) {
+                    AvatarView(url: p.avatar, size: 76)
+                        .overlay(Circle().strokeBorder(.background, lineWidth: 3))
+                        .offset(x: 14, y: ProfileHeaderLayout.avatarLift)
                 }
-                AvatarView(url: p.avatar, size: 76)
-                    .overlay(Circle().strokeBorder(.background, lineWidth: 3))
-                    .offset(x: 14, y: 38)
-            }
-            .padding(.bottom, 38)
+                .padding(.bottom, ProfileHeaderLayout.avatarLift)
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -810,8 +833,6 @@ struct ProfileScreen: View {
                     if isMe {
                         Button("Edit") { showingEdit = true }
                             .buttonStyle(.glass)
-                    } else if session.isLoggedIn {
-                        followButton(p)
                     }
                 }
 
@@ -852,6 +873,12 @@ struct ProfileScreen: View {
                 if let row = mutuals(for: p) {
                     knownFollowersRow(row, subject: p.did)
                 }
+
+                if session.isLoggedIn, !isMe, p.viewer?.blockedBy != true, p.viewer?.blocking == nil {
+                    profileActions(p)
+                        .padding(.top, 6)
+                        .padding(.bottom, ProfileHeaderLayout.spacing)
+                }
             }
             .padding(.horizontal, 14)
         }
@@ -864,13 +891,39 @@ struct ProfileScreen: View {
         }
     }
 
-    private func followButton(_ p: ProfileViewDetailed) -> some View {
+    private func profileActions(_ p: ProfileViewDetailed) -> some View {
         let following = interactions.followUri(for: p.basic) != nil
-        return Button(following ? "Following" : "Follow") {
-            Task { await interactions.toggleFollow(profile: p.basic, session: session) }
+        let viewer = session.activeDid
+        return HStack(spacing: 10) {
+            let policy = p.associated?.chat?.allowIncoming
+            if policy != "none" && (policy != "following" || p.viewer?.followedBy != nil) {
+                Button {
+                    Task { await openChat(p) }
+                } label: {
+                    Text("Message")
+                        .frame(maxWidth: .infinity, minHeight: 42)
+                        .overlay(Capsule().strokeBorder(.secondary.opacity(0.45), lineWidth: 1))
+                        .contentShape(Capsule())
+                }
+            }
+            Button {
+                Task { @MainActor in
+                    guard let viewer, viewer == session.activeDid, p.did == displayedProfile?.did,
+                          following == (interactions.followUri(for: p.basic) != nil) else { return }
+                    await interactions.toggleFollow(profile: p.basic, session: session)
+                }
+            } label: {
+                Text(following ? "Following" : "Follow")
+                    .foregroundStyle(following ? Color.primary : Color.canvas)
+                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .background(following ? Color.clear : Color.primary, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.secondary.opacity(following ? 0.45 : 0), lineWidth: 1))
+                    .contentShape(Capsule())
+            }
+            .accessibilityIdentifier("profile-header-follow")
         }
-        .buttonStyle(.glassProminent)
-        .tint(following ? .secondary : .accentColor)
+        .buttonStyle(.plain)
+        .font(.subheadline.weight(.semibold))
     }
 
     @ViewBuilder
