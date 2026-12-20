@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import UIKit
 import Testing
 @testable import AppleSky
 
@@ -266,13 +267,67 @@ struct VideoGestureTests {
         #expect(!video.playing && audioActivations == 0)
         #expect(!VideoPlaybackManager.shared.isCurrent(player))
         #expect(prepared.preferredForwardBufferDuration == 1)
-        video.load(url: url, autoplay: true)
+        #expect(prepared.outputs.isEmpty)
+        video.load(url: url, autoplay: true, reelCaptions: false)
+        video.load(url: url, autoplay: true, reelCaptions: false)
+        #expect(prepared.outputs.filter { $0 is AVPlayerItemVideoOutput }.count == 1)
         #expect(video.player === player)
         #expect(player.currentItem === prepared)
         #expect(prepared.preferredForwardBufferDuration == 0)
         #expect(video.playing)
         video.unloadFlowVideo()
         #expect(!video.hasAllocatedPlayer && player.currentItem == nil)
+        #expect(prepared.outputs.isEmpty)
+    }
+
+    @MainActor @Test func pausedReelCapturesCreditedFrameOnlyForBoundPost() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await Self.writeWhiteClip(to: url)
+        let post = PostView(uri: "at://one", cid: "one",
+                            author: ProfileViewBasic(did: "did:plc:artist", handle: "artist.example"),
+                            record: PostRecord(text: ""))
+        let video = VideoPlayback()
+        defer { video.unloadFlowVideo() }
+        video.load(url: url, autoplay: false, post: post, reelCaptions: true)
+        let active = ActiveVideo()
+        active.bind(video, url: url, post: post)
+        let frame = try await active.creditedFrame(for: post)
+        let cg = try #require(frame.cgImage)
+        #expect(cg.width == 320 && cg.height == 180)
+        let context = try #require(CGContext(data: nil, width: 320, height: 180, bitsPerComponent: 8,
+            bytesPerRow: 320, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: 320, height: 180))
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        // A clean white picture, with a dark credit strip in the bottom left.
+        #expect(pixels[90 * 320 + 160] > 230)
+        #expect((150..<179).contains { row in pixels[row * 320 + 25] < 180 })
+        var other = post
+        other.uri = "at://other"
+        do {
+            _ = try await active.creditedFrame(for: other)
+            Issue.record("Saved a different reel’s frame")
+        } catch MediaSave.SaveError.noImage {}
+    }
+
+    private static func writeWhiteClip(to url: URL) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180
+        ])
+        let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: nil)
+        try writer.start()
+        writer.startSession(atSourceTime: .zero)
+        var buffer = try CVMutablePixelBuffer(.init(pixelFormatType: .init(rawValue: kCVPixelFormatType_32BGRA),
+                                                     size: .init(width: 320, height: 180)))
+        buffer.accessUnsafeMutableRawPlaneBytes { planes in
+            _ = planes[0].bytes.initializeMemory(as: UInt8.self, repeating: 255)
+        }
+        try await receiver.append(CVReadOnlyPixelBuffer(buffer), with: .zero)
+        receiver.finish()
+        writer.endSession(atSourceTime: CMTime(value: 1, timescale: 1))
+        await writer.finishWriting()
+        if let error = writer.error { throw error }
     }
 
     @MainActor @Test func flowBarCanStayMountedWithoutLoadingAnOffscreenPlayer() {

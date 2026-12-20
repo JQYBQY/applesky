@@ -943,7 +943,7 @@ struct ProfileScreen: View {
             Divider()
         }
         if let url = bskyAppUrl(forProfile: p.handle) {
-            ShareLink(item: url) { Label("Share profile", systemImage: "square.and.arrow.up") }
+            ShareLink(item: url) { Label("Share profile", image: "SharePlane") }
             Button { UIPasteboard.general.url = url } label: { Label("Copy link", systemImage: "link") }
             Link(destination: url) { Label("Open in Bluesky", systemImage: "safari") }
         }

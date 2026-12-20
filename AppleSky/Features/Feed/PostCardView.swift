@@ -887,7 +887,6 @@ struct PostContextMenu: View {
     /// Action rows already expose like, repost and sharing.
     var compact = false
     var grid = false
-    var showWatch = false
     var beforeLogin: () -> Void = {}
 
     @Environment(SessionStore.self) private var session
@@ -902,13 +901,11 @@ struct PostContextMenu: View {
         PostEditMenu(post: post)
         if grid {
             if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
-                Button("Share", systemImage: "square.and.arrow.up") {
+                Button {
                     router.gridShareRequest = GridShareRequest(post: post, url: url,
                         owner: session.activeDid, version: session.generation)
-                }
+                } label: { Label("Share", image: "SharePlane") }
             }
-        }
-        if grid || showWatch {
             let root = post.forumRoot
             let watched = session.forum?.contains(root) == true
             Button(watched ? "Unwatch thread" : "Watch thread", systemImage: watched ? "bell.slash" : "bell") {
@@ -1051,10 +1048,10 @@ struct PostContextMenu: View {
     @ViewBuilder private var external: some View {
         if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
             if !grid && !compact {
-                Button("Share", systemImage: "square.and.arrow.up") {
+                Button {
                     router.gridShareRequest = GridShareRequest(post: post, url: url,
                         owner: session.activeDid, version: session.generation)
-                }
+                } label: { Label("Share", image: "SharePlane") }
             }
             Button("Open in Bluesky", systemImage: "safari") {
                 router.openBrowser(url: url, post: post)
@@ -1089,16 +1086,7 @@ struct PostContextMenu: View {
             Label("Mute thread", systemImage: "speaker.slash")
         }
         Menu {
-            ForEach([("Spam", "com.atproto.moderation.defs#reasonSpam"),
-                     ("Harassment", "com.atproto.moderation.defs#reasonRude"),
-                     ("Misleading", "com.atproto.moderation.defs#reasonMisleading"),
-                     ("Other", "com.atproto.moderation.defs#reasonOther")], id: \.0) { label, reason in
-                Button(label) {
-                    Task { try? await session.withAuthRetry { t in
-                        try await BskyAPI.reportPost(t, uri: post.uri, cid: post.cid, reasonType: reason)
-                    } }
-                }
-            }
+            ReportPostActions(post: post)
         } label: {
             Label("Report post", systemImage: "flag")
         }
@@ -1152,6 +1140,24 @@ struct PostContextMenu: View {
         try? await session.withAuthRetry { t in
             try await BskyAPI.setPinnedPost(t, did: did,
                                             post: pinned ? nil : StrongRef(uri: post.uri, cid: post.cid))
+        }
+    }
+}
+
+struct ReportPostActions: View {
+    let post: PostView
+    @Environment(SessionStore.self) private var session
+
+    var body: some View {
+        ForEach([("Spam", "com.atproto.moderation.defs#reasonSpam"),
+                 ("Harassment", "com.atproto.moderation.defs#reasonRude"),
+                 ("Misleading", "com.atproto.moderation.defs#reasonMisleading"),
+                 ("Other", "com.atproto.moderation.defs#reasonOther")], id: \.0) { label, reason in
+            Button(label) {
+                Task { try? await session.withAuthRetry { t in
+                    try await BskyAPI.reportPost(t, uri: post.uri, cid: post.cid, reasonType: reason)
+                } }
+            }
         }
     }
 }

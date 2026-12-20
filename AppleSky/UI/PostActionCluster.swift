@@ -122,7 +122,7 @@ struct PostActionCluster: View {
     }
 
     private var pillRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 5) {
             replyItem
             repostMenu
             likeItem
@@ -204,7 +204,7 @@ struct PostActionCluster: View {
                 router.gridShareRequest = GridShareRequest(post: post, url: url,
                     owner: session.activeDid, version: session.generation)
             } label: {
-                itemLabel(artFeed ? "paperplane" : "square.and.arrow.up", count: nil)
+                itemLabel("SharePlane", count: nil)
             }
             .buttonStyle(.plain)
             .foregroundStyle(restingStyle)
@@ -245,7 +245,7 @@ struct PostActionCluster: View {
     private func itemLabel(_ system: String, count: Int?, tint: Color? = nil) -> some View {
         if artFeed {
             HStack(spacing: 4) {
-                Image(systemName: system)
+                Image.actionIcon(system)
                     .font(.system(size: 23))
                     .fixedSize()
                 if let count, count > 0 {
@@ -261,7 +261,7 @@ struct PostActionCluster: View {
         } else if browserDock {
             BrowserActionLabel(system: system, count: compactCount(count))
         } else if pills {
-            let icon = Image(systemName: system).font(.system(size: 19, weight: .medium))
+            let icon = Image.actionIcon(system).font(.system(size: 19, weight: .medium))
             Group {
                 if let count {
                     let number = Text(count == 0 ? "0" : compactCount(count))
@@ -293,7 +293,7 @@ struct PostActionCluster: View {
         let small = timeline || comment
         let side: CGFloat = small ? 20 : 24
         let pointSize: CGFloat = small ? 17 : (compact ? 20 : 22)
-        let icon = Image(systemName: system)
+        let icon = Image.actionIcon(system)
             .font(.system(size: pointSize, weight: small ? .regular : .medium))
             .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? restingStyle)
             .rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))

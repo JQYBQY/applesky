@@ -297,7 +297,7 @@ struct ListScreen: View {
                 }
             }
             if let url = bskyAppUrl(forList: list.uri, creatorHandle: list.creator?.handle) {
-                ShareLink(item: url) { Label("Share list", systemImage: "square.and.arrow.up") }
+                ShareLink(item: url) { Label("Share list", image: "SharePlane") }
             }
         } label: {
             Image(systemName: "ellipsis.circle").rotationEffect(.degrees(90))

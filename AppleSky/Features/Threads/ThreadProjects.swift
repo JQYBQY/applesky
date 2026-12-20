@@ -77,7 +77,9 @@ struct TangledProjectView: View {
                 if project.source != project.url { Link("Open original link", destination: project.source) }
                 Link("Contribute on Tangled", destination: project.url)
                 if let add {
-                    Button("Share project link", systemImage: "plus") { add("[Project] " + project.url.absoluteString) }
+                    Button { add("[Project] " + project.url.absoluteString) } label: {
+                        Label("Share project link", image: "SharePlane")
+                    }
                 }
             }
             if loading { ProgressView("Checking project activity") }
@@ -99,8 +101,10 @@ struct TangledProjectView: View {
                         if let date = ticket.date { Text(date, style: .date) }
                         Spacer()
                         if let add {
-                            Button("Share update", systemImage: "arrowshape.turn.up.right") {
+                            Button {
                                 add("[Update] " + String(ticket.title.prefix(110)) + " " + ticket.id.absoluteString)
+                            } label: {
+                                Label("Share update", image: "SharePlane")
                             }.buttonStyle(.borderless).labelStyle(.iconOnly)
                         }
                     }.font(.caption).foregroundStyle(.secondary)

@@ -58,7 +58,7 @@ struct AccountScreen: View {
                     .disabled(exporting)
                     if let exportURL {
                         ShareLink(item: exportURL) {
-                            Label("Share export", systemImage: "square.and.arrow.up")
+                            Label("Share export", image: "SharePlane")
                         }
                     }
                 } header: {

@@ -46,6 +46,7 @@ struct SettingsScreen: View {
                     Text("Hide photos and videos while keeping their posts.")
                 }
                 .accessibilityIdentifier("text-only")
+                Toggle("Show captions in Reels", isOn: $settings.reelCaptions)
                 Button {
                     choosingAccent = true
                 } label: {

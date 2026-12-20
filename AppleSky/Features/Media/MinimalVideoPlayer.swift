@@ -13,7 +13,7 @@ struct PlayerSurface: UIViewRepresentable {
     let player: AVPlayer?
     var gravity: AVLayerVideoGravity = .resizeAspect
     var clearLetterbox = false
-    /// Called once the surface exists so frame capture can hold onto it.
+    /// Register the layer for first-frame readiness and inline zoom.
     var onView: (PlayerLayerView) -> Void = { _ in }
 
     func makeUIView(context: Context) -> PlayerLayerView {
@@ -110,9 +110,8 @@ final class VideoPlayback {
 
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
-    /// On-screen surface for frame capture. HLS playlists usually won't decode through
-    /// `AVAssetImageGenerator`, so we snapshot this view instead.
-    private weak var surfaceView: PlayerLayerView?
+    /// Decoded frames for the active reel only.
+    @ObservationIgnored private var frameOutput: AVPlayerItemVideoOutput?
     private var resumeAfterScrub = false
     /// Latest requested scrub position plus how exact it has to be. Only one seek is ever in
     /// flight; the rest coalesce into this, which is what keeps dragging fluid (QA1820).
@@ -159,6 +158,7 @@ final class VideoPlayback {
         let existing = player.currentItem
         let matches = (existing?.asset as? AVURLAsset)?.url == url && existing?.status != .failed
         if !matches || configuredItem !== existing {
+            detachFrameOutput()
             captionsTask?.cancel()
             let item = (matches ? existing : nil) ?? VideoPlaybackManager.shared.makeItem(for: url)
             savePosition()
@@ -199,6 +199,15 @@ final class VideoPlayback {
                 captionsOn = selected.map(options.contains) ?? false
                 if let reelCaptions, captionsOn != reelCaptions { toggleCaptions() }
             }
+        }
+        // HLS may deliver no new buffers once paused. Subscribe while the
+        // current reel plays, without enabling output for preloaded neighbors.
+        if reelCaptions != nil, let item = configuredItem, frameOutput == nil {
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+            item.add(output)
+            frameOutput = output
+        } else if reelCaptions == nil {
+            detachFrameOutput()
         }
         // Always: `teardown()` pulls the observers when the view goes away, and the view can
         // come back with the same URL — without this the clock freezes while the video plays.
@@ -348,9 +357,10 @@ final class VideoPlayback {
         }
     }
 
-    /// Keep the live player view so "Save frame" can snapshot what is on screen.
-    func attachSurface(_ view: PlayerLayerView) {
-        surfaceView = view
+    private func detachFrameOutput() {
+        guard let frameOutput else { return }
+        configuredItem?.remove(frameOutput)
+        self.frameOutput = nil
     }
 
     private func replayFromStart() {
@@ -483,62 +493,22 @@ final class VideoPlayback {
         player.isMuted = muted
     }
 
-    /// The frame under the playhead, for "save this frame" in one-post mode.
-    /// Prefer a live snapshot — Bluesky video is HLS, and exact `AVAssetImageGenerator`
-    /// seeks usually fail on playlists.
+    /// Read the decoded video itself. Snapshotting an AVPlayerLayer can
+    /// produce an empty image or include the letterbox around the picture.
     func currentFrame(pausing: Bool = false) async -> UIImage? {
         guard let item = backingPlayer?.currentItem, !Task.isCancelled else { return nil }
-        // Request a pixel buffer only while capturing. Attach before pausing
-        // so the HLS fallback can receive the frame as the playhead settles.
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
-        item.add(output)
-        defer { item.remove(output) }
+        let temporary = frameOutput == nil
+        let output = frameOutput ?? AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        if temporary { item.add(output) }
+        defer { if temporary { item.remove(output) } }
         if pausing { pause() }
-        do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
-        guard backingPlayer?.currentItem === item else { return nil }
-        if let snap = snapshotSurface(), !isMostlyEmpty(snap) { return snap }
+        let time = item.currentTime()
         for _ in 0..<6 {
             if let buffer = pixelBufferFrame(item, output: output) { return buffer }
             do { try await Task.sleep(for: .milliseconds(20)) } catch { return nil }
             guard backingPlayer?.currentItem === item else { return nil }
         }
-        let image = await generateFrameFromAsset()
-        guard !Task.isCancelled, backingPlayer?.currentItem === item else { return nil }
-        return image
-    }
-
-    private func snapshotSurface() -> UIImage? {
-        guard let view = surfaceView else { return nil }
-        let bounds = view.bounds
-        guard bounds.width > 1, bounds.height > 1 else { return nil }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = view.window?.screen.scale ?? view.traitCollection.displayScale
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
-        let image = renderer.image { _ in
-            _ = view.drawHierarchy(in: bounds, afterScreenUpdates: true)
-        }
-        return image.size.width > 1 ? image : nil
-    }
-
-    /// Reject all-black snapshots (common when `drawHierarchy` can't sample AVPlayerLayer).
-    private func isMostlyEmpty(_ image: UIImage) -> Bool {
-        guard let cg = image.cgImage else { return true }
-        let width = min(cg.width, 16)
-        let height = min(cg.height, 16)
-        guard width > 0, height > 0 else { return true }
-        var data = [UInt8](repeating: 0, count: width * height * 4)
-        guard let ctx = CGContext(data: &data, width: width, height: height, bitsPerComponent: 8,
-                                  bytesPerRow: width * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        else { return false }
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
-        var lit = 0
-        for i in stride(from: 0, to: data.count, by: 4) {
-            if Int(data[i]) + Int(data[i + 1]) + Int(data[i + 2]) > 24 { lit += 1 }
-        }
-        return lit < max(2, (width * height) / 20)
+        return try? await MediaSave.frame(from: item.asset, at: time)
     }
 
     private static let frameContext = CIContext(options: [.cacheIntermediates: false])
@@ -554,25 +524,6 @@ final class VideoPlayback {
         else { return nil }
         let ci = CIImage(cvPixelBuffer: buffer)
         guard let cg = Self.frameContext.createCGImage(ci, from: ci.extent) else { return nil }
-        return UIImage(cgImage: cg)
-    }
-
-    private func generateFrameFromAsset() async -> UIImage? {
-        guard let item = player.currentItem else { return nil }
-        let time = item.currentTime()
-        guard time.isNumeric, !time.seconds.isNaN, time.seconds.isFinite else { return nil }
-        let generator = AVAssetImageGenerator(asset: item.asset)
-        generator.appliesPreferredTrackTransform = true
-        // HLS rarely supports exact timestamps; give the generator a window, then any time.
-        let slack = CMTime(seconds: 1, preferredTimescale: 600)
-        generator.requestedTimeToleranceBefore = slack
-        generator.requestedTimeToleranceAfter = slack
-        if let cg = try? await generator.image(at: time).image {
-            return UIImage(cgImage: cg)
-        }
-        generator.requestedTimeToleranceBefore = .positiveInfinity
-        generator.requestedTimeToleranceAfter = .positiveInfinity
-        guard let cg = try? await generator.image(at: time).image else { return nil }
         return UIImage(cgImage: cg)
     }
 
@@ -601,7 +552,7 @@ final class VideoPlayback {
         boostLocked = false
         pendingSeek = nil
         shortClipReplayed = false
-        surfaceView = nil
+        detachFrameOutput()
         if let backingPlayer { VideoPlaybackManager.shared.deactivate(backingPlayer) }
     }
 }
@@ -636,6 +587,26 @@ final class ActiveVideo {
         self.playback = playback
         self.url = url
         self.post = post
+    }
+
+    func creditedFrame(for target: PostView, pausing: Bool = true) async throws -> UIImage {
+        guard post?.uri == target.uri, !target.author.handle.isEmpty,
+              let playback, let item = playback.player.currentItem else { throw MediaSave.SaveError.noImage }
+        let time = item.currentTime()
+        var frame = await playback.currentFrame(pausing: pausing)
+        // Some HLS streams do not supply a still when playback is already paused.
+        if frame == nil, self.playback === playback, post?.uri == target.uri, !Task.isCancelled,
+           case .video(let did, let cid) = PostDownload(target) {
+            frame = try? await MediaSave.originalFrame(did: did, cid: cid, at: time)
+        }
+        guard !Task.isCancelled, self.playback === playback, post?.uri == target.uri,
+              playback.player.currentItem === item, let frame else { throw MediaSave.SaveError.noImage }
+        return try MediaSave.watermark(frame, handle: target.author.handle)
+    }
+
+    func saveCreditedFrame(for target: PostView, pausing: Bool = true) async throws {
+        let image = try await creditedFrame(for: target, pausing: pausing)
+        try await MediaSave.save(image: image)
     }
 
     func unbind(_ playback: VideoPlayback) {
@@ -884,7 +855,6 @@ struct VideoStage: View {
     private var picture: some View {
         let surface = PlayerSurface(player: pictureBlocked ? nil : video.player(for: inlineZoom?.0), clearLetterbox: isFullScreen) { view in
             frameReady.watch(view.playerLayer)
-            video.attachSurface(view)
             onLayer(view.playerLayer)
         }
             .aspectRatio(aspect, contentMode: .fit)
@@ -1456,7 +1426,6 @@ private struct VideoSpeedZones: ViewModifier {
 /// wins, so regular paging, tapping and scrubbing have no speed affordance.
 private struct ReelPlaybackIndicators: View {
     let video: VideoPlayback
-    @Environment(AppSettings.self) private var settings
 
     var body: some View {
         if video.boosting {
@@ -1496,20 +1465,6 @@ private struct ReelPlaybackIndicators: View {
                     .accessibilityLabel("Reset playback speed to normal")
                 }
                 Spacer(minLength: 0)
-                if video.hasCaptions {
-                    Button {
-                        video.toggleCaptions()
-                        settings.reelCaptions = video.captionsOn
-                    } label: {
-                        Image(systemName: video.captionsOn ? "captions.bubble.fill" : "captions.bubble")
-                            .font(.system(size: 16, weight: .medium))
-                            .frame(width: 32, height: 32)
-                            .background(.black.opacity(0.6), in: Circle())
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(video.captionsOn ? "Turn captions off" : "Turn captions on")
-                    .accessibilityIdentifier("video-subtitles")
-                }
             }
             .padding(.horizontal, 14)
             .foregroundStyle(.white)

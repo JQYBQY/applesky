@@ -274,7 +274,7 @@ struct ImmersiveFeedPane: View {
                                       },
                                       closeComments: closeComments,
                                       onFlowAdvance: { pendingAdvance = item.id },
-                                      leave: leave)
+                                      leave: leave, saveToast: $saveToast)
                         .containerRelativeFrame([.horizontal, .vertical])
                         .id(item.id)
                 }
@@ -328,7 +328,7 @@ struct ImmersiveFeedPane: View {
         } ?? "Post 1")
     }
 
-    /// Image counter and the post's menu, the way X keeps "···" opposite the back button.
+    /// The watch bell stays opposite the back button.
     @ViewBuilder
     private var topTrailingChrome: some View {
         HStack(spacing: 8) {
@@ -340,30 +340,10 @@ struct ImmersiveFeedPane: View {
                     .background(.ultraThinMaterial, in: Capsule())
             }
             if let post = current {
-                let visible = interactions.currentVersion(of: post)
-                Menu {
-                    if PostMedia.source(visible.embed)?.isVideo == true {
-                        Toggle(isOn: Binding(get: { settings.videoAutoscroll },
-                                             set: { settings.videoAutoscroll = $0 })) {
-                            Label("Auto-scroll", systemImage: "arrow.down.circle")
-                        }
-                        Divider()
-                    }
-                    PostContextMenu(post: visible, compact: true, showWatch: true, beforeLogin: close)
-                    if PostMedia.source(visible.embed)?.isVideo == true {
-                        Divider()
-                        VideoSaveMenu(post: visible, toast: $saveToast)
-                    }
-                } label: {
-                    Image(systemName: "ellipsis").rotationEffect(.degrees(90))
-                        .font(.body.weight(.semibold)).foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .menuOrder(.fixed)
-                .accessibilityLabel("More")
-                .accessibilityIdentifier("flow-more")
+                WatchButton(post: interactions.currentVersion(of: post), overMedia: true,
+                            floating: true, beforeLogin: close)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityIdentifier("flow-watch")
             }
         }
         .padding(.trailing, 14)
@@ -526,6 +506,7 @@ private struct ImmersivePostPage: View {
     var onFlowAdvance: () -> Void = {}
     /// Leaves the pane, optionally pushing a destination on the Home stack.
     let leave: (Destination?) -> Void
+    @Binding var saveToast: String?
 
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
@@ -776,8 +757,12 @@ private struct ImmersivePostPage: View {
 
     /// Comment opens the sheet with the full text and replies — no inline reply field here.
     private var actionBar: some View {
-        PostActionCluster(post: post, onReply: { openComments(post) },
-                          beforeLogin: { leave(nil) }, pills: true, showsMore: false)
+        HStack(spacing: 5) {
+            PostActionCluster(post: post, onReply: { openComments(post) },
+                              beforeLogin: { leave(nil) }, pills: true, showsMore: false)
+            ReelMoreMenu(post: post, canCapture: isActive && !blurred && !settings.textOnly,
+                         toast: $saveToast, openPost: { leave(.post(uri: post.uri)) })
+        }
     }
 
     @ViewBuilder
@@ -1184,59 +1169,80 @@ final class CarouselEdgeCoordinator: NSObject, UIGestureRecognizerDelegate {
     }
 }
 
-/// Capture a frame or download the full video with the posting account’s handle.
-struct VideoSaveMenu: View {
+/// Editing and discovery live on the full post. Share handles downloads and boards.
+private struct ReelMoreMenu: View {
     let post: PostView
+    let canCapture: Bool
     @Binding var toast: String?
+    let openPost: () -> Void
+    @Environment(AppSettings.self) private var settings
+    @Environment(Router.self) private var router
+    @Environment(SessionStore.self) private var session
+    @State private var saving = false
+    @State private var reporting = false
 
     var body: some View {
-        Button {
-            Task { await saveFrame(withHandle: false) }
-        } label: {
-            Label("Save frame", systemImage: "camera.viewfinder")
-        }
-        Button {
-            Task { await saveFrame(withHandle: true) }
-        } label: {
-            Label("Save frame with @\(post.author.handle)", systemImage: "person.crop.rectangle")
-        }
-        if let media = PostDownload(post), case .video = media {
-            Button {
-                Task { await saveVideo(media) }
-            } label: {
-                Label("Download video with @\(post.author.handle)", systemImage: "square.and.arrow.down")
+        Menu {
+            if PostMedia.source(post.embed)?.playlistURL != nil {
+                Toggle(isOn: Binding(get: { settings.videoAutoscroll },
+                                     set: { settings.videoAutoscroll = $0 })) {
+                    Label("Auto-scroll", systemImage: "arrow.down.circle")
+                }
+                if canCapture {
+                    Button(saving ? "Saving frame…" : "Save frame with @\(post.author.handle)",
+                           systemImage: "camera.viewfinder") {
+                        Task { await saveFrame() }
+                    }
+                    .disabled(saving)
+                }
             }
+            Button("Open post", systemImage: "text.bubble", action: openPost)
+            if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
+                Button("Open in Bluesky", systemImage: "safari") {
+                    router.openBrowser(url: url, post: post)
+                }
+            }
+            if session.isLoggedIn && post.author.did != session.activeDid {
+                Button("Report post", systemImage: "flag", role: .destructive) { reporting = true }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: ReelControlLayout.actionHeight)
+                .background(.white.opacity(0.16), in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .menuOrder(.fixed)
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("flow-more")
+        .confirmationDialog("Report post", isPresented: $reporting, titleVisibility: .visible) {
+            ReportPostActions(post: post)
         }
     }
 
-    private func saveFrame(withHandle: Bool) async {
-        guard let image = await ActiveVideo.shared.playback?.currentFrame(pausing: true) else {
-            show("Couldn't capture that frame.")
-            return
-        }
-        let output = withHandle ? MediaSave.watermark(image, handle: post.author.handle) : image
+    private func saveFrame() async {
+        guard !saving, canCapture else { return }
+        saving = true
+        defer { saving = false }
         do {
-            try await MediaSave.save(image: output)
-            show("Saved to Photos")
+            try await ActiveVideo.shared.saveCreditedFrame(for: post)
+            show("Saved to Photos with @\(post.author.handle)")
+        } catch MediaSave.SaveError.photos {
+            show("Allow photo access in Settings to save frames.")
+        } catch MediaSave.SaveError.noImage {
+            show("Couldn’t capture this frame. Try again once the video is playing.")
         } catch {
-            show("Couldn't save that frame.")
-        }
-    }
-
-    private func saveVideo(_ media: PostDownload) async {
-        show("Saving video…")
-        do {
-            try await MediaSave.download(media, handle: post.author.handle)
-            show("Saved to Photos")
-        } catch {
-            show("Couldn't save this video.")
+            show("Couldn’t save to Photos.")
         }
     }
 
     private func show(_ message: String) {
         withAnimation(.snappy) { toast = message }
         Task {
-            try? await Task.sleep(for: .seconds(1.8))
+            try? await Task.sleep(for: .seconds(2.4))
             withAnimation(.snappy) { if toast == message { toast = nil } }
         }
     }

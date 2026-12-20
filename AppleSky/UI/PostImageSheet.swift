@@ -97,7 +97,7 @@ struct PostImageSheet: View {
                             }
                         }.disabled(saving).buttonStyle(.bordered)
                         ShareLink(item: png, preview: SharePreview("Post by @\(post.author.handle)", image: Image(uiImage: preview))) {
-                            Label("Share image", systemImage: "square.and.arrow.up")
+                            Label("Share image", image: "SharePlane")
                         }.buttonStyle(.borderedProminent)
                     }
                 } else {

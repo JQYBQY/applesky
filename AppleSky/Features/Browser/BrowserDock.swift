@@ -82,12 +82,12 @@ struct BrowserActionLabel: View {
         ViewThatFits(in: .horizontal) {
             if !count.isEmpty {
                 HStack(spacing: 5) {
-                    Image(systemName: system).rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
+                    Image.actionIcon(system).rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
                     Text(count).font(.subheadline.weight(.medium).monospacedDigit())
                 }
                 .fixedSize()
             }
-            Image(systemName: system).rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
+            Image.actionIcon(system).rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
         }
         .font(.system(size: 21, weight: .medium))
         .frame(minWidth: 44, maxWidth: .infinity, minHeight: BrowserDock.minimumActionHeight)

@@ -490,7 +490,7 @@ private struct BrowserDrawer: View {
     // WebKit has redirected or the source post is folded down to one row.
     private func pageOptions(_ page: URL) -> some View {
         let rows = VStack(spacing: 0) {
-            pageAction("Share", icon: "square.and.arrow.up") { sharePage = BrowserShare(url: page) }
+            pageAction("Share", icon: "SharePlane") { sharePage = BrowserShare(url: page) }
             pageAction("Open in browser", icon: "globe") { UIApplication.shared.open(page) }
             pageAction("Save text offline", icon: "arrow.down.circle") {
                 guard let web = model.webView else { return }
@@ -527,7 +527,7 @@ private struct BrowserDrawer: View {
             showingOptions = false
             action()
         } label: {
-            Label(title, systemImage: icon)
+            Label { Text(title) } icon: { Image.actionIcon(icon) }
                 .padding(.horizontal, 22)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())

@@ -253,7 +253,7 @@ struct LichenEditor: View {
                         if let linkArticle {
                             Button(root == nil ? "Draft community post" : "Draft a thread reply with this link") { linkArticle(published); dismiss() }
                         }
-                        ShareLink(item: published)
+                        ShareLink(item: published) { Label("Share", image: "SharePlane") }
                     }
                 } else {
                     Section {

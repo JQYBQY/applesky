@@ -407,7 +407,10 @@ struct PostPresentations: ViewModifier {
             .sheet(item: $router.composeRequest) { request in
                 ComposeScreen(request: request)
             }
-            .sheet(item: $router.gridShareRequest) { GridPostShare(request: $0) }
+            .sheet(item: $router.gridShareRequest) { request in
+                GridPostShare(request: request, people: router.gridShareDirectory.snapshot(
+                    owner: request.owner, version: request.version))
+            }
             .sheet(item: $router.postEdit) { request in
                 if request.history { EditHistorySheet(post: request.post) }
                 else { EditPostSheet(post: request.post) }

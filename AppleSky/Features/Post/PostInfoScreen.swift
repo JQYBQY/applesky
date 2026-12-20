@@ -155,7 +155,7 @@ struct PostInfoScreen: View {
                         if capturingFrame {
                             ProgressView()
                         } else {
-                            Label("Save current video frame", systemImage: "camera.viewfinder")
+                            Label("Save frame with @\(post.author.handle)", systemImage: "camera.viewfinder")
                         }
                     }
                     .disabled(capturingFrame)
@@ -193,15 +193,13 @@ struct PostInfoScreen: View {
     private func saveCurrentFrame(for post: PostView) async {
         capturingFrame = true
         defer { capturingFrame = false }
-        let active = ActiveVideo.shared
-        guard active.post?.uri == post.uri || active.url != nil,
-              let image = await active.playback?.currentFrame() else {
-            showToast("Play the video, then try again.")
-            return
-        }
         do {
-            try await MediaSave.save(image: image)
-            showToast("Saved to Photos")
+            try await ActiveVideo.shared.saveCreditedFrame(for: post, pausing: false)
+            showToast("Saved to Photos with @\(post.author.handle)")
+        } catch MediaSave.SaveError.noImage {
+            showToast("Play the video, then try again.")
+        } catch MediaSave.SaveError.photos {
+            showToast("Allow photo access in Settings to save frames.")
         } catch {
             showToast("Couldn't save that frame.")
         }

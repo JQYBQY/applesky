@@ -38,35 +38,35 @@ enum MediaSave {
         case photos
     }
 
-    /// Draws `@handle` in the bottom-leading corner, white on a dark shadow so it reads
-    /// on light and dark art.
-    static func watermark(_ image: UIImage, handle: String) -> UIImage {
-        let size = image.size
-        guard size.width > 0, size.height > 0 else { return image }
-        let scale = max(image.scale, 1)
-        let renderer = UIGraphicsImageRenderer(size: size, format: {
-            let f = UIGraphicsImageRendererFormat()
-            f.scale = scale
-            f.opaque = false
-            return f
-        }())
-        return renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
-            let text = "@\(handle)" as NSString
-            let fontSize = max(14, size.width * 0.045)
-            let shadow = NSShadow()
-            shadow.shadowBlurRadius = max(4, size.width * 0.008)
-            shadow.shadowOffset = CGSize(width: 0, height: 1)
-            shadow.shadowColor = UIColor.black.withAlphaComponent(0.85)
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: fontSize, weight: .semibold),
-                .foregroundColor: UIColor.white,
-                .shadow: shadow,
-            ]
-            let textSize = text.size(withAttributes: attrs)
-            let pad = size.width * 0.04
-            text.draw(at: CGPoint(x: pad, y: size.height - pad - textSize.height), withAttributes: attrs)
-        }
+    /// Use the same fitted, high-contrast credit as full video downloads.
+    static func watermark(_ image: UIImage, handle: String) throws -> UIImage {
+        guard !handle.isEmpty, let frame = CIImage(image: image) else { throw SaveError.noImage }
+        let marked = applying(try credit(handle), to: frame)
+        guard let cg = CIContext().createCGImage(marked, from: marked.extent) else { throw SaveError.exportFailed }
+        return UIImage(cgImage: cg, scale: image.scale, orientation: .up)
+    }
+
+    static func frame(from asset: AVAsset, at time: CMTime) async throws -> UIImage {
+        guard time.isNumeric else { throw SaveError.noImage }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
+        generator.requestedTimeToleranceAfter = generator.requestedTimeToleranceBefore
+        return UIImage(cgImage: try await generator.image(at: time).image)
+    }
+
+    static func originalFrame(did: String, cid: String, at time: CMTime) async throws -> UIImage {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await fetchVideo(did: did, cid: cid, to: file)
+        return try await frame(from: AVURLAsset(url: file), at: time)
+    }
+
+    private static func fetchVideo(did: String, cid: String, to file: URL) async throws {
+        let pds = try await BskyAPI.pdsForDid(did)
+        let url = pds.appending(path: "xrpc/com.atproto.sync.getBlob")
+            .appending(queryItems: [URLQueryItem(name: "did", value: did), URLQueryItem(name: "cid", value: cid)])
+        try await fetch(url, to: file)
     }
 
     static func save(image: UIImage) async throws {
@@ -108,11 +108,8 @@ enum MediaSave {
             kind = .video
             // Fetch the uploaded file. AVAssetExportSession can't reliably export
             // a remote HLS playlist and the currently playing post may be different.
-            let pds = try await BskyAPI.pdsForDid(did)
-            let url = pds.appending(path: "xrpc/com.atproto.sync.getBlob")
-                .appending(queryItems: [URLQueryItem(name: "did", value: did), URLQueryItem(name: "cid", value: cid)])
             let raw = folder.appendingPathComponent("video.mp4")
-            try await fetch(url, to: raw)
+            try await fetchVideo(did: did, cid: cid, to: raw)
             let output = folder.appendingPathComponent("credit.mp4")
             try await burnHandle(on: raw, handle: handle, to: output)
             files = [output]

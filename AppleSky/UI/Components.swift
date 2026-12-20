@@ -6,6 +6,13 @@ extension Color {
     static let canvas = Color("Canvas")
 }
 
+/// Use the same rounded paper plane for sharing in menus and action rows.
+extension Image {
+    static func actionIcon(_ name: String) -> Image {
+        name == "SharePlane" ? Image("SharePlane").renderingMode(.template) : Image(systemName: name)
+    }
+}
+
 struct AvatarView: View {
     let url: String?
     var size: CGFloat = 36

@@ -65,7 +65,7 @@ struct ProfileLinkRow: View {
         .contextMenu {
             Text(verbatim: url.absoluteString)
             Button("Copy link", systemImage: "link") { UIPasteboard.general.url = url }
-            ShareLink(item: url)
+            ShareLink(item: url) { Label("Share", image: "SharePlane") }
         }
     }
 }

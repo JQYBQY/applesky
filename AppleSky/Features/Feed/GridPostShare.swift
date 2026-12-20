@@ -14,7 +14,13 @@ struct GridPostShare: View {
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var size
-    @State private var people: [GridPeer] = []
+    @State private var people: [GridPeer]
+
+    init(request: GridShareRequest, people: [GridPeer] = []) {
+        self.request = request
+        _people = State(initialValue: people)
+    }
+
     @State private var selected: GridPeer?
     @State private var search = ""
     @State private var note = ""
@@ -77,7 +83,8 @@ struct GridPostShare: View {
             loading = true; incomplete = false
             do {
                 try await router.gridShareDirectory.load(session) { rows in
-                    if current { people = rows }
+                    guard current else { return }
+                    people = GridPeer.keepingOrder(people, refreshed: rows)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -104,7 +111,7 @@ struct GridPostShare: View {
                     Button { selected = peer; sendError = false } label: {
                         VStack(spacing: 7) {
                             AvatarView(url: peer.profile.avatar, size: 72)
-                            Text(verbatim: peer.profile.name).font(.caption).lineLimit(2).multilineTextAlignment(.center)
+                            Text(verbatim: peer.profile.name).font(.caption).lineLimit(2, reservesSpace: true).multilineTextAlignment(.center)
                         }.frame(maxWidth: .infinity).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -112,9 +119,9 @@ struct GridPostShare: View {
                     .accessibilityHint("Review before sending")
                 }
             }.padding(.horizontal, 16).padding(.vertical, 10)
-            if loading { ProgressView("Loading people…") }
+            if loading && people.isEmpty { ProgressView("Loading people…") }
             else if incomplete { Button("Couldn’t load all people. Retry") { attempt += 1 } }
-            else if rows.isEmpty {
+            else if rows.isEmpty && !loading {
                 Text(request.owner == nil ? "Sign in to share by message." : (people.isEmpty ? "People you message will appear here." : "No matches"))
                     .foregroundStyle(.secondary).padding()
             }
@@ -201,7 +208,7 @@ struct ShareActionRow: View {
     private var actions: some View {
         HStack(alignment: .top, spacing: 4) {
             ShareLink(item: url) {
-                actionLabel("Share as link", "link")
+                actionLabel("Share as link", "SharePlane")
             }
             Button(action: onImage) {
                 actionLabel("Share as image", "photo")
@@ -258,7 +265,7 @@ struct ShareActionRow: View {
 
     private func actionLabel(_ title: LocalizedStringKey, _ symbol: String) -> some View {
         VStack(spacing: 4) {
-            Image(systemName: symbol)
+            Image.actionIcon(symbol)
                 .font(.system(size: 21, weight: .medium))
                 .frame(width: 44, height: 44)
                 .background(Color.primary.opacity(0.065), in: Circle())

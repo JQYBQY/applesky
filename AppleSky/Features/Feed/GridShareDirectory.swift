@@ -12,6 +12,15 @@ struct GridPeer: Identifiable, Sendable {
         return people.filter { $0.profile.name.localizedCaseInsensitiveContains(term) || $0.profile.handle.localizedCaseInsensitiveContains(term) }
     }
 
+    /// Never move a recipient to a different rank under a finger. Drop ineligible
+    /// conversations, refresh their metadata, and put new people at the end.
+    static func keepingOrder(_ visible: [GridPeer], refreshed: [GridPeer]) -> [GridPeer] {
+        guard !visible.isEmpty else { return refreshed }
+        let latest = Dictionary(uniqueKeysWithValues: refreshed.map { ($0.id, $0) })
+        let prior = Set(visible.map(\.id))
+        return visible.compactMap { latest[$0.id] } + refreshed.filter { !prior.contains($0.id) }
+    }
+
     static func direct(_ conversation: ConvoView, owner: String) -> Self? {
         guard !owner.isEmpty, conversation.status == nil || conversation.status == "accepted",
               conversation.members.count == 2, conversation.members.contains(where: { $0.did == owner }),
@@ -32,7 +41,14 @@ struct GridPeer: Identifiable, Sendable {
     private var generation: Int?
     private var account: String?
 
-    func clear() { cache.removeAll(); generation = nil; account = nil }
+    private var ranked: [GridPeer] = []
+
+    func snapshot(owner: String?, version: Int) -> [GridPeer] {
+        guard let owner, owner == account, version == generation else { return [] }
+        return ranked
+    }
+
+    func clear() { cache.removeAll(); ranked.removeAll(); generation = nil; account = nil }
     func invalidate(_ peer: GridPeer) { cache.removeValue(forKey: peer.conversation) }
 
     func load(_ session: SessionStore, update: ([GridPeer]) -> Void) async throws {
@@ -48,6 +64,13 @@ struct GridPeer: Identifiable, Sendable {
         }
         var index = GridShareIndex(owner: owner)
         var peers: [String: GridPeer] = [:]
+        // On a cold start show the first screen as soon as it is available.
+        // Keep it if the sheet is dismissed before the history scan finishes.
+        func seedIfNeeded() {
+            guard ranked.isEmpty, index.scores.count >= 9 else { return }
+            ranked = index.ordered.compactMap { peers[$0] }
+            update(ranked)
+        }
         var seen = Set<String>()
         var seenCursors = Set<String>()
         var cursor: String?
@@ -66,7 +89,7 @@ struct GridPeer: Identifiable, Sendable {
                     index.merge(peer: peer.id, score: cached.score)
                 } else { jobs.append((peer, conversation.rev)) }
             }
-            update(index.ordered.compactMap { peers[$0] })
+            seedIfNeeded()
             // Cap parallel reads. Count every page, not only the last 50 messages.
             for start in stride(from: 0, to: jobs.count, by: 3) {
                 try check()
@@ -82,18 +105,34 @@ struct GridPeer: Identifiable, Sendable {
                     }
                     for await (peer, revision, score) in group {
                         guard (try? check()) != nil else { group.cancelAll(); return }
-                        guard let score else { failed = true; continue }
+                        guard let score else {
+                            failed = true
+                            if let previous = cache[peer.conversation] {
+                                index.merge(peer: peer.id, score: previous.score)
+                            }
+                            continue
+                        }
                         if let revision { cache[peer.conversation] = Cached(revision: revision, score: score) }
                         index.merge(peer: peer.id, score: score)
                     }
                 }
                 try check()
-                update(index.ordered.compactMap { peers[$0] })
+                seedIfNeeded()
             }
             cursor = page.cursor
             if let cursor, !seenCursors.insert(cursor).inserted { throw URLError(.cannotParseResponse) }
         } while cursor != nil
         cache = cache.filter { seen.contains($0.key) }
+        // Commit the final ranking once after all pages. Reopening gets this ranking synchronously.
+        let ordered = index.ordered.compactMap { peers[$0] }
+        if failed {
+            let eligible = ranked.compactMap { peers[$0.id] }
+            let existing = Set(eligible.map(\.id))
+            ranked = eligible + ordered.filter { !existing.contains($0.id) }
+        } else {
+            ranked = ordered
+        }
+        update(ranked)
         if failed { throw URLError(.cannotLoadFromNetwork) }
     }
 

@@ -764,47 +764,42 @@ final class SmokeTests: XCTestCase {
                       "Leaving the pane should land back on the feed")
     }
 
-    func testReelsAlwaysAutoplayAndSupportZoom() throws {
+    func testReelWatchAndMorePlacement() throws {
         app.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 30))
         app.swipeLeft()
         XCTAssertTrue(app.buttons["Close Reels"].firstMatch.waitForExistence(timeout: 10))
-        let expand = app.buttons["Full screen"].firstMatch
-        guard expand.waitForExistence(timeout: 8) else { throw XCTSkip("First Flow post has no video") }
-        let auto = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Autoplay'")).firstMatch
-        XCTAssertFalse(auto.exists)
-        XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 5))
-        let scroll = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Auto-scroll'")).firstMatch
-        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
-        XCTAssertEqual(scroll.frame.midY, expand.frame.midY, accuracy: 2)
-        let subtitles = app.buttons["video-subtitles"].firstMatch
-        XCTAssertTrue(subtitles.waitForExistence(timeout: 5))
-        XCTAssertEqual(subtitles.frame.midY, expand.frame.midY, accuracy: 2)
-        let initialPosition = subtitles.frame.midX
+        let watch = app.buttons["flow-watch"].firstMatch
         let more = app.buttons["flow-more"].firstMatch
+        XCTAssertTrue(watch.waitForExistence(timeout: 5))
         XCTAssertTrue(more.waitForExistence(timeout: 5))
-        XCTAssertLessThan(more.frame.midY, app.frame.height * 0.2)
+        XCTAssertLessThan(watch.frame.midY, app.frame.height * 0.2)
+        XCTAssertGreaterThan(watch.frame.midX, app.frame.width * 0.8)
+        XCTAssertGreaterThan(more.frame.midY, app.frame.height * 0.6)
         XCTAssertGreaterThan(more.frame.midX, app.frame.width * 0.8)
+        XCTAssertFalse(app.buttons["video-subtitles"].firstMatch.exists)
         more.tap()
-        XCTAssertTrue(app.buttons["Watch thread"].firstMatch.waitForExistence(timeout: 5))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.75)).tap()
-        XCTAssertGreaterThan(expand.frame.midX, app.frame.width * 0.85)
-        XCTAssertEqual(subtitles.frame.midX, initialPosition, accuracy: 1)
-        for fullscreen in [false, true] {
-            if fullscreen {
-                expand.tap()
-                XCTAssertTrue(app.buttons["Exit full screen"].firstMatch.waitForExistence(timeout: 5))
-                XCTAssertFalse(auto.exists)
-            }
-            app.pinch(withScale: 1.7, velocity: 1.5)
-            let reset = app.buttons["Reset video zoom"].firstMatch
-            XCTAssertTrue(reset.waitForExistence(timeout: 4))
-            reset.tap()
-            XCTAssertTrue(reset.waitForNonExistence(timeout: 3))
-        }
-        app.buttons["Exit full screen"].firstMatch.tap()
-        XCTAssertTrue(expand.waitForExistence(timeout: 5))
-        XCTAssertFalse(auto.exists)
+        XCTAssertTrue(app.buttons["Open post"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Save frame"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Autoplay"].firstMatch.exists)
+    }
+
+    func testReelVideoUsesPinchInsteadOfFullscreenControls() throws {
+        app.buttons["Home"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 30))
+        app.swipeLeft()
+        XCTAssertTrue(app.buttons["Close Reels"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["flow-more"].firstMatch.tap()
+        let save = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Save frame with @'")).firstMatch
+        guard save.waitForExistence(timeout: 5) else { throw XCTSkip("First reel has no video") }
+        XCTAssertFalse(app.buttons["Autoplay"].firstMatch.exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.25)).tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 3))
+        app.pinch(withScale: 1.7, velocity: 1.5)
+        let reset = app.buttons["Reset video zoom"].firstMatch
+        XCTAssertTrue(reset.waitForExistence(timeout: 4))
+        reset.tap()
+        XCTAssertTrue(reset.waitForNonExistence(timeout: 3))
     }
 
     func testFlowAdvancesOnEachSingleVerticalSwipe() throws {

@@ -274,7 +274,11 @@ struct ForumSpacePage: View {
                 ForumSpaceBookmarks.toggle(space, did: did)
                 saved.toggle()
             }
-            if group { ShareLink(item: "@" + space.handle) } else { ShareLink(item: space.url) }
+            if group {
+                ShareLink(item: "@" + space.handle) { Label("Share", image: "SharePlane") }
+            } else {
+                ShareLink(item: space.url) { Label("Share", image: "SharePlane") }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .forumSpacesChanged)) { _ in
             if let did = session.activeDid { saved = ForumSpaceBookmarks.list(did).contains { $0.id == space.id } }

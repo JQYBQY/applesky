@@ -4,6 +4,19 @@ import SwiftUI
 @testable import AppleSky
 
 struct GridShareTests {
+    @Test func liveRefreshKeepsRecipientsInPlaceUntilNextOpen() {
+        func peer(_ name: String, _ conversation: String) -> GridPeer {
+            GridPeer(profile: ProfileViewBasic(did: name, handle: name), conversation: conversation)
+        }
+        let visible = [peer("A", "old"), peer("B", "b"), peer("C", "removed")]
+        let latest = [peer("D", "d"), peer("B", "b"), peer("A", "new")]
+        let result = GridPeer.keepingOrder(visible, refreshed: latest)
+        #expect(result.map(\.id) == ["A", "B", "D"])
+        #expect(result.first?.conversation == "new")
+        #expect(GridPeer.keepingOrder([], refreshed: latest).map(\.id) == ["D", "B", "A"])
+        #expect(GridPeer.keepingOrder(visible, refreshed: []).isEmpty)
+    }
+
     @Test func imageExportIncludesLinkOnlyCardsAndRespectsRestrictions() {
         let author = ProfileViewBasic(did: "did:plc:artist", handle: "artist.example")
         var post = PostView(uri: "at://test", cid: "c", author: author, record: PostRecord(text: ""))
