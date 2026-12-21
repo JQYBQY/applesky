@@ -322,33 +322,58 @@ final class InteractionStore {
         }
     }
 
-    func toggleFollow(profile: ProfileViewBasic, session: SessionStore) async {
-        guard let did = session.activeDid else { return }
-        let owner = followOverrides
-        guard pendingFollows.insert(profile.did).inserted else { return }
-        defer { if owner === followOverrides { pendingFollows.remove(profile.did) } }
-        let before = owner[profile.did]
-        if let current = followUri(for: profile) {
-            owner[profile.did] = ""
-            do {
-                try await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: current) }
-            } catch {
-                owner[profile.did] = before
-                return
-            }
-        } else {
-            owner[profile.did] = "pending"
-            do {
-                let uri = try await session.withAuthRetry { t in
-                    try await BskyAPI.follow(t, did: did, subject: profile.did)
-                }
-                owner[profile.did] = uri
-            } catch {
-                owner[profile.did] = before
-                return
+    /// A delayed tap on Follow must never undo an existing relationship.
+    func follow(profile: ProfileViewBasic, viewer: String, session: SessionStore) async {
+        guard session.activeDid == viewer, canQuickFollow(profile, viewer: viewer) else { return }
+        await writeFollow(for: profile.did, optimistic: "pending") {
+            try await session.withAuthRetry { t in
+                try await BskyAPI.follow(t, did: viewer, subject: profile.did)
             }
         }
-        if owner === followOverrides { scheduleSave() }
+    }
+
+    struct UnfollowRequest: Identifiable {
+        let profile: ProfileViewBasic
+        let id: String  // The exact follow record shown for confirmation.
+    }
+
+    func unfollowRequest(for profile: ProfileViewBasic, viewer: String?) -> UnfollowRequest? {
+        guard let viewer, viewer != profile.did, !pendingFollows.contains(profile.did),
+              let uri = followUri(for: profile), let record = ATUri(uri),
+              record.did == viewer, record.collection == "app.bsky.graph.follow",
+              !record.rkey.isEmpty, record.uri == uri else { return nil }
+        return UnfollowRequest(profile: profile, id: uri)
+    }
+
+    func confirmUnfollow(_ request: UnfollowRequest, session: SessionStore) async {
+        await confirmUnfollow(request, viewer: session.activeDid) { uri in
+            try await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: uri) }
+        }
+    }
+
+    func confirmUnfollow(_ request: UnfollowRequest, viewer: String?,
+                         delete: (String) async throws -> Void) async {
+        // Neither an account switch nor a new follow may inherit the old consent.
+        guard unfollowRequest(for: request.profile, viewer: viewer)?.id == request.id else { return }
+        await writeFollow(for: request.profile.did, optimistic: "") {
+            try await delete(request.id)
+            return ""
+        }
+    }
+
+    private func writeFollow(for subject: String, optimistic: String,
+                             write: () async throws -> String) async {
+        let owner = followOverrides
+        guard pendingFollows.insert(subject).inserted else { return }
+        defer { if owner === followOverrides { pendingFollows.remove(subject) } }
+        let before = owner[subject]
+        owner[subject] = optimistic
+        do {
+            owner[subject] = try await write()
+            if owner === followOverrides { scheduleSave() }
+        } catch {
+            owner[subject] = before
+        }
     }
 
     func hide(_ uri: String) {

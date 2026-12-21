@@ -748,6 +748,44 @@ struct XRPCRetryPolicyTests {
 
 @MainActor
 struct InteractionStoreTests {
+    @Test func unfollowWaitsForConfirmationAndRejectsStaleRequests() async throws {
+        let store = InteractionStore()
+        let viewer = "did:plc:viewer"
+        let uri = "at://\(viewer)/app.bsky.graph.follow/first"
+        let author = ProfileViewBasic(did: "did:plc:author", handle: "artist.example",
+                                      viewer: ViewerState(following: uri))
+        let prompt = try #require(store.unfollowRequest(for: author, viewer: viewer))
+        #expect(prompt.profile.handle == author.handle)
+        #expect(store.followUri(for: author) == uri)
+        #expect(!store.canQuickFollow(author, viewer: viewer))
+
+        var deletes: [String] = []
+        await store.confirmUnfollow(prompt, viewer: "did:plc:other") { deletes.append($0) }
+        store.follows[author.did] = uri + "2"
+        await store.confirmUnfollow(prompt, viewer: viewer) { deletes.append($0) }
+        #expect(deletes.isEmpty)
+        #expect(store.followUri(for: author) == uri + "2")
+
+        let current = try #require(store.unfollowRequest(for: author, viewer: viewer))
+        await store.confirmUnfollow(current, viewer: viewer) { _ in throw CancellationError() }
+        #expect(store.followUri(for: author) == uri + "2")
+        await store.confirmUnfollow(current, viewer: viewer) { deletes.append($0) }
+        await store.confirmUnfollow(current, viewer: viewer) { deletes.append($0) }
+        #expect(deletes == [uri + "2"])
+        #expect(store.followUri(for: author) == nil)
+        #expect(store.unfollowRequest(for: author, viewer: viewer) == nil)
+    }
+
+    @Test func pendingOrUnrelatedRecordsCannotBeUnfollowed() {
+        let store = InteractionStore()
+        let author = ProfileViewBasic(did: "did:plc:author", handle: "artist.example")
+        for uri in ["pending", "", "at://did:plc:viewer/app.bsky.feed.like/key",
+                    "at://did:plc:other/app.bsky.graph.follow/key"] {
+            store.follows[author.did] = uri
+            #expect(store.unfollowRequest(for: author, viewer: "did:plc:viewer") == nil)
+        }
+    }
+
     @Test func quickFollowOnlyOffersAnEligibleNewFollow() {
         let store = InteractionStore()
         var author = ProfileViewBasic(did: "did:plc:author", handle: "person.example")

@@ -773,8 +773,8 @@ private struct ImmersivePostPage: View {
     /// Instagram-style outline Follow — white text, thin white ring, no fill.
     private func followButton(_ author: ProfileViewBasic) -> some View {
         Button {
-            guard session.isLoggedIn else { leave(nil); router.showingLogin = true; return }
-            Task { await interactions.toggleFollow(profile: author, session: session) }
+            guard let viewer = session.activeDid else { leave(nil); router.showingLogin = true; return }
+            Task { await interactions.follow(profile: author, viewer: viewer, session: session) }
         } label: {
             Text("Follow")
                 .font(.footnote.weight(.semibold))

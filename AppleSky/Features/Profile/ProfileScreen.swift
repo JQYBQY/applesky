@@ -349,6 +349,7 @@ struct ProfileScreen: View {
     @State private var interactions = InteractionStore.shared
     @State private var showingEdit = false
     @State private var profileShare: URLShareSheet?
+    @State private var unfollow: InteractionStore.UnfollowRequest?
     @State private var showingGoLive = false
     @State private var addingToList = false
     @State private var liveBusy = false
@@ -519,7 +520,7 @@ struct ProfileScreen: View {
                         Task { @MainActor in
                             // A stale tap must never toggle an existing follow off.
                             guard session.activeDid == viewer, quickFollowTarget?.did == target.did else { return }
-                            await interactions.toggleFollow(profile: target, session: session)
+                            await interactions.follow(profile: target, viewer: viewer, session: session)
                         }
                     } options: {
                         profileMenu(profile)
@@ -528,6 +529,7 @@ struct ProfileScreen: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
+        .modifier(UnfollowConfirmation(request: $unfollow))
         .sheet(item: $profileShare) { $0 }
         .sheet(isPresented: $showingEdit) {
             if let profile {
@@ -975,9 +977,7 @@ struct ProfileScreen: View {
     }
 
     private func profileActions(_ p: ProfileViewDetailed) -> some View {
-        let following = interactions.followUri(for: p.basic) != nil
-        let viewer = session.activeDid
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             let policy = p.associated?.chat?.allowIncoming
             if policy != "none" && (policy != "following" || p.viewer?.followedBy != nil) {
                 Button {
@@ -989,13 +989,7 @@ struct ProfileScreen: View {
                         .contentShape(Capsule())
                 }
             }
-            Button {
-                Task { @MainActor in
-                    guard let viewer, viewer == session.activeDid, p.did == displayedProfile?.did,
-                          following == (interactions.followUri(for: p.basic) != nil) else { return }
-                    await interactions.toggleFollow(profile: p.basic, session: session)
-                }
-            } label: {
+            ProfileFollowButton(profile: p.basic, unfollow: $unfollow) { following in
                 Text(following ? "Following" : "Follow")
                     .foregroundStyle(following ? Color.primary : Color.canvas)
                     .frame(maxWidth: .infinity, minHeight: 42)
@@ -1016,11 +1010,8 @@ struct ProfileScreen: View {
             Divider()
         }
         if session.isLoggedIn && !isMe {
-            let following = interactions.followUri(for: p.basic) != nil
-            Button {
-                Task { await interactions.toggleFollow(profile: p.basic, session: session) }
-            } label: {
-                Label(following ? "Following" : "Follow",
+            ProfileFollowButton(profile: p.basic, unfollow: $unfollow) { following in
+                Label(following ? "Unfollow" : "Follow",
                       systemImage: following ? "person.fill.checkmark" : "person.badge.plus")
             }
             Divider()
@@ -1738,6 +1729,50 @@ private struct GoLiveSheet: View {
     }
 }
 
+/// The screen owns the prompt so it survives the menu closing or a row recycling.
+private struct UnfollowConfirmation: ViewModifier {
+    @Binding var request: InteractionStore.UnfollowRequest?
+    @Environment(SessionStore.self) private var session
+
+    func body(content: Content) -> some View {
+        content
+            .alert(item: $request) { target in
+                Alert(title: Text("Unfollow @\(target.profile.handle)?"),
+                      primaryButton: .destructive(Text("Unfollow")) {
+                          Task { await InteractionStore.shared.confirmUnfollow(target, session: session) }
+                      },
+                      secondaryButton: .cancel())
+            }
+            .onChange(of: session.activeDid) { request = nil }
+    }
+}
+
+private struct ProfileFollowButton<Label: View>: View {
+    let profile: ProfileViewBasic
+    @Binding var unfollow: InteractionStore.UnfollowRequest?
+    @ViewBuilder let label: (Bool) -> Label
+    @Environment(SessionStore.self) private var session
+
+    var body: some View {
+        let store = InteractionStore.shared
+        let viewer = session.activeDid
+        let uri = store.followUri(for: profile)
+        Button {
+            guard let viewer, viewer == session.activeDid else { return }
+            if let uri {
+                guard let request = store.unfollowRequest(for: profile, viewer: viewer),
+                      request.id == uri else { return }
+                unfollow = request
+            } else {
+                Task { await store.follow(profile: profile, viewer: viewer, session: session) }
+            }
+        } label: {
+            label(uri != nil)
+        }
+        .disabled(uri == "pending")
+    }
+}
+
 /// Followers / following list.
 struct FollowListScreen: View {
     enum Mode { case followers, following }
@@ -1749,32 +1784,34 @@ struct FollowListScreen: View {
     @State private var users: [ProfileViewBasic] = []
     @State private var cursor: String?
     @State private var loading = false
-    @State private var interactions = InteractionStore.shared
+    @State private var unfollow: InteractionStore.UnfollowRequest?
 
     var body: some View {
         List {
             ForEach(users) { user in
-                Button {
-                    router.push(.profile(actor: user.did))
-                } label: {
-                    HStack(spacing: 10) {
-                        AvatarView(url: user.avatar, size: 40)
-                        VStack(alignment: .leading, spacing: 2) {
-                            AuthorNameView(author: user, font: .subheadline.weight(.medium))
-                            Text("@\(user.handle)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer()
-                        if session.isLoggedIn && user.did != session.activeDid {
-                            let following = interactions.followUri(for: user) != nil
-                            Button(following ? "Following" : "Follow") {
-                                Task { await interactions.toggleFollow(profile: user, session: session) }
+                HStack(spacing: 10) {
+                    Button {
+                        router.push(.profile(actor: user.did))
+                    } label: {
+                        HStack(spacing: 10) {
+                            AvatarView(url: user.avatar, size: 40)
+                            VStack(alignment: .leading, spacing: 2) {
+                                AuthorNameView(author: user, font: .subheadline.weight(.medium))
+                                Text("@\(user.handle)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
-                            .buttonStyle(.bordered)
-                            .font(.caption)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if session.isLoggedIn && user.did != session.activeDid {
+                        ProfileFollowButton(profile: user, unfollow: $unfollow) { following in
+                            Text(following ? "Following" : "Follow")
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.caption)
                     }
                 }
-                .buttonStyle(.plain)
             }
             if cursor != nil || users.isEmpty {
                 ProgressView()
@@ -1783,6 +1820,7 @@ struct FollowListScreen: View {
             }
         }
         .listStyle(.plain)
+        .modifier(UnfollowConfirmation(request: $unfollow))
         .navigationTitle(mode == .followers ? "Followers" : "Following")
         .navigationBarTitleDisplayMode(.inline)
     }

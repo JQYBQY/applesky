@@ -123,9 +123,7 @@ struct FollowableAvatar: View {
                 if showsBadge, let viewer = session.activeDid {
                     Button {
                         Task { @MainActor in
-                            // A stale second tap must never toggle the follow back off.
-                            guard viewer == session.activeDid, interactions.canQuickFollow(author, viewer: viewer) else { return }
-                            await interactions.toggleFollow(profile: author, session: session)
+                            await interactions.follow(profile: author, viewer: viewer, session: session)
                         }
                     } label: {
                         Image(systemName: "plus")
