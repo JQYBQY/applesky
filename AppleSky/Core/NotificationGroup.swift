@@ -11,16 +11,30 @@ extension NotificationView {
     /// Reactions point at another record. Replies, quotes and subscriptions
     /// describe the post itself. Never send a like or follow record to getPosts.
     var postURI: String? {
-        for candidate in [uri, reasonSubject].compactMap({ $0 }) {
-            if let parsed = ATUri(candidate), parsed.collection == "app.bsky.feed.post",
-               !parsed.rkey.isEmpty, parsed.uri == candidate { return candidate }
-        }
+        if Self.isPostURI(uri) { return uri }
+        if let reasonSubject, Self.isPostURI(reasonSubject) { return reasonSubject }
         return nil
     }
 
-    static func previewURIs(_ items: [Self], excluding known: Set<String> = []) -> [String] {
-        var seen = known
-        return items.compactMap(\.postURI).filter { seen.insert($0).inserted }
+    // Rows check this repeatedly while scrolling. Validate the three parts
+    // in place instead of splitting and reconstructing an ATUri each time.
+    private static func isPostURI(_ value: String) -> Bool {
+        let bytes = value.utf8
+        guard bytes.starts(with: "at://".utf8) else { return false }
+        let path = bytes.dropFirst(5)
+        guard let slash = path.firstIndex(of: UInt8(ascii: "/")), slash != path.startIndex else { return false }
+        let collection = "/app.bsky.feed.post/".utf8
+        guard path[slash...].starts(with: collection) else { return false }
+        let key = path[slash...].dropFirst(collection.count)
+        return !key.isEmpty && !key.contains(UInt8(ascii: "/"))
+    }
+
+    static func previewURIs(_ items: [Self], excluding known: (String) -> Bool = { _ in false }) -> [String] {
+        var seen = Set<String>()
+        return items.compactMap { item in
+            guard let uri = item.postURI, !known(uri), seen.insert(uri).inserted else { return nil }
+            return uri
+        }
     }
 }
 

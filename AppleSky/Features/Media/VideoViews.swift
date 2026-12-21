@@ -13,6 +13,7 @@ final class VideoPlaybackManager {
     private struct Preview {
         weak var player: AVPlayer?
         let url: URL?
+        var parked = false
     }
     private var feedPlayers: [Preview] = []
     /// Full-screen / detail player — while set, feed cells stay paused.
@@ -23,12 +24,12 @@ final class VideoPlaybackManager {
     /// A tapped preview already has an asset loading. Keep its metadata but
     /// give the next player independent time, quality, buffer and audio settings.
     func makeItem(for url: URL) -> AVPlayerItem {
-        if let asset = previewAsset(for: url) { return AVPlayerItem(asset: asset) }
+        if let asset = previewAsset(for: url, includingParked: true) { return AVPlayerItem(asset: asset) }
         return AVPlayerItem(url: url)
     }
 
-    func previewAsset(for url: URL) -> AVURLAsset? {
-        for entry in feedPlayers where entry.url == nil || entry.url == url {
+    func previewAsset(for url: URL, includingParked: Bool = false) -> AVURLAsset? {
+        for entry in feedPlayers where (includingParked || !entry.parked) && (entry.url == nil || entry.url == url) {
             guard let preview = entry.player, let item = preview.currentItem, let asset = item.asset as? AVURLAsset,
                   asset.url == url, item.status != .failed, preview.status != .failed else { continue }
             return asset
@@ -40,7 +41,7 @@ final class VideoPlaybackManager {
     func makeCurrent(_ player: AVPlayer) {
         guard exclusive !== player else { return }
         if let exclusive { exclusive.pause() }
-        else { for entry in feedPlayers where entry.player !== player { entry.player?.pause() } }
+        else { for entry in feedPlayers where !entry.parked && entry.player !== player { entry.player?.pause() } }
         exclusive = player
     }
 
@@ -53,12 +54,25 @@ final class VideoPlaybackManager {
     }
 
     func resumeIfVisible(_ player: AVPlayer) {
-        if exclusive == nil, feedPlayers.contains(where: { $0.player === player }) { player.play() }
+        if exclusive == nil, feedPlayers.contains(where: { !$0.parked && $0.player === player }) { player.play() }
+    }
+
+    // Retain only a weak registration during the short reversal window.
+    // Preloading can still see the buffered stream, but cannot restart it.
+    func park(_ player: AVPlayer) {
+        player.pause()
+        if let index = feedPlayers.firstIndex(where: { $0.player === player }) {
+            feedPlayers[index].parked = true
+        }
+    }
+
+    func forgetPreview(_ player: AVPlayer) {
+        feedPlayers.removeAll { $0.player == nil || $0.player === player }
     }
 
     func deactivate(_ player: AVPlayer) {
         player.pause()
-        feedPlayers.removeAll { $0.player == nil || $0.player === player }
+        forgetPreview(player)
         if exclusive === player {
             exclusive = nil
             // During a handoff the next focused clip can claim playback
@@ -66,7 +80,7 @@ final class VideoPlaybackManager {
             guard feedPlayers.count > 0 else { return }
             Task { @MainActor in
                 guard self.exclusive == nil else { return }
-                for entry in self.feedPlayers { entry.player?.play() }
+                for entry in self.feedPlayers where !entry.parked { entry.player?.play() }
             }
         }
     }
@@ -192,7 +206,7 @@ final class FeedVideoPreview {
         if value {
             activate()
         } else if let player {
-            VideoPlaybackManager.shared.deactivate(player)
+            VideoPlaybackManager.shared.park(player)
             // Allow quick reversals to reuse the paused stream.
             pending = Task { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
@@ -215,8 +229,8 @@ final class FeedVideoPreview {
         indicator.reset()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
-        // A parked player was already paused and unregistered at the threshold.
         if visible { VideoPlaybackManager.shared.deactivate(player) }
+        else { VideoPlaybackManager.shared.forgetPreview(player) }
         player.replaceCurrentItem(with: nil)
         self.player = nil
         frameReady.reset()

@@ -27,19 +27,25 @@ struct NotificationsScreen: View {
                             }
                             .overlay(alignment: .bottom) { Divider() }
                     }
-                    // A page-style TabView otherwise clips its child lists at the tab bar.
-                    // Leave clearance at the end of the scrollable content, not under the pager.
+                    // A horizontal TabView claims even the outward swipe on All.
+                    // Keep both scroll positions, but recognize only a real tab change.
                     GeometryReader { proxy in
-                        TabView(selection: selection) {
-                            NotificationList(stream: .all, active: selection.wrappedValue == .all)
-                                .tag(NotificationPage.all)
-                            NotificationList(stream: .mentions, active: selection.wrappedValue == .mentions)
-                                .tag(NotificationPage.mentions)
+                        let page = selection.wrappedValue
+                        ZStack {
+                            notificationPage(.all, stream: .all, selected: page, width: proxy.size.width)
+                            notificationPage(.mentions, stream: .mentions, selected: page, width: proxy.size.width)
                         }
-                        .tabViewStyle(.page(indexDisplayMode: .never))
+                        .clipped()
                         .contentMargins(.bottom, proxy.safeAreaInsets.bottom, for: .scrollContent)
                         .scrollEdgeEffectHidden(true, for: .bottom)
                         .ignoresSafeArea(.container, edges: .bottom)
+                        .pagerSwipe(reservingLeadingEdge: pushed, canStep: { step in
+                            selection.wrappedValue.destination(for: step) != nil
+                        }, onStep: { step in
+                            if let tab = selection.wrappedValue.destination(for: step) {
+                                withAnimation(.easeOut(duration: 0.18)) { selection.wrappedValue = tab }
+                            }
+                        })
                     }
                 }
                 .id(session.activeDid)
@@ -57,6 +63,16 @@ struct NotificationsScreen: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func notificationPage(_ page: NotificationPage, stream: NotificationStream,
+                                  selected: NotificationPage, width: CGFloat) -> some View {
+        let active = page == selected
+        return NotificationList(stream: stream, active: active)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .offset(x: active ? 0 : (page == .all ? -width : width))
+            .allowsHitTesting(active)
+            .accessibilityHidden(!active)
     }
 
     private var settingsLink: some View {
@@ -96,6 +112,17 @@ struct NotificationsScreen: View {
             }
         }
         .frame(maxWidth: 480)
+    }
+}
+
+extension NotificationPage {
+    // Leave the rightward drag on All to the native interactive navigation pop.
+    func destination(for step: PagerStep) -> Self? {
+        switch (self, step) {
+        case (.all, .next): .mentions
+        case (.mentions, .previous): .all
+        default: nil
+        }
     }
 }
 
@@ -239,11 +266,12 @@ private struct NotificationList: View {
             }
             // The bundle shows avatars only. Load its full posts in the dedicated list.
             let previews = stream == .all ? fresh.filter { $0.reason != "subscribed-post" } : fresh
-            let posts = await session.notificationPreviews(for: previews, excluding: reset ? [] : Set(subjects.keys))
+            let wanted = NotificationView.previewURIs(previews) { !reset && subjects[$0] != nil }
+            let posts = await session.notificationPreviews(uris: wanted)
             guard requestID == id, !Task.isCancelled, session.activeDid == did else { return }
             if reset {
                 index = NotificationGroup.Index()
-                let current = Set(previews.compactMap(\.postURI))
+                let current = Set(wanted)
                 subjects = subjects.filter { current.contains($0.key) }
                 lastRefresh = Date()
             }
@@ -268,8 +296,7 @@ private struct NotificationList: View {
 extension SessionStore {
     /// Fetch each distinct post once per page. Text and navigation remain available
     /// even when a post has disappeared or the preview request fails.
-    func notificationPreviews(for items: [NotificationView], excluding known: Set<String> = []) async -> [PostView] {
-        let wanted = NotificationView.previewURIs(items, excluding: known)
+    func notificationPreviews(uris wanted: [String]) async -> [PostView] {
         guard !wanted.isEmpty, !Task.isCancelled else { return [] }
         return (try? await withAuthRetry { t in try await BskyAPI.posts(t, uris: wanted) }) ?? []
     }

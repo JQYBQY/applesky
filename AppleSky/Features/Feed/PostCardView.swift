@@ -739,14 +739,7 @@ private struct RenderedPostCard: View {
         .clipShape(RoundedRectangle(cornerRadius: PostCardView.listMediaRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: PostCardView.listMediaRadius, style: .continuous)
             .strokeBorder(.separator.opacity(0.5), lineWidth: 0.5))
-        .overlay {
-            if blurred {
-                BlurRevealLabel()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture { revealed = true }
-            }
-        }
+        .sensitiveCover(blurred) { revealed = true }
     }
 
     private func openPreview(_ item: PostMedia.Item, at index: Int) {

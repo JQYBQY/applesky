@@ -41,6 +41,42 @@ import Testing
         #expect(log.records.isEmpty)
     }
 
+    @Test func videoCheckpointsPreserveLegacyHistoryAndDoNotRewriteIt() throws {
+        let temp = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let archive = temp.appending(path: "history.json")
+        let recent = temp.appending(path: "history-recent.json")
+        let entry = Visit.entry(post("legacy"))
+        try PrivateFiles.write([entry.id: entry], at: archive)
+        let log = ReadingLog()
+        log.activate("a", directory: temp)
+        #expect(log.records[entry.id]?.detail == "legacy")
+        let clip = post("clip", key: "movie")
+        for n in 0..<1998 { log.record(Visit(kind: .post, target: String(n), title: "Post")) }
+        log.progress(clip, seconds: 5, duration: 90)
+        log.activate("a", directory: temp)
+        let original = try Data(contentsOf: archive)
+        for time in [10, 15, 20] {
+            log.progress(clip, seconds: Double(time), duration: 90)
+            log.flush()
+        }
+        log.activate("a", directory: temp)
+        #expect(log.records.count == 2000)
+        #expect(log.records["video" + clip.uri]?.seconds == 20)
+        #expect(try Data(contentsOf: archive) == original)
+        let checkpoint = try Data(contentsOf: recent)
+        #expect(checkpoint.count < original.count / 100)
+        log.post(post("new", key: "extra"))
+        log.activate("a", directory: temp)
+        #expect(log.records.count == 1901)
+        #expect(!FileManager.default.fileExists(atPath: recent.path))
+        log.clear()
+        log.activate("a", directory: temp)
+        try checkpoint.write(to: recent)
+        log.activate("a", directory: temp)
+        #expect(log.records.isEmpty)
+    }
+
     @Test func historyEvictsExactlyOneBatchByDateIncludingTies() {
         let log = ReadingLog()
         let temp = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

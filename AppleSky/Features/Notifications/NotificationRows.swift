@@ -15,6 +15,57 @@ enum NotificationPreviewPolicy: Equatable {
     }
 }
 
+struct NotificationPreview {
+    let media: PostMedia.Source?
+    let policy: NotificationPreviewPolicy
+    let usesFallback: Bool
+
+    @MainActor init(post: PostView?, restricted: Bool, preference: NsfwPreference) {
+        let sensitive = post.map { ContentLabels.isNsfw($0) } ?? false
+        let direct = PostMedia.source(post?.embed)
+        let fallback = !restricted && sensitive && preference == .blurred && direct == nil
+            ? Self.fallbackMedia(post?.embed) : nil
+        usesFallback = fallback != nil
+        policy = .decide(restricted: restricted, sensitive: sensitive, preference: preference,
+                         hasMedia: direct != nil || usesFallback)
+        media = policy == .hidden ? nil : direct ?? fallback
+    }
+
+    /// Link cards, quoted posts and videos without a playable stream can
+    /// still have a safe-to-blur poster. Never borrow a restricted quote.
+    @MainActor private static func fallbackMedia(_ embed: EmbedView?) -> PostMedia.Source? {
+        guard let embed else { return nil }
+        if let thumb = embed.thumbnail ?? embed.media?.thumbnail ?? embed.external?.thumb ?? embed.media?.external?.thumb {
+            return .images([EmbedImageView(thumb: thumb)])
+        }
+        guard let quote = embed.quotedRecord, !quote.isBlocked, !quote.isNotFound, !quote.isDetached,
+              let uri = quote.uri, !InteractionStore.shared.isHidden(uri),
+              let author = quote.author, author.viewer?.blockedBy != true,
+              author.viewer?.blocking == nil, author.viewer?.muted != true else { return nil }
+        return quote.previewMedia
+    }
+}
+
+/// Compact reactions already have a button around the preview. The first
+/// tap reveals in place, and a subsequent tap follows the usual route.
+private struct NotificationPreviewButton<Content: View>: View {
+    let blurred: Bool
+    var opensProfile = false
+    let action: () -> Void
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var revealed = false
+
+    var body: some View {
+        let covered = blurred && !revealed
+        Button {
+            if covered { revealed = true } else { action() }
+        } label: {
+            content(covered)
+        }
+        .accessibilityHint(covered ? "Reveals this media" : opensProfile ? "Opens the profile" : "Opens this post")
+    }
+}
+
 extension NotificationView {
     // The timestamp sits in a narrow rail. Keep older dates on one line too.
     var compactTime: String {
@@ -73,6 +124,30 @@ extension View {
     }
 }
 
+/// The first New posts row can reach the enclosing List's pan. Give the
+/// system's full-width back gesture first refusal for the whole list,
+/// without installing another drag or overriding navigation delegates.
+private struct NewPostsSwipePriority: UIViewRepresentable {
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) {}
+
+    final class Probe: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil, let nav = pushedController?.navigationController,
+                  let back = nav.interactiveContentPopGestureRecognizer else { return }
+            var ancestor = superview
+            while let view = ancestor {
+                if let list = view as? UIScrollView {
+                    list.panGestureRecognizer.require(toFail: back)
+                    return
+                }
+                ancestor = view.superview
+            }
+        }
+    }
+}
+
 /// Use the feed layout for authored posts and compact rows for reactions and the account sheet.
 struct NotificationRows: View {
     let groups: [NotificationGroup]
@@ -115,19 +190,25 @@ struct NotificationRows: View {
                     .notificationRow(unread: isUnread)
             } else {
                 ForEach(group.items) { item in
+                    let uri = item.postURI
                     Group {
                         if !bundlePosts, item.reason == "subscribed-post", let post = subjects[item.uri],
                            post.author.did == item.author.did, !isRestricted(item, post) {
-                            row(item, in: group)
+                            row(item, uri: uri, in: group)
                                 .onScrollVisibilityChange(threshold: 0.25) { visible in
                                     if visible { markOpened([item]) }
                                 }
                         } else {
-                            row(item, in: group)
+                            row(item, uri: uri, in: group)
                         }
                     }
                     .buttonStyle(.plain)
-                    .notificationRow(unread: session.notificationReads.unread(item), isPost: item.postURI != nil,
+                    .background {
+                        if !bundlePosts, item.reason == "subscribed-post", item.id == groups.first?.first.id {
+                            NewPostsSwipePriority().allowsHitTesting(false)
+                        }
+                    }
+                    .notificationRow(unread: session.notificationReads.unread(item), isPost: uri != nil,
                                      showsDivider: group.showsDivider(after: item))
                 }
             }
@@ -155,10 +236,8 @@ struct NotificationRows: View {
         let count = authors.count - 1
         let others = count == 0 ? "" : count == 1 ? " and 1 other" : " and \(count) others"
         let post = subjects[uri]
-        let media = PostMedia.source(post?.embed)
-        let policy = NotificationPreviewPolicy.decide(
-            restricted: isRestricted(group.first, post), sensitive: post.map { ContentLabels.isNsfw($0) } ?? false,
-            preference: settings.nsfw, hasMedia: media != nil)
+        let preview = NotificationPreview(post: post, restricted: isRestricted(group.first, post), preference: settings.nsfw)
+        let thumbnail = settings.textOnly ? nil : preview.media?.previewURL
         let limit = compact ? 3 : 6
         let showingAll = expanded.contains(group.id)
         let size: CGFloat = compact ? 32 : 40
@@ -187,16 +266,20 @@ struct NotificationRows: View {
                         .accessibilityLabel(showingAll ? "Show fewer people" : "Show all \(authors.count) people")
                     }
                 }
-                Button { markOpened(group.items); open(.post(uri: uri)) } label: {
+                NotificationPreviewButton(blurred: preview.policy == .blurMedia && thumbnail != nil) {
+                    markOpened(group.items)
+                    open(.post(uri: uri))
+                } content: { covered in
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(Text(group.first.author.name).bold())\(others) \(group.summary)")
                             .font(.subheadline)
-                        preview(group.first, post: post, policy: policy, media: media)
+                        previewContent(group.first, post: post, preview: preview, url: thumbnail, blurred: covered)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .accessibilityHint("Opens this post")
+                .id(RevealScope(viewer: session.activeDid, uri: uri, cid: post?.cid ?? group.first.cid,
+                                preference: settings.nsfw.rawValue))
             }
         }
         .padding(.horizontal, 14)
@@ -243,13 +326,11 @@ struct NotificationRows: View {
     }
 
     @ViewBuilder
-    private func row(_ item: NotificationView, in group: NotificationGroup) -> some View {
-        let post = item.postURI.flatMap { subjects[$0] }
-        let media = PostMedia.source(post?.embed)
-        let policy = NotificationPreviewPolicy.decide(
-            restricted: isRestricted(item, post), sensitive: post.map { ContentLabels.isNsfw($0) } ?? false,
-            preference: settings.nsfw, hasMedia: media != nil)
-        if !compact, policy != .hidden, let post, post.uri == item.uri, post.author.did == item.author.did {
+    private func row(_ item: NotificationView, uri: String?, in group: NotificationGroup) -> some View {
+        let post = uri.flatMap { subjects[$0] }
+        let preview = NotificationPreview(post: post, restricted: isRestricted(item, post), preference: settings.nsfw)
+        if !compact, !preview.usesFallback, preview.policy != .hidden,
+           let post, post.uri == item.uri, post.author.did == item.author.did {
             ProfilePostRow(item: FeedViewPost(post: post), notification: item)
                 .simultaneousGesture(TapGesture().onEnded { markOpened([item]) })
                 .id(RevealScope(viewer: session.activeDid, uri: post.uri, cid: post.cid,
@@ -262,14 +343,15 @@ struct NotificationRows: View {
                     }
                 }
         } else {
-            Button {
+            let thumbnail = settings.textOnly ? nil : preview.media?.previewURL
+            NotificationPreviewButton(blurred: preview.policy == .blurMedia && thumbnail != nil, opensProfile: uri == nil) {
                 markOpened([item])
-                if let uri = item.postURI {
+                if let uri {
                     open(.post(uri: uri))
                 } else {
                     open(.profile(actor: item.author.did))
                 }
-            } label: {
+            } content: { covered in
                 HStack(alignment: .top, spacing: 10) {
                     VStack(spacing: 4) {
                         avatar(item)
@@ -282,7 +364,7 @@ struct NotificationRows: View {
                     }
                     .frame(width: 40)
                     VStack(alignment: .leading, spacing: 4) {
-                        if item.postURI == item.uri {
+                        if uri == item.uri {
                             VStack(alignment: .leading, spacing: 2) {
                                 AuthorNameView(author: item.author, font: .subheadline.weight(.semibold))
                                 Text(item.shortActivity).font(.footnote).foregroundStyle(.secondary)
@@ -292,8 +374,8 @@ struct NotificationRows: View {
                             Text("\(Text(item.author.name).bold()) \(group.summary)").font(.subheadline)
                                 .frame(minHeight: 36, alignment: .center)
                         }
-                        if item.postURI != nil {
-                            preview(item, post: post, policy: policy, media: media)
+                        if uri != nil {
+                            previewContent(item, post: post, preview: preview, url: thumbnail, blurred: covered)
                         }
                     }
                 }
@@ -302,7 +384,8 @@ struct NotificationRows: View {
                 .padding(.vertical, 8)
                 .contentShape(Rectangle())
             }
-            .accessibilityHint(item.postURI == nil ? "Opens the profile" : "Opens this post")
+            .id(RevealScope(viewer: session.activeDid, uri: uri ?? item.uri, cid: post?.cid ?? item.cid,
+                            preference: settings.nsfw.rawValue))
         }
     }
 
@@ -324,33 +407,44 @@ struct NotificationRows: View {
             } ?? false)
     }
 
-    private func preview(_ item: NotificationView, post: PostView?, policy: NotificationPreviewPolicy,
-                         media: PostMedia.Source?) -> some View {
-        let hidden = policy == .hidden
-        let blurred = policy == .blurMedia
+    private func previewContent(_ item: NotificationView, post: PostView?, preview: NotificationPreview,
+                                url: URL?, blurred: Bool) -> some View {
+        let hidden = preview.policy == .hidden
+        let media = preview.media
         let text = hidden ? "" : PostImagePolicy.text(post?.text ?? item.record?.text ?? "")
-        return HStack(spacing: 12) {
+        let large = !compact && preview.usesFallback && item.uri == post?.uri
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             VStack(alignment: .leading, spacing: 4) {
                 if hidden {
                     Label("Preview hidden", systemImage: "eye.slash")
                 } else if !text.isEmpty {
                     Text(text).lineLimit(2)
-                } else if item.postURI != nil {
+                } else {
                     Text(media?.isVideo == true ? "Video" : media == nil ? "View post" : "Photo")
                 }
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-            if !hidden, !settings.textOnly, let media, let url = media.previewURL {
-                CachedImage(url: url, targetWidth: 72)
-                    .frame(width: 62, height: 62).clipped()
-                    .blur(radius: blurred ? 14 : 0, opaque: true)
+            if !large { Spacer(minLength: 0) }
+            if let media, let url {
+                let side: CGFloat = preview.policy == .blurMedia ? 80 : 62
+                Group {
+                    if large {
+                        Color.clear.aspectRatio(1.5, contentMode: .fit)
+                            .overlay { CachedImage(url: url, targetWidth: 360) }
+                    } else {
+                        CachedImage(url: url, targetWidth: 84)
+                            .frame(width: side, height: side)
+                    }
+                }
+                    .clipped()
+                    .blur(radius: blurred ? (large ? 24 : 14) : 0, opaque: true)
                     .overlay {
-                        if blurred { Image(systemName: "eye.slash.fill").foregroundStyle(.white).shadow(radius: 2) }
+                        if blurred { BlurRevealLabel(compact: !large) }
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if media.isVideo || media.count > 1 {
+                        if !blurred && (media.isVideo || media.count > 1) {
                             Image(systemName: media.isVideo ? "play.fill" : "square.stack.fill")
                                 .font(.caption2).foregroundStyle(.white).padding(5)
                                 .background(.black.opacity(0.62), in: Circle()).padding(4)

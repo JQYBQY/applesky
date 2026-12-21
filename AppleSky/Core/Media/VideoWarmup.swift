@@ -59,7 +59,7 @@ final class VideoWarmup {
     /// deliberate navigation or a Reel to make room for a speculative card.
     func preparePreview(_ url: URL, resolution: CGSize) {
         guard canPreload(), entries[url] == nil, tappedAsset?.url != url,
-              VideoPlaybackManager.shared.previewAsset(for: url) == nil else { return }
+              VideoPlaybackManager.shared.previewAsset(for: url, includingParked: true) == nil else { return }
         if let old = entries.first(where: { $0.value.preview }) {
             entries.removeValue(forKey: old.key)
             old.value.player.replaceCurrentItem(with: nil)

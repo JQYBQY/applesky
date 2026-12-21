@@ -365,6 +365,39 @@ struct InteractionRegressionTests {
         }
     }
 
+    @Test func notificationPreviewsUseActualImagesAndRespectRestrictions() {
+        let alert = item("new", "did:plc:test")
+        let url = "https://cdn.example/art.jpg"
+        let images = EmbedView(images: [EmbedImageView(thumb: url)])
+        let quote = EmbedRecordView(uri: "at://did:plc:test/app.bsky.feed.post/q", author: alert.author, embeds: [images])
+        var post = PostView(uri: alert.uri, cid: alert.cid, author: alert.author, labels: [ATLabel(val: "graphic-media")])
+        func preview(_ preference: NsfwPreference = .blurred, restricted: Bool = false) -> NotificationPreview {
+            NotificationPreview(post: post, restricted: restricted, preference: preference)
+        }
+        for embed in [images, EmbedView(record: quote), EmbedView(external: EmbedExternalView(uri: "https://example.org", thumb: url)),
+                      EmbedView(type: "app.bsky.embed.video#view", thumbnail: url)] {
+            post.embed = embed
+            #expect(preview().policy == .blurMedia)
+            #expect(preview().media?.previewURL?.absoluteString == url)
+            #expect(preview().usesFallback == (embed.images == nil))
+            #expect(preview(.sfw).policy == .hidden)
+            #expect(preview(.sfw).media == nil)
+            #expect(preview(restricted: true).media == nil)
+        }
+        var muted = quote
+        muted.author?.viewer = ViewerState(muted: true)
+        post.embed = EmbedView(record: muted)
+        #expect(preview().policy == .hidden)
+        #expect(preview().media == nil)
+    }
+
+    @Test func notificationPagerLeavesBackSwipeFreeOnAll() {
+        #expect(NotificationPage.all.destination(for: .previous) == nil)
+        #expect(NotificationPage.all.destination(for: .next) == .mentions)
+        #expect(NotificationPage.mentions.destination(for: .previous) == .all)
+        #expect(NotificationPage.mentions.destination(for: .next) == nil)
+    }
+
     @Test func notificationsGroupOnlyAdjacentEvents() {
         let a = item("new", "did:plc:a")
         let b = item("other", "did:plc:b")
@@ -405,7 +438,12 @@ struct InteractionRegressionTests {
         #expect(repost.postURI == a.uri)
         #expect(follow.postURI == nil)
         #expect(NotificationView.previewURIs([like, a, follow, repost]) == [a.uri])
-        #expect(NotificationView.previewURIs([like, a, repost], excluding: [a.uri]).isEmpty)
+        #expect(NotificationView.previewURIs([like, a, repost], excluding: { $0 == a.uri }).isEmpty)
+        for bad in ["", "at:///app.bsky.feed.post/a", a.uri + "/extra", "at://did:plc:a/app.bsky.feed.post/"] {
+            var malformed = a
+            malformed.uri = bad
+            #expect(malformed.postURI == nil)
+        }
     }
 }
 

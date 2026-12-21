@@ -42,6 +42,66 @@ enum PrivateFiles {
     }
 }
 
+/// Serialize on one queue across account switches. A playback checkpoint
+/// or a handful of scrolled posts writes just the changes since the last
+/// full save. The generation makes a leftover changes file harmless if the
+/// app exits between replacing the archive and deleting the old changes.
+private final class HistoryFiles: @unchecked Sendable {
+    private struct Snapshot: Codable {
+        let generation: UUID
+        let visits: [String: Visit]
+    }
+
+    private static let writer = DispatchQueue(label: "AppleSky.visits", qos: .utility)
+    private let archive: URL
+    private let recent: URL
+    // Access only on writer.
+    private var generation: UUID?
+    private var changes: [String: Visit] = [:]
+
+    init(_ archive: URL) {
+        self.archive = archive
+        recent = archive.deletingLastPathComponent().appending(path: "history-recent.json")
+    }
+
+    func load() -> [String: Visit] {
+        Self.writer.sync {
+            guard let base = PrivateFiles.read(Snapshot.self, at: archive) else {
+                // Original installations use a plain dictionary until the next write.
+                return PrivateFiles.read([String: Visit].self, at: archive) ?? [:]
+            }
+            generation = base.generation
+            guard let delta = PrivateFiles.read(Snapshot.self, at: recent),
+                  delta.generation == base.generation else { return base.visits }
+            changes = delta.visits
+            return base.visits.merging(changes) { _, latest in latest }
+        }
+    }
+
+    func save(_ records: [String: Visit], changed: Set<String>?) {
+        Self.writer.async { [self] in
+            do {
+                if let generation, let changed, changed.count <= 64 {
+                    for key in changed { changes[key] = records[key] }
+                    if changes.count <= 64 {
+                        try PrivateFiles.write(Snapshot(generation: generation, visits: changes), at: recent)
+                        return
+                    }
+                }
+                // Evictions and Clear replace the complete snapshot.
+                let base = Snapshot(generation: UUID(), visits: records)
+                try PrivateFiles.write(base, at: archive)
+                generation = base.generation
+                changes.removeAll()
+                try? FileManager.default.removeItem(at: recent)
+            } catch {
+                // Retry with the full in-memory history on the next save.
+                generation = nil
+            }
+        }
+    }
+}
+
 /// The read filter has a separate lifecycle. Browsing history can be erased without resurfacing posts.
 @MainActor @Observable final class ReadingLog {
     static let shared = ReadingLog()
@@ -52,7 +112,9 @@ enum PrivateFiles {
         didSet { if let file { UserDefaults.standard.set(paused, forKey: file.path + ".paused") } }
     }
     @ObservationIgnored private var save: Task<Void, Never>?
-    private static let writer = DispatchQueue(label: "AppleSky.visits", qos: .utility)
+    @ObservationIgnored private var files: HistoryFiles?
+    @ObservationIgnored private var changed = Set<String>()
+    @ObservationIgnored private var replaceArchive = false
     var recent: [Visit] { records.values.sorted { $0.date > $1.date } }
 
     func activate(_ did: String?, directory: URL? = nil) {
@@ -61,12 +123,17 @@ enum PrivateFiles {
         let url = (directory ?? PrivateFiles.directory(did)).appending(path: "history.json")
         file = url
         paused = UserDefaults.standard.bool(forKey: url.path + ".paused")
-        records = Self.writer.sync { PrivateFiles.read([String: Visit].self, at: url) ?? [:] }
+        let storage = HistoryFiles(url)
+        files = storage
+        records = storage.load()
     }
 
     func record(_ visit: Visit) {
         guard !paused, file != nil else { return }
+        let previousCount = records.count
         Self.insert(visit, into: &records)
+        if records.count < previousCount { replaceArchive = true }
+        if !replaceArchive { changed.insert(visit.id) }
         guard save == nil else { return }
         save = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
@@ -120,14 +187,16 @@ enum PrivateFiles {
 
     func clear() {
         records = [:]
+        replaceArchive = true
         flush()
     }
 
     func flush() {
-        guard let file else { return }
         save?.cancel()
         save = nil
-        let snapshot = records
-        Self.writer.async { try? PrivateFiles.write(snapshot, at: file) }
+        guard replaceArchive || !changed.isEmpty else { return }
+        files?.save(records, changed: replaceArchive ? nil : changed)
+        changed = []
+        replaceArchive = false
     }
 }

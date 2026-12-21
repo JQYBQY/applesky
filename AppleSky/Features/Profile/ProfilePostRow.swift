@@ -190,17 +190,11 @@ private struct ResolvedProfilePostRow: View {
                 }
             }
         }
+        .blur(radius: blurred ? 24 : 0)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
             .strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
-        .overlay {
-            if blurred {
-                BlurRevealLabel()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture { revealed = true }
-            }
-        }
+        .sensitiveCover(blurred) { revealed = true }
         .overlay(alignment: .bottomTrailing) {
             if media.items.count > shown.count {
                 Text("+\(media.items.count - shown.count)")
@@ -219,11 +213,10 @@ private struct ResolvedProfilePostRow: View {
         Color.clear
             .overlay {
                 PostThumbnail(item: m, width: 420, blurred: blurred)
-                    .blur(radius: blurred ? 24 : 0)
             }
             .clipped()
             .overlay {
-                if m.isVideo {
+                if m.isVideo && !blurred {
                     Image(systemName: "play.circle.fill")
                         .font(.system(size: 40))
                         .foregroundStyle(.white)

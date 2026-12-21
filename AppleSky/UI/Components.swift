@@ -53,6 +53,26 @@ struct BlurRevealLabel: View {
     }
 }
 
+extension View {
+    /// A single reveal target over the entire album. Underlying taps and
+    /// VoiceOver actions become available only after the cover is dismissed.
+    func sensitiveCover(_ blurred: Bool, reveal: @escaping () -> Void) -> some View {
+        allowsHitTesting(!blurred)
+            .accessibilityHidden(blurred)
+            .overlay {
+                if blurred {
+                    Button(action: reveal) {
+                        BlurRevealLabel()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Reveals this media")
+                }
+            }
+    }
+}
+
 /// An avatar with a little + in its corner for authors you don't follow yet — tap it to
 /// follow them without leaving the feed. Your own avatar and authors you already follow
 /// show no badge; the follow is optimistic, so the + vanishes the moment it's tapped.
