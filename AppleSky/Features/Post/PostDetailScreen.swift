@@ -526,7 +526,7 @@ struct PostDetailScreen: View {
                                     if commentsOnly {
                                         CommentsHeader(post: post)
                                     } else {
-                                        MainPostView(post: post, showWatch: !isStandalone,
+                                        MainPostView(post: post, inBrowser: browserScroll != nil,
                                                      replyControls: isStandalone && isMyThread ? { showingGate = true } : nil,
                                                      focusReply: drawerMoving ? nil : { replyFocused = true }) { media, index in
                                             lightboxMedia = LightboxSelection(media, start: index)
@@ -923,7 +923,7 @@ private struct PostAuthorTitle: View {
 /// The focused post: full media, text, stats row, action bar.
 struct MainPostView: View {
     let post: PostView
-    let showWatch: Bool
+    let inBrowser: Bool
     var replyControls: (() -> Void)? = nil
     /// Focuses the comment composer down in the tab bar band — the action row's reply
     /// button. Nil in previews and anywhere there is no composer to focus.
@@ -934,22 +934,9 @@ struct MainPostView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if showWatch {
-                HStack(spacing: 4) {
-                    Button {
-                        router.push(.profile(actor: post.author.did))
-                    } label: {
-                        HStack(spacing: 8) {
-                            FollowableAvatar(author: post.author, size: 40)
-                            VStack(alignment: .leading, spacing: 1) {
-                                AuthorNameView(author: post.author, font: .subheadline.weight(.semibold))
-                                Text("@\(post.author.handle)").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    WatchButton(post: post)
+            if inBrowser {
+                BrowserPostHeader(post: post) {
+                    router.push(.profile(actor: post.author.did))
                 }
             }
 
@@ -968,7 +955,8 @@ struct MainPostView: View {
                     .transition(.identity)
             }
         }
-        .padding(.vertical, 10)
+        .padding(.top, inBrowser ? 0 : 10)
+        .padding(.bottom, 10)
     }
 
 }

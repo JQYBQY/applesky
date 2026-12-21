@@ -55,6 +55,49 @@ enum BrowserDock {
     }
 }
 
+/// Both layers meet at the grabber when the drag settles. Use the same
+/// author row so swapping the thread for the preview cannot resize the avatar.
+struct BrowserPostHeader: View {
+    let post: PostView
+    let selectAuthor: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            FollowableAvatar(author: post.author, size: 32, openProfile: selectAuthor)
+            VStack(alignment: .leading, spacing: 1) {
+                AuthorNameView(author: post.author, font: .subheadline.weight(.semibold))
+                Text("@\(post.author.handle)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: selectAuthor)
+            .accessibilityAction { selectAuthor() }
+            WatchButton(post: post)
+        }
+    }
+}
+
+struct BrowserPostPreview: View {
+    let post: PostView
+    let expand: () -> Void
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            BrowserPostHeader(post: post, selectAuthor: expand)
+            if !post.text.isEmpty && verticalSizeClass != .compact {
+                Text(post.text).font(.subheadline).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: expand)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .accessibilityAction(named: "Open comments", expand)
+    }
+}
+
 /// Only the background extends beneath the home indicator. The grabber and buttons
 /// remain in the safe area, leaving the same small gap above the dock at either height.
 struct BrowserBottomBar<Controls: View, Content: View>: View {

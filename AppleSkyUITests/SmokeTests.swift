@@ -749,16 +749,29 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(close.waitForExistence(timeout: 30))
         let author = app.staticTexts["@artist.bsky.social"].firstMatch
         XCTAssertTrue(author.waitForExistence(timeout: 5))
+        let dock = app.otherElements["browser-dock"].firstMatch
+        let avatar = dock.buttons["timeline-avatar"].firstMatch
+        XCTAssertTrue(avatar.waitForExistence(timeout: 5))
+        let preview = avatar.frame.offsetBy(dx: -dock.frame.minX, dy: -dock.frame.minY)
+        func checkHeader() {
+            XCTAssertTrue(avatar.waitForExistence(timeout: 5))
+            let current = avatar.frame.offsetBy(dx: -dock.frame.minX, dy: -dock.frame.minY)
+            XCTAssertEqual(current.width, preview.width, accuracy: 1)
+            XCTAssertEqual(current.height, preview.height, accuracy: 1)
+            XCTAssertEqual(current.minX, preview.minX, accuracy: 1)
+            XCTAssertEqual(current.minY, preview.minY, accuracy: 1)
+        }
         let comments = app.buttons["Comments"].firstMatch
         XCTAssertTrue(comments.waitForExistence(timeout: 5))
         comments.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
-        let dock = app.otherElements["browser-dock"].firstMatch
+        checkHeader()
         let start = dock.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.32))
         start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 2, dy: 48)))
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         XCTAssertTrue(comments.isHittable)
         XCTAssertTrue(author.waitForExistence(timeout: 5))
+        checkHeader()
         // Pull from the action row, pause with the drawer high up, then let go.
         let save = dock.buttons["Save to board"].firstMatch
         let origin = save.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))

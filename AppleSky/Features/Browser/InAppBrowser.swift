@@ -202,7 +202,6 @@ private struct BrowserDrawer: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(Router.self) private var parent
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var actions = Router()
     @State private var scroll = BrowserThreadScroll()
     @State private var showingThread = false
@@ -279,7 +278,7 @@ private struct BrowserDrawer: View {
             .frame(height: height)
             .overlay(alignment: .top) {
                 if let post = request.post {
-                    postPreview(post)
+                    BrowserPostPreview(post: post, expand: expand)
                         .fixedSize(horizontal: false, vertical: true)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                         .accessibilityHidden(minimized || mounted)
@@ -348,29 +347,6 @@ private struct BrowserDrawer: View {
                 .padding(.bottom, 4)
             }
         }
-    }
-
-    private func postPreview(_ post: PostView) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                AvatarView(url: post.author.avatar, size: 32)
-                VStack(alignment: .leading, spacing: 1) {
-                    AuthorNameView(author: post.author, font: .subheadline.weight(.semibold))
-                    Text("@\(post.author.handle)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
-                Image(systemName: "chevron.up").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                WatchButton(post: post)
-            }
-            if !post.text.isEmpty && verticalSizeClass != .compact {
-                Text(post.text).font(.subheadline).lineLimit(2)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 4)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: expand)
-        .accessibilityAction(named: "Open comments", expand)
     }
 
     private func expand() {

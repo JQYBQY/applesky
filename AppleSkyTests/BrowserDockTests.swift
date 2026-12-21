@@ -37,6 +37,34 @@ struct BrowserDockTests {
         #expect(travel.height(pull: 60, expanded: false, minimized: false) == 76)
     }
 
+    @MainActor @Test func authorRowMatchesWhenTheDrawerSettles() throws {
+        let post = try #require(BrowserRequest.uiTestSample.post)
+        let session = SessionStore(), router = Router(), settings = AppSettings()
+        // Compare the top of each actual layout, including the avatar, name and watch control.
+        func header(_ view: some View, width: CGFloat) throws -> Data {
+            let renderer = ImageRenderer(content: view
+                .frame(width: width, height: 44, alignment: .top)
+                .clipped()
+                .fixedSize(horizontal: false, vertical: true)
+                .environment(session).environment(router).environment(settings)
+                .dynamicTypeSize(.large))
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            return try #require(image.dataProvider?.data) as Data
+        }
+        for width: CGFloat in [296, 366, 720] {
+            let preview = BrowserPostPreview(post: post, expand: {})
+                .fixedSize(horizontal: false, vertical: true)
+            let expanded = MainPostView(post: post, inBrowser: true, openLightbox: { _, _ in })
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+            let compactPixels = try header(preview, width: width)
+            let expandedPixels = try header(expanded, width: width)
+            #expect(compactPixels.contains { $0 != 0 })
+            #expect(compactPixels == expandedPixels)
+        }
+    }
+
     @Test func threadPullOnlyTakesDownwardGesturesAtTheTop() {
         let down = CGPoint(x: 12, y: 105)
         #expect(BrowserDock.takesThreadPull(offset: 0, velocity: down))
