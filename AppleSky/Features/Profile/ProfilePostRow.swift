@@ -69,9 +69,7 @@ private struct ResolvedProfilePostRow: View {
     private var row: some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(spacing: 4) {
-                FollowableAvatar(author: post.author, size: 44) {
-                    router.push(.profile(actor: post.author.did))
-                }
+                FollowableAvatar(author: post.author, size: 44, openProfile: openProfile)
                 if let notification {
                     Text(notification.compactTime).lineLimit(1).minimumScaleFactor(0.7)
                         .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
@@ -142,17 +140,24 @@ private struct ResolvedProfilePostRow: View {
         }
     }
 
+    private func openProfile() {
+        router.push(.profile(actor: post.author.did))
+    }
+
     private var header: some View {
         HStack(spacing: 4) {
-            Button { router.push(.profile(actor: post.author.did)) } label: {
+            Button(action: openProfile) {
                 AuthorNameView(author: post.author, font: .subheadline.weight(.semibold), badgeSize: 12)
             }
             .buttonStyle(.plain)
             .layoutPriority(1)
-            Text("@\(post.author.handle)")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            Button(action: openProfile) {
+                Text(verbatim: "@\(post.author.handle)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
             if let notification {
                 if notification.reason != "reply" {
                     Text(notification.shortActivity)

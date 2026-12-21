@@ -1010,6 +1010,31 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["home-pane-picker"].firstMatch.wait(for: \.label, toEqual: "Forum", timeout: 10))
     }
 
+    func testCommentIdentityOpensTheCommentersProfile() throws {
+        let card = app.buttons["feed-card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 30))
+        card.tap()
+        XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 15))
+        let handle = app.buttons["comment-handle"].firstMatch
+        for _ in 0..<3 {
+            if handle.waitForExistence(timeout: 3), handle.isHittable { break }
+            app.swipeUp()
+        }
+        try XCTSkipUnless(handle.exists && handle.isHittable, "No visible replies on this guest post")
+        for id in ["comment-avatar", "comment-author", "comment-handle"] {
+            let target = app.buttons[id].firstMatch
+            XCTAssertTrue(target.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            let expected = handle.label
+            target.tap()
+            let posts = app.buttons["profile-tab-posts"].firstMatch
+            XCTAssertTrue(posts.waitForExistence(timeout: 15), id)
+            XCTAssertTrue(app.staticTexts[expected].firstMatch.waitForExistence(timeout: 5), expected)
+            app.flick(left: false)
+            XCTAssertTrue(posts.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 5))
+        }
+    }
+
     /// Swiping left on a post opens its author.
     func testSwipeLeftOnPostOpensAuthor() {
         app.buttons["Home"].firstMatch.tap()

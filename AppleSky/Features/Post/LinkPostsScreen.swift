@@ -137,19 +137,21 @@ struct LinkPostsScreen: View {
 
     @ViewBuilder
     private func shareRow(_ post: PostView) -> some View {
+        let openProfile = { router.push(.profile(actor: post.author.did)) }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Button {
-                    router.push(.profile(actor: post.author.did))
-                } label: {
-                    FollowableAvatar(author: post.author, size: 36)
-                }
-                .buttonStyle(.plain)
+                FollowableAvatar(author: post.author, size: 36, openProfile: openProfile)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    AuthorNameView(author: post.author, font: .subheadline.weight(.semibold), badgeSize: 12)
+                    Button(action: openProfile) {
+                        AuthorNameView(author: post.author, font: .subheadline.weight(.semibold), badgeSize: 12)
+                    }
+                    .buttonStyle(.plain)
                     HStack(spacing: 4) {
-                        Text("@\(post.author.handle)")
+                        Button(action: openProfile) {
+                            Text(verbatim: "@\(post.author.handle)")
+                        }
+                        .buttonStyle(.plain)
                         Text("·")
                         Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
                         if post.record?.reply != nil {

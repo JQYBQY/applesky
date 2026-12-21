@@ -1061,12 +1061,22 @@ struct PostContents: View {
 /// the post itself is still on screen behind the sheet.
 private struct CommentsHeader: View {
     let post: PostView
+    @Environment(Router.self) private var router
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                AvatarView(url: post.author.avatar, size: 28)
-                AuthorNameView(author: post.author, font: .subheadline.weight(.semibold))
+                Button {
+                    router.push(.profile(actor: post.author.did))
+                } label: {
+                    HStack(spacing: 8) {
+                        AvatarView(url: post.author.avatar, size: 28)
+                        AuthorNameView(author: post.author, font: .subheadline.weight(.semibold))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Open profile")
                 EditedIndicator(post: post)
                 Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
                     .font(.caption)
@@ -1123,10 +1133,9 @@ struct CompactPostRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .top, spacing: 10) {
-                FollowableAvatar(author: post.author, size: 32)
+                FollowableAvatar(author: post.author, size: 32, avatarIdentifier: "comment-avatar",
+                                 openProfile: openProfile)
                     .frame(height: 44)
-                    .onTapGesture(perform: openPost)
-                    .doubleTapToLike(post, heartSize: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     header
                     comment
@@ -1210,6 +1219,7 @@ struct CompactPostRow: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .frame(minHeight: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("comment-handle")

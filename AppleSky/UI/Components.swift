@@ -79,7 +79,8 @@ extension View {
 struct FollowableAvatar: View {
     let author: ProfileViewBasic
     var size: CGFloat = 32
-    /// Timeline uses separate sibling buttons so tapping + cannot push a profile.
+    var avatarIdentifier = "timeline-avatar"
+    /// Keep the profile and quick-follow actions on separate sibling buttons.
     var openProfile: (() -> Void)? = nil
 
     @Environment(SessionStore.self) private var session
@@ -110,7 +111,7 @@ struct FollowableAvatar: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(author.name)
-            .accessibilityIdentifier("timeline-avatar")
+            .accessibilityIdentifier(avatarIdentifier)
         } else {
             AvatarView(url: author.avatar, size: size)
         }
