@@ -129,11 +129,19 @@ struct FollowableAvatar: View {
 /// Compact number like artsky/Bluesky (1.2K, 3.4M).
 func compactCount(_ n: Int?) -> String {
     guard let n, n > 0 else { return "" }
-    switch n {
-    case ..<1000: return "\(n)"
-    case ..<1_000_000: return String(format: "%.1fK", Double(n) / 1000).replacingOccurrences(of: ".0K", with: "K")
-    default: return String(format: "%.1fM", Double(n) / 1_000_000).replacingOccurrences(of: ".0M", with: "M")
+    guard n >= 1_000 else { return String(n) }
+    let thousands = n < 1_000_000
+    let unit = thousands ? 1_000 : 1_000_000
+    let suffix = thousands ? "K" : "M"
+    let step = unit / 10
+    // Avoid formatting and scanning a string for every counter in a feed.
+    // Preserve printf's floating-point rounding at ties and extreme magnitudes.
+    if n % step == step / 2 || n > 1_000_000_000_000_000 {
+        return String(format: "%.1f", Double(n) / Double(unit)).replacingOccurrences(of: ".0", with: "") + suffix
     }
+    let tenths = (n + step / 2) / step
+    let whole = tenths / 10, digit = tenths % 10
+    return digit == 0 ? "\(whole)\(suffix)" : "\(whole).\(digit)\(suffix)"
 }
 
 /// Network reachability banner (artsky OfflineIndicator parity).

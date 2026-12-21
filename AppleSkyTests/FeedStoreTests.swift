@@ -43,15 +43,25 @@ struct FeedStoreTests {
     @Test func prefetchPlansOnlyTheLastMountedRowPerColumnAndCancelsOnExit() {
         let batch = LookaheadBatch()
         var planned = [Int]()
+        var reconciled = [[Int]]()
         for index in 0..<20 {
-            batch.submit(lane: index % 2) { planned.append(index) }
+            batch.submit(lane: index % 2) { isLast in
+                planned.append(index)
+                if isLast { reconciled.append(planned.sorted()) }
+            }
         }
         batch.flush()
         #expect(planned.sorted() == [18, 19])
-        batch.submit(lane: 1) { planned.append(20) }
+        #expect(reconciled == [[18, 19]])
+        batch.submit(lane: 1) { _ in planned.append(20) }
         batch.cancel()
         batch.flush()
         #expect(planned.count == 2)
+        batch.submit(lane: 0) { isLast in
+            if isLast { reconciled.append([21]) }
+        }
+        batch.flush()
+        #expect(reconciled == [[18, 19], [21]])
     }
 
     @Test func imagePersistenceDoesNotBlockDecodingOrResurrectClearedFiles() throws {

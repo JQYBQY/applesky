@@ -94,7 +94,8 @@ struct BrowserActionLabel: View {
             Image.actionIcon(system).rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
         }
         .font(.system(size: 21, weight: .medium))
-        .frame(minWidth: 44, maxWidth: .infinity, minHeight: BrowserDock.minimumActionHeight)
+        .padding(.horizontal, 3)
+        .frame(minWidth: 44, minHeight: BrowserDock.minimumActionHeight)
         .contentShape(Rectangle())
     }
 }

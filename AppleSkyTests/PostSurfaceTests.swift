@@ -3,6 +3,19 @@ import Testing
 @testable import AppleSky
 
 struct PostSurfaceTests {
+    @Test func compactTotalsMatchOriginalRounding() {
+        #expect(compactCount(nil).isEmpty)
+        #expect(compactCount(0).isEmpty)
+        #expect(compactCount(999) == "999")
+        for n in [1_000, 1_049, 1_050, 1_051, 1_250, 1_950, 99_999, 999_949, 999_950,
+                  1_000_000, 1_050_000, 1_050_001, 999_999_999, Int.max] {
+            let k = n < 1_000_000
+            let expected = String(format: k ? "%.1fK" : "%.1fM", Double(n) / (k ? 1_000 : 1_000_000))
+                .replacingOccurrences(of: ".0", with: "")
+            #expect(compactCount(n) == expected)
+        }
+    }
+
     @MainActor @Test func photosActionsUseCompactIntrinsicWidthsAndFitSmallScreens() {
         let author = ProfileViewBasic(did: "did:plc:test", handle: "author.test")
         let session = SessionStore()
@@ -25,6 +38,42 @@ struct PostSurfaceTests {
                 let size = measure(count: 999_900, width: width, type: type)
                 #expect(size.width <= width + 1)
                 #expect(size.height == 44)
+            }
+        }
+    }
+
+    @MainActor @Test func actionGroupsLeaveRoomBeforeBookmarksAndFitNarrowRows() {
+        let author = ProfileViewBasic(did: "did:plc:test", handle: "author.test")
+        let session = SessionStore()
+        let router = Router()
+        for count in [0, 999_900] {
+            let post = PostView(uri: "at://did:plc:test/app.bsky.feed.post/a", cid: "a", author: author,
+                                replyCount: count, repostCount: count, likeCount: count, bookmarkCount: count)
+            let rows = [
+                PostActionCluster(post: post, onReply: {}, timeline: true),
+                PostActionCluster(post: post, onReply: {}, compact: true, showsMore: false, comment: true),
+                PostActionCluster(post: post, onReply: {}, browserDock: true),
+                PostActionCluster(post: post, onReply: {}, pills: true, showsMore: false),
+                PostActionCluster(post: post, onReply: {})
+            ]
+            for row in rows {
+                let extra: CGFloat = row.showsMore ? 0 : (row.pills ? 49 : 44)
+                let renderer = ImageRenderer(content: row.environment(session).environment(router)
+                    .dynamicTypeSize(.accessibility3))
+                if count == 0 {
+                    // Even with no width constraint the buttons form a compact group.
+                    renderer.render { size, _ in
+                        #expect(size.width + extra < (row.pills ? 345 : 300))
+                    }
+                }
+                for width: CGFloat in [292, 358, 414] {
+                    renderer.proposedSize = ProposedViewSize(width: width - extra, height: nil)
+                    renderer.render { size, _ in
+                        #expect(size.width + extra <= width + 1,
+                                "Reels \(row.pills), browser \(row.browserDock), comments \(row.comment), timeline \(row.timeline), count \(count)")
+                        #expect(size.height == (row.browserDock ? BrowserDock.minimumActionHeight : 44))
+                    }
+                }
             }
         }
     }

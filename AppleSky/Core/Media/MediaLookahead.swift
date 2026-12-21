@@ -102,10 +102,10 @@ struct MediaWindow {
 /// column after that update, using the last request in each column.
 @MainActor
 final class LookaheadBatch {
-    private var latest: [Int: () -> Void] = [:]
+    private var latest: [Int: (Bool) -> Void] = [:]
     private var scheduled: Task<Void, Never>?
 
-    func submit(lane: Int, _ update: @escaping () -> Void) {
+    func submit(lane: Int, _ update: @escaping (_ isLast: Bool) -> Void) {
         latest[lane] = update
         guard scheduled == nil else { return }
         scheduled = Task { [weak self] in
@@ -118,7 +118,9 @@ final class LookaheadBatch {
     func flush() {
         let updates = latest
         cancel()
-        for update in updates.values { update() }
+        for (index, update) in updates.values.enumerated() {
+            update(index == updates.count - 1)
+        }
     }
 
     func cancel() {
@@ -144,7 +146,7 @@ final class MediaLookahead {
     private var preparation: Task<Void, Never>?
 
     func move(to index: Int, count: Int, lane: Int = 0, width: CGFloat, layout: MediaWindow.Layout,
-              allowSensitive: Bool, scale: CGFloat, post: (Int) -> PostView) {
+              allowSensitive: Bool, scale: CGFloat, isLast: Bool, post: (Int) -> PostView) {
         let network = NetworkMonitor.shared
         let power = ProcessInfo.processInfo
         guard network.canPreloadImages, !power.isLowPowerModeEnabled,
@@ -157,13 +159,16 @@ final class MediaLookahead {
         // If the user flings past it, release our interest in the request.
         let old = windows.updateValue(plan, forKey: lane)
         handoff[lane] = previous.map { abs($0 - index) == 1 } == true ? old?.pictures : nil
+        // Reconcile only after every column has its new window. Otherwise
+        // we can start work for stale rows and cancel it in this same turn.
+        guard isLast else { return }
         // Interleave columns so a tall gallery never blocks the other side.
-        let lists = windows.values.map(\.pictures)
+        let lists = windows.values
         pending.removeAll(keepingCapacity: true)
         var needed = Set<Picture>()
-        for position in 0..<(lists.map(\.count).max() ?? 0) {
-            for list in lists where position < list.count {
-                let picture = list[position]
+        for position in 0..<lists.reduce(0, { max($0, $1.pictures.count) }) {
+            for list in lists where position < list.pictures.count {
+                let picture = list.pictures[position]
                 if needed.insert(picture).inserted && !completed.contains(picture) && running[picture] == nil {
                     pending.append(picture)
                 }
@@ -175,13 +180,16 @@ final class MediaLookahead {
             task.cancel()
             running[picture] = nil
         }
+        pending.reverse()
         pump()
-        prepare(plan.clip ?? windows.values.lazy.compactMap(\.clip).first, scale: scale)
+        // Keep a still-relevant warmup even if the other column mounted last.
+        if clip == nil || !lists.contains(where: { $0.clip == clip }) {
+            prepare(plan.clip ?? lists.lazy.compactMap(\.clip).first, scale: scale)
+        }
     }
 
     private func pump() {
-        while running.count < 3, !pending.isEmpty {
-            let picture = pending.removeFirst()
+        while running.count < 3, let picture = pending.popLast() {
             if ImageLoader.shared.cached(picture.url, targetWidth: picture.width)?.exact == true {
                 completed.insert(picture)
                 continue
@@ -255,9 +263,9 @@ struct MediaPreloader: DynamicProperty {
     func update(_ trigger: Trigger?, lane: Int = 0, post: @escaping (Int) -> PostView) {
         guard let trigger else { stop(); return }
         let scale = scale
-        batch.submit(lane: lane) { [queue] in
+        batch.submit(lane: lane) { [queue] isLast in
             queue.move(to: trigger.index, count: trigger.count, lane: lane, width: trigger.width,
-                       layout: trigger.layout, allowSensitive: trigger.sensitive, scale: scale, post: post)
+                       layout: trigger.layout, allowSensitive: trigger.sensitive, scale: scale, isLast: isLast, post: post)
         }
     }
 

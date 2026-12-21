@@ -101,8 +101,6 @@ struct PostActionCluster: View {
     @State private var boards = BoardsStore.shared
     @State private var showingSave = false
 
-    private var isSaved: Bool { boards.membership.contains(post.uri) }
-
     var body: some View {
         let state = interactions.actionState(for: post)
         Group {
@@ -122,21 +120,15 @@ struct PostActionCluster: View {
     // MARK: Post actions
 
     private func actionRow(_ state: InteractionStore.ActionState) -> some View {
-        HStack(spacing: pills ? 5 : 0) {
-            if artFeed {
+        HStack(spacing: 0) {
+            HStack(spacing: pills ? 5 : 0) {
                 likeItem(state)
-                replyItem
                 repostMenu(state)
-                shareItem
-                Spacer(minLength: 0)
-                bookmarkItem
-            } else {
                 replyItem
-                repostMenu(state)
-                likeItem(state)
-                bookmarkItem
                 shareItem
             }
+            Spacer(minLength: pills ? 5 : 0)
+            bookmarkItem
             if showsMore { moreItem }
         }
     }
@@ -174,7 +166,8 @@ struct PostActionCluster: View {
     }
 
     private var bookmarkItem: some View {
-        item(isSaved ? "bookmark.fill" : "bookmark",
+        let isSaved = boards.membership.contains(post.uri)
+        return item(isSaved ? "bookmark.fill" : "bookmark",
              count: pills ? post.bookmarkCount : nil,
              tint: isSaved ? Color.accentColor : nil,
              label: isSaved ? "Saved to board" : "Save to board") {
@@ -207,8 +200,9 @@ struct PostActionCluster: View {
 
     @ViewBuilder
     private var shareItem: some View {
-        if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
+        if post.uri.hasPrefix("at://") {
             Button {
+                guard let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) else { return }
                 router.gridShareRequest = GridShareRequest(post: post, url: url,
                     owner: session.activeDid, version: session.generation)
             } label: {
@@ -251,27 +245,23 @@ struct PostActionCluster: View {
 
     @ViewBuilder
     private func itemLabel(_ system: String, count: Int?) -> some View {
-        if artFeed {
-            InlineActionLabel(system: system, count: count == 0 ? nil : count, side: 19,
-                              matchHeight: system == "arrow.2.squarepath")
-                .padding(.horizontal, 6)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-        } else if browserDock {
+        if browserDock {
             BrowserActionLabel(system: system, count: compactCount(count))
         } else if pills {
             InlineActionLabel(system: system, count: count)
                 .shadow(color: .black.opacity(0.55), radius: 2)
-                .padding(.horizontal, 3)
-                .frame(minWidth: 44, maxWidth: count == nil ? 44 : .infinity)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 44)
                 .frame(height: ReelControlLayout.actionHeight)
                 .background(.white.opacity(0.16), in: Capsule())
                 .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
                 .contentShape(Rectangle())
         } else {
             let side: CGFloat = timeline || comment ? 17 : 19
-            InlineActionLabel(system: system, count: count == 0 ? nil : count, side: side)
-                .frame(minWidth: 32, maxWidth: count == nil ? 44 : .infinity, minHeight: 44)
+            InlineActionLabel(system: system, count: count == 0 ? nil : count, side: side,
+                              matchHeight: artFeed && system == "arrow.2.squarepath")
+                .padding(.horizontal, 5)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
     }

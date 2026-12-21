@@ -8,8 +8,13 @@ import AVKit
 final class VideoPlaybackManager {
     static let shared = VideoPlaybackManager()
 
-    /// Soft references to muted feed cells currently allowed to play.
-    private let feedPlayers = NSHashTable<AVPlayer>.weakObjects()
+    // Feed cells know their URL. Skip AVFoundation queries for unrelated
+    // streams when preloading or opening a post.
+    private struct Preview {
+        weak var player: AVPlayer?
+        let url: URL?
+    }
+    private var feedPlayers: [Preview] = []
     /// Full-screen / detail player — while set, feed cells stay paused.
     private weak var exclusive: AVPlayer?
 
@@ -23,8 +28,8 @@ final class VideoPlaybackManager {
     }
 
     func previewAsset(for url: URL) -> AVURLAsset? {
-        for preview in feedPlayers.allObjects {
-            guard let item = preview.currentItem, let asset = item.asset as? AVURLAsset,
+        for entry in feedPlayers where entry.url == nil || entry.url == url {
+            guard let preview = entry.player, let item = preview.currentItem, let asset = item.asset as? AVURLAsset,
                   asset.url == url, item.status != .failed, preview.status != .failed else { continue }
             return asset
         }
@@ -35,24 +40,25 @@ final class VideoPlaybackManager {
     func makeCurrent(_ player: AVPlayer) {
         guard exclusive !== player else { return }
         if let exclusive { exclusive.pause() }
-        else { for p in feedPlayers.allObjects where p !== player { p.pause() } }
+        else { for entry in feedPlayers where entry.player !== player { entry.player?.pause() } }
         exclusive = player
     }
 
     /// Feed cell: play alongside other feed videos. Stays paused while an exclusive player owns the stage.
-    func activate(_ player: AVPlayer) {
-        feedPlayers.add(player)
+    func activate(_ player: AVPlayer, url: URL? = nil) {
+        feedPlayers.removeAll { $0.player == nil || $0.player === player }
+        feedPlayers.append(Preview(player: player, url: url))
         player.isMuted = true
-        resumeIfVisible(player)
+        if exclusive == nil { player.play() }
     }
 
     func resumeIfVisible(_ player: AVPlayer) {
-        if exclusive == nil, feedPlayers.contains(player) { player.play() }
+        if exclusive == nil, feedPlayers.contains(where: { $0.player === player }) { player.play() }
     }
 
     func deactivate(_ player: AVPlayer) {
         player.pause()
-        feedPlayers.remove(player)
+        feedPlayers.removeAll { $0.player == nil || $0.player === player }
         if exclusive === player {
             exclusive = nil
             // During a handoff the next focused clip can claim playback
@@ -60,7 +66,7 @@ final class VideoPlaybackManager {
             guard feedPlayers.count > 0 else { return }
             Task { @MainActor in
                 guard self.exclusive == nil else { return }
-                for p in self.feedPlayers.allObjects { p.play() }
+                for entry in self.feedPlayers { entry.player?.play() }
             }
         }
     }
@@ -214,7 +220,7 @@ struct FeedVideoView: View {
             playingURL = url
             indicator.watch(p)
         }
-        if let player { VideoPlaybackManager.shared.activate(player) }
+        if let player { VideoPlaybackManager.shared.activate(player, url: url) }
     }
 }
 

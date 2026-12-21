@@ -1163,9 +1163,22 @@ struct CompactPostRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .contextMenu { actions }
+            .padding(.leading, CGFloat(indent) * 16)
+            .overlay(alignment: .leading) {
+                HStack(spacing: 0) {
+                    ForEach(0..<indent, id: \.self) { _ in
+                        Rectangle()
+                            .fill(.quaternary)
+                            .frame(width: 1)
+                            .frame(maxHeight: .infinity)
+                            .padding(.trailing, 15)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
 
             // Keep action taps out of the open-post and double-tap gesture area.
-            // Use the avatar gutter for actions and keep the reply-specific menu last.
+            // Use the full width even on deep replies, keeping More at the right edge.
             HStack(spacing: 0) {
                 PostActionCluster(post: post, onReply: reply, compact: true, showsMore: false, comment: true)
                 PostMoreMenu(post: post, comment: true) { actions }
@@ -1174,19 +1187,6 @@ struct CompactPostRow: View {
         }
         .padding(.top, 8)
         .padding(.bottom, 4)
-        .padding(.leading, CGFloat(indent) * 16)
-        .overlay(alignment: .leading) {
-            HStack(spacing: 0) {
-                ForEach(0..<indent, id: \.self) { _ in
-                    Rectangle()
-                        .fill(.quaternary)
-                        .frame(width: 1)
-                        .frame(maxHeight: .infinity)
-                        .padding(.trailing, 15)
-                }
-            }
-            .allowsHitTesting(false)
-        }
         .postZoomSource(zoomFrame)
         .accessibilityElement(children: .contain)
     }
