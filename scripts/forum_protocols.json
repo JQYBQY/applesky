@@ -209,6 +209,7 @@
     "vote.json"
   ],
   "catalog/wiki.lichen": [
+    "wiki.lichen.getBlob.json",
     "wiki.lichen.getNote.json",
     "wiki.lichen.getWiki.json",
     "wiki.lichen.listNotes.json",
