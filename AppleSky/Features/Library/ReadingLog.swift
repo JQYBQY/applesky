@@ -19,8 +19,9 @@ struct Visit: Identifiable, Codable, Sendable {
         }
     }
     static func entry(_ p: PostView) -> Self {
-        Visit(kind: .post, target: p.uri, title: "@" + p.author.handle,
-              detail: ContentLabels.isNsfw(p) ? "Sensitive post" : String(p.text.prefix(300)))
+        let text = ContentLabels.isNsfw(p) ? "Sensitive post" : p.text
+        return Visit(kind: .post, target: p.uri, title: "@" + p.author.handle,
+                     detail: text.utf8.count <= 300 ? text : String(text.prefix(300)))
     }
 }
 
@@ -65,15 +66,29 @@ enum PrivateFiles {
 
     func record(_ visit: Visit) {
         guard !paused, file != nil else { return }
-        records[visit.id] = visit
-        if records.count > 2000 {
-            for old in recent.suffix(100) { records.removeValue(forKey: old.id) }
-        }
+        Self.insert(visit, into: &records)
         guard save == nil else { return }
         save = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
             self?.flush()
         }
+    }
+
+    // Keep eviction in the same observable mutation as the insert. Sort just dates,
+    // not two thousand full visits, and remove exactly one batch even on ties.
+    private static func insert(_ visit: Visit, into records: inout [String: Visit]) {
+        records[visit.id] = visit
+        guard records.count > 2000 else { return }
+        let batch = 100
+        let cutoff = records.values.map(\.date).sorted()[batch - 1]
+        var older: [String] = []
+        var tied: [String] = []
+        for (key, row) in records {
+            if row.date < cutoff { older.append(key) }
+            else if row.date == cutoff { tied.append(key) }
+        }
+        for key in older { records[key] = nil }
+        for key in tied.suffix(batch - older.count) { records[key] = nil }
     }
 
     func profile(_ p: ProfileViewBasic) {

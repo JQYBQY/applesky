@@ -463,8 +463,11 @@ struct PostView: Codable, Hashable, Identifiable, Sendable {
     init(from decoder: Decoder) throws { storage = Storage(try Fields(from: decoder)) }
     func encode(to encoder: Encoder) throws { try fields.encode(to: encoder) }
 
+    /// A retained snapshot forces a copy on any subsequent write, including nested edits.
+    func sharesStorage(with other: Self) -> Bool { storage === other.storage }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.storage === rhs.storage || lhs.fields == rhs.fields
+        lhs.sharesStorage(with: rhs) || lhs.fields == rhs.fields
     }
 
     func hash(into hasher: inout Hasher) { hasher.combine(uri) }
@@ -627,22 +630,31 @@ struct FeedThreadContext: Equatable, Sendable {
 }
 
 extension FeedViewPost {
-    private var parentURI: String? { post.record?.reply?.parent.uri ?? reply?.parent?.uri }
+    private var parentURI: String? { post.record?.reply?.parent.uri ?? context?.value.parent?.uri }
 
-    var threadRootURI: String? { post.record?.reply?.root.uri ?? reply?.root?.uri }
+    var threadRootURI: String? { post.record?.reply?.root.uri ?? context?.value.root?.uri }
 
     func threadContext(roots: Set<String>) -> FeedThreadContext? {
-        guard post.record?.reply != nil || reply?.parent != nil || reply?.root != nil else {
+        guard post.record?.reply != nil || context?.value.parent != nil || context?.value.root != nil else {
             guard roots.contains(post.uri) else { return nil }
             return FeedThreadContext(kind: .start, handle: nil, parentURI: nil)
         }
-        let parent = reply?.parent
-        let sameAuthor = parent?.author?.did == post.author.did ||
-            (parent?.author == nil && parentURI.flatMap(ATUri.init)?.did == post.author.did)
-        let nested = parent?.record?.reply != nil ||
-            (parentURI != nil && threadRootURI != nil && parentURI != threadRootURI)
-        let kind: FeedThreadContext.Kind = sameAuthor ? .continuation : (nested ? .nestedReply : .reply)
-        return FeedThreadContext(kind: kind, handle: parent?.author?.handle, parentURI: parentURI)
+        // Read only the metadata we display. The hydrated parent and root can each
+        // contain an entire gallery and quoted post.
+        let parent = parentURI
+        let authorDID = context?.value.parent?.author?.did ?? parent.flatMap(ATUri.init)?.did
+        let sameAuthor = authorDID == post.author.did
+        let kind: FeedThreadContext.Kind
+        if sameAuthor {
+            kind = .continuation
+        } else if context?.value.parent?.record?.reply != nil {
+            kind = .nestedReply
+        } else if let parent, let root = threadRootURI, parent != root {
+            kind = .nestedReply
+        } else {
+            kind = .reply
+        }
+        return FeedThreadContext(kind: kind, handle: context?.value.parent?.author?.handle, parentURI: parent)
     }
 
     /// A downward line promises the very next visible row replies to this one.

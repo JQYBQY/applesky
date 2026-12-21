@@ -1011,9 +1011,12 @@ func friendlyError(_ error: Error) -> String? {
 /// A mounted card can redraw many times while its media stays the same.
 /// Compare the actual embed data so refreshed URLs and edited captions win.
 final class PostMediaCache {
+    private var snapshot: PostView?
     private var last: (source: PostMedia.Source, media: PostMedia)?
 
     func media(for post: PostView) -> PostMedia? {
+        if let snapshot, snapshot.sharesStorage(with: post) { return last?.media }
+        snapshot = post
         guard let source = PostMedia.source(post.embed) else {
             last = nil
             return nil

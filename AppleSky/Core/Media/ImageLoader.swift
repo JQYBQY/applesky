@@ -154,22 +154,9 @@ actor ImageLoader {
         writes.clear(directory: dir)
     }
 
-    /// LRU-trim the disk cache to the cap. Called once per launch, off the critical path.
+    /// Queue launch maintenance with writes so it cannot stall new image requests.
     func trimDisk() {
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentAccessDateKey]) else { return }
-        var entries = files.compactMap { url -> (URL, Int, Date)? in
-            guard let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentAccessDateKey]) else { return nil }
-            return (url, v.fileSize ?? 0, v.contentAccessDate ?? .distantPast)
-        }
-        var total = entries.reduce(0) { $0 + $1.1 }
-        guard total > Self.diskCapBytes else { return }
-        entries.sort { $0.2 < $1.2 } // oldest access first
-        for (url, size, _) in entries {
-            try? FileManager.default.removeItem(at: url)
-            total -= size
-            if total <= Self.diskCapBytes * 3 / 4 { break }
-        }
+        writes.trim(directory: dir, cap: Self.diskCapBytes)
     }
 }
 
@@ -234,6 +221,27 @@ final class ImageDiskWrites: Sendable {
                     current.bytes -= data.count
                 }
             }
+        }
+    }
+
+    func trim(directory: URL, cap: Int) {
+        queue.async { Self.trimOldest(in: directory, cap: cap) }
+    }
+
+    private static func trimOldest(in dir: URL, cap: Int) {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentAccessDateKey]) else { return }
+        var entries = files.compactMap { url -> (URL, Int, Date)? in
+            guard let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentAccessDateKey]) else { return nil }
+            return (url, v.fileSize ?? 0, v.contentAccessDate ?? .distantPast)
+        }
+        var total = entries.reduce(0) { $0 + $1.1 }
+        guard total > cap else { return }
+        entries.sort { $0.2 < $1.2 } // oldest access first
+        for (url, size, _) in entries {
+            guard (try? FileManager.default.removeItem(at: url)) != nil else { continue }
+            total -= size
+            if total <= cap * 3 / 4 { break }
         }
     }
 

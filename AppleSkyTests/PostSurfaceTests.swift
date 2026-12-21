@@ -3,6 +3,32 @@ import Testing
 @testable import AppleSky
 
 struct PostSurfaceTests {
+    @MainActor @Test func photosActionsUseCompactIntrinsicWidthsAndFitSmallScreens() {
+        let author = ProfileViewBasic(did: "did:plc:test", handle: "author.test")
+        let session = SessionStore()
+        let router = Router()
+        func measure(count: Int, width: CGFloat?, type: DynamicTypeSize) -> CGSize {
+            let post = PostView(uri: "at://did:plc:test/app.bsky.feed.post/a", cid: "a", author: author,
+                                replyCount: count, repostCount: count, likeCount: count)
+            let row = PostActionCluster(post: post, onReply: {}, artFeed: true)
+                .environment(session).environment(router).dynamicTypeSize(type)
+            let renderer = ImageRenderer(content: row)
+            renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+            var size = CGSize.zero
+            renderer.render { measured, _ in size = measured }
+            return size
+        }
+        let compact = measure(count: 0, width: nil, type: .large)
+        #expect(compact.width >= 6 * 44 && compact.width < 300)
+        for type in [DynamicTypeSize.large, .accessibility3] {
+            for width: CGFloat in [304, 374, 414] {
+                let size = measure(count: 999_900, width: width, type: type)
+                #expect(size.width <= width + 1)
+                #expect(size.height == 44)
+            }
+        }
+    }
+
     @MainActor @Test func reelCountsStayBesideTheirIcons() {
         #expect(InlineActionLabel.total(0) == "0")
         #expect(InlineActionLabel.total(129) == "129")

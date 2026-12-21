@@ -85,6 +85,26 @@ struct FeedStoreTests {
         #expect(try Data(contentsOf: file) == bytes)
     }
 
+    @Test func diskTrimQueuesBehindWritesAndPreservesLaterImages() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = DispatchQueue(label: "image.trim.testing")
+        let cache = ImageDiskWrites(queue: queue)
+        let bytes = Data([1, 2, 3])
+        queue.suspend()
+        for n in 1...5 {
+            cache.enqueue(bytes, at: dir.appending(path: String(n)), generation: cache.generation)
+        }
+        cache.trim(directory: dir, cap: 12)
+        let latest = dir.appending(path: "latest")
+        cache.enqueue(bytes, at: latest, generation: cache.generation)
+        queue.resume()
+        queue.sync {}
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 4)
+        #expect(try Data(contentsOf: latest) == bytes)
+    }
+
     @Test func mediaWindowFollowsBothDirectionsAndHonorsDisplayWidths() {
         let photos = (0..<12).map { index -> PostView in
             var post = makeItem("post-\(index)").post
@@ -412,8 +432,17 @@ struct FeedStoreTests {
         post.embed?.images?[0].thumb = "https://test.example/b"
         #expect(cache.media(for: post)?.items.first?.alt == "updated")
         #expect(cache.media(for: post)?.items.first?.thumbURL?.lastPathComponent == "b")
+        let original = post
         post.embed = nil
         #expect(cache.media(for: post) == nil)
+        #expect(cache.media(for: post) == nil)
+        post.embed = EmbedView(type: "app.bsky.embed.video#view", playlist: "https://test.example/video")
+        #expect(cache.media(for: post)?.isVideo == true)
+        post.likeCount = 100
+        #expect(cache.media(for: post)?.isVideo == true)
+        post.embed?.playlist = "https://test.example/replaced"
+        #expect(cache.media(for: post)?.items.first?.playlistURL?.lastPathComponent == "replaced")
+        #expect(cache.media(for: original)?.items.first?.alt == "updated")
     }
 
     @Test func masonryReadsTheLatestRowsAtTheirOriginalOffsets() {

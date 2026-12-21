@@ -599,7 +599,7 @@ struct PostDetailScreen: View {
     private func videoJump(for post: PostView?, proxy: ScrollViewProxy) -> ((Double) -> Void)? {
         guard let post, !settings.textOnly, !settings.hidesAsNsfw(post),
               !(settings.nsfw == .blurred && ContentLabels.isNsfw(post)),
-              PostMedia.from(post)?.items.first?.playlistURL != nil else { return nil }
+              PostMedia.source(post.embed)?.playlistURL != nil else { return nil }
         return { seconds in
             replyFocused = false
             let active = ActiveVideo.shared

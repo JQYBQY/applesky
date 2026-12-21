@@ -108,6 +108,7 @@ struct PostActionCluster: View {
                     replyItem
                     repostMenu
                     shareItem
+                    Spacer(minLength: 0)
                     bookmarkItem
                     moreItem
                 }
@@ -270,7 +271,8 @@ struct PostActionCluster: View {
     private func itemLabel(_ system: String, count: Int?) -> some View {
         if artFeed {
             InlineActionLabel(system: system, count: count == 0 ? nil : count, side: 19)
-                .frame(minWidth: 32, maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 6)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         } else if browserDock {
             BrowserActionLabel(system: system, count: compactCount(count))

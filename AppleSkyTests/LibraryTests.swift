@@ -41,6 +41,25 @@ import Testing
         #expect(log.records.isEmpty)
     }
 
+    @Test func historyEvictsExactlyOneBatchByDateIncludingTies() {
+        let log = ReadingLog()
+        let temp = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        log.activate("test", directory: temp)
+        func visit(_ id: Int, _ time: Int) {
+            log.record(Visit(kind: .post, target: String(id), title: "Test",
+                             date: Date(timeIntervalSince1970: Double(time))))
+        }
+        for n in (0..<2000).reversed() { visit(n, n / 10) }
+        visit(0, 300)
+        visit(2000, 400)
+        #expect(log.records.count == 1901)
+        #expect(log.records["post0"] != nil)
+        #expect(log.records["post2000"] != nil)
+        #expect(log.records.values.allSatisfy { $0.date.timeIntervalSince1970 >= 10 })
+        #expect(log.records.values.filter { $0.date.timeIntervalSince1970 == 10 }.count == 9)
+    }
+
     @Test func naturalLanguageAndWeightedRotation() {
         let terms = Interest.suggestions("I want to see posts about GTA recompilation projects")
         #expect(terms == ["gta recompilation", "gta recomp"])
