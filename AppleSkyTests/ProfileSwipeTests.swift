@@ -48,6 +48,31 @@ struct ProfileSwipeTests {
         #expect(!motion.showFollow)
     }
 
+    @Test func refreshKeepsTheBannerAgainstTheAvatarThroughPullAndRelease() {
+        let motion = ProfileHeaderMotion()
+        for width: CGFloat in [320, 390, 1024] {
+            let layout = ProfileHeaderLayout(width: width)
+            let top: CGFloat = 101
+            let resting = top + layout.banner
+            // The refresh control may hold the content down with a zero
+            // normalized scroll offset. The visible gap still needs filling.
+            for pull: CGFloat in [0, 0.5, 28, 56, 104, 180, 60, 12, 0] {
+                motion.pull = pull
+                motion.update(offset: 0, layout: layout, height: 380)
+                let height = layout.bannerHeight(top: top, distance: motion.distance, pull: motion.pull)
+                #expect(height == resting + pull)
+                #expect(layout.blur(at: motion.distance, pull: motion.pull) == min(1, pull / 56))
+                #expect(motion.title == 0)
+                #expect(!motion.showFollow)
+            }
+            for offset in [layout.banner / 2, layout.banner, layout.banner + 20, 400] {
+                motion.update(offset: offset, layout: layout, height: 380)
+                let height = layout.bannerHeight(top: top, distance: motion.distance, pull: motion.pull)
+                #expect(height == max(top, resting - offset))
+            }
+        }
+    }
+
     @Test func compactFollowWaitsForTheActualActionRow() {
         let layout = ProfileHeaderLayout(width: 320)
         let motion = ProfileHeaderMotion()

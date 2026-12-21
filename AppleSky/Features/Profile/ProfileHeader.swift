@@ -11,8 +11,14 @@ struct ProfileHeaderLayout: Equatable {
         banner = min(120, max(58, (width * 0.17).rounded()))
     }
 
-    func blur(at distance: CGFloat) -> CGFloat {
-        min(1, max(0, (distance - banner) / Self.avatarLift))
+    /// The bottom edge follows the avatar until it reaches the navigation bar.
+    func bannerHeight(top: CGFloat, distance: CGFloat, pull: CGFloat) -> CGFloat {
+        top + max(0, banner - distance) + pull
+    }
+
+    func blur(at distance: CGFloat, pull: CGFloat = 0) -> CGFloat {
+        if pull > 0 { return min(1, pull / 56) }
+        return min(1, max(0, (distance - banner) / Self.avatarLift))
     }
 
     func title(at distance: CGFloat) -> CGFloat {
@@ -43,6 +49,7 @@ struct ProfileHeaderSample: Equatable {
 @MainActor @Observable
 final class ProfileHeaderMotion {
     private(set) var distance: CGFloat = 0
+    var pull: CGFloat = 0
     private(set) var title: CGFloat = 0
     private(set) var showFollow = false
 
@@ -56,45 +63,43 @@ final class ProfileHeaderMotion {
     }
 }
 
-/// Two crops of one cached image. The lower crop belongs to the scrolling
-/// header (under the avatar), the upper crop stays behind the navigation bar.
+/// A single backdrop behind both the navigation bar and the native refresh
+/// control. Its size never enters the scroll view's content measurements.
 struct ProfileBanner: View {
     let url: URL?
     let layout: ProfileHeaderLayout
     let top: CGFloat
-    var pinned: ProfileHeaderMotion? = nil
+    let motion: ProfileHeaderMotion
 
     var body: some View {
-        let distance = pinned?.distance ?? 0
-        let amount = layout.blur(at: distance)
-        let slice = pinned == nil ? layout.banner : top
-        Color.clear.frame(height: slice)
-            .overlay(alignment: pinned == nil ? .bottom : .top) {
-                GeometryReader { geometry in
-                    ZStack {
-                        LinearGradient(colors: [Color(red: 0.18, green: 0.29, blue: 0.43),
-                                                Color(red: 0.09, green: 0.13, blue: 0.21)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                        if let url {
-                            CachedImage(url: url, targetWidth: max(500, geometry.size.width),
-                                        showsPlaceholder: false)
-                                .frame(width: geometry.size.width, height: geometry.size.height)
-                                .clipped()
-                        }
-                        LinearGradient(colors: [.black.opacity(0.46), .black.opacity(0.12), .clear],
-                                       startPoint: .top, endPoint: .bottom)
-                    }
-                    .frame(width: geometry.size.width, height: geometry.size.height)
+        let pull = motion.pull
+        let distance = motion.distance
+        let amount = layout.blur(at: distance, pull: pull)
+        let height = layout.bannerHeight(top: top, distance: distance, pull: pull)
+        GeometryReader { geometry in
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.18, green: 0.29, blue: 0.43),
+                                        Color(red: 0.09, green: 0.13, blue: 0.21)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                if let url {
+                    CachedImage(url: url, targetWidth: max(500, geometry.size.width),
+                                showsPlaceholder: false)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
                 }
-                .frame(height: top + layout.banner)
-                .blur(radius: 22 * amount)
-                .offset(y: -min(distance, layout.banner))
+                LinearGradient(colors: [.black.opacity(0.46), .black.opacity(0.12), .clear],
+                               startPoint: .top, endPoint: .bottom)
             }
-            .clipped()
-            .background(Color(white: 0.11))
-            .overlay(Color.black.opacity(0.42 * amount))
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .frame(height: top + layout.banner + pull)
+        .blur(radius: 22 * amount)
+        .frame(height: height, alignment: .bottom)
+        .clipped()
+        .background(Color(white: 0.11))
+        .overlay(Color.black.opacity(0.42 * amount))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

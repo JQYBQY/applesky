@@ -441,10 +441,6 @@ struct ProfileScreen: View {
         // paging recognizers or second profile task while the finger is down.
         VStack(spacing: 0) {
             Color.clear.frame(height: barHeight)
-                .overlay(alignment: .bottom) {
-                    ProfileBanner(url: p.banner.flatMap(URL.init(string:)), layout: .init(width: width),
-                                  top: top, pinned: headerMotion)
-                }
                 .overlay {
                     HStack {
                         Image(systemName: "chevron.left").font(.headline)
@@ -457,12 +453,17 @@ struct ProfileScreen: View {
                 }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    header(p, width: width, top: top)
+                    header(p, width: width)
                     tabBar
                     feedGrid(width: width, tab: .posts)
                 }
             }
             .scrollDisabled(true)
+        }
+        .background(alignment: .top) {
+            ProfileBanner(url: p.banner.flatMap(URL.init(string:)), layout: .init(width: width),
+                          top: top, motion: headerMotion)
+                .offset(y: barHeight - top)
         }
     }
 
@@ -475,10 +476,11 @@ struct ProfileScreen: View {
     private func destination(width: CGFloat, top: CGFloat) -> some View {
         Group {
             if let p = displayedProfile, profile != nil || error == nil {
-                content(p, width: width, top: top)
-                    .overlay(alignment: .top) {
+                content(p, width: width)
+                    .clipped()
+                    .background(alignment: .top) {
                         ProfileBanner(url: p.banner.flatMap(URL.init(string:)), layout: .init(width: width),
-                                      top: top, pinned: headerMotion)
+                                      top: top, motion: headerMotion)
                             .offset(y: -top)
                     }
             } else if let error {
@@ -638,7 +640,7 @@ struct ProfileScreen: View {
         if !Task.isCancelled, generation == feedGeneration, error == nil { loadedAt = .now }
     }
 
-    private func content(_ p: ProfileViewDetailed, width: CGFloat, top: CGFloat) -> some View {
+    private func content(_ p: ProfileViewDetailed, width: CGFloat) -> some View {
         let tabs = availableTabs
         return ScrollView(.horizontal) {
             // Home's paging, with a real viewport for each vertical lazy stack.
@@ -646,7 +648,7 @@ struct ProfileScreen: View {
             // replace a feed or ask a horizontal stack for its full height.
             HStack(spacing: 0) {
                 ForEach(tabs, id: \.self) { section in
-                    verticalPage(p, width: width, top: top, section: section)
+                    verticalPage(p, width: width, section: section)
                         .containerRelativeFrame(.horizontal)
                         .zIndex(section == tab ? 1 : 0)
                         .accessibilityHidden(section != tab)
@@ -697,6 +699,7 @@ struct ProfileScreen: View {
             await loadFeed(key.section, reset: false)
         }
         .onChange(of: tab) {
+            headerMotion.pull = 0
             showingViewSettings = false
             router.profileSection = .init(actor: actor, section: tab.rawValue)
             if tab == .boards {
@@ -714,15 +717,22 @@ struct ProfileScreen: View {
         }
     }
 
-    private func verticalPage(_ p: ProfileViewDetailed, width: CGFloat, top: CGFloat, section: ProfileTab) -> some View {
+    private func verticalPage(_ p: ProfileViewDetailed, width: CGFloat, section: ProfileTab) -> some View {
         let active = section == tab
         let measuredHeight = headerHeight
         return ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 ZStack {
                     if active {
-                        header(p, width: width, top: top)
+                        header(p, width: width)
                             .fixedProfileChrome()
+                            // During refresh the system can change contentInsets.top.
+                            // Track the actual gap, including the spring back to rest.
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                max(0, proxy.frame(in: .named("profile-pager")).minY)
+                            } action: { pull in
+                                if section == tab { headerMotion.pull = pull }
+                            }
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                     } else {
                         Color.clear.frame(height: headerHeight)
@@ -871,9 +881,9 @@ struct ProfileScreen: View {
         .id("profile-tabs")
     }
 
-    private func header(_ p: ProfileViewDetailed, width: CGFloat, top: CGFloat) -> some View {
+    private func header(_ p: ProfileViewDetailed, width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: ProfileHeaderLayout.spacing) {
-            ProfileBanner(url: p.banner.flatMap(URL.init(string:)), layout: .init(width: width), top: top)
+            Color.clear.frame(height: ProfileHeaderLayout(width: width).banner)
                 .overlay(alignment: .bottomLeading) {
                     AvatarView(url: p.avatar, size: 76)
                         .overlay(Circle().strokeBorder(.background, lineWidth: 3))
@@ -1847,6 +1857,7 @@ private final class ProfilePages {
 
     func register(_ scroll: UIScrollView, for tab: Tab) {
         scroll.delaysContentTouches = false
+        scroll.refreshControl?.tintColor = .white
         views.setObject(scroll, forKey: tab.rawValue as NSString)
     }
 
