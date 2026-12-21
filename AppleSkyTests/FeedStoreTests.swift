@@ -769,6 +769,30 @@ struct InteractionStoreTests {
                         indexedAt: isoNow(), viewer: viewer)
     }
 
+    @Test func doubleTapOnlyAddsAndNormalLikeCanStillUndo() async {
+        let store = InteractionStore()
+        let post = makePost(uri: "double")
+        await store.changeReaction(.like, post: post, addOnly: true) { _ in
+            #expect(store.actionState(for: post).likes == 1)
+            await store.changeReaction(.like, post: post, addOnly: true) { _ in
+                Issue.record("A pending like should not start a second write")
+                return nil
+            }
+            return "like"
+        }
+        await store.changeReaction(.like, post: post, addOnly: true) { _ in
+            Issue.record("Double tapping should never delete a like")
+            return nil
+        }
+        #expect(store.actionState(for: post).liked)
+        await store.changeReaction(.like, post: post) { current in
+            #expect(current == "like")
+            return nil
+        }
+        #expect(!store.actionState(for: post).liked)
+        #expect(store.actionState(for: post).likes == 0)
+    }
+
     @Test func failedLikeDoesNotUndoRepostOrHide() async {
         let store = InteractionStore()
         let post = makePost(uri: "concurrent")
@@ -788,6 +812,9 @@ struct InteractionStoreTests {
         #expect(store.repostUri(for: post) == "repost")
         #expect(store.repostCount(for: post) == 1)
         #expect(store.isHidden(post.uri))
+        let state = store.actionState(for: post)
+        #expect(!state.liked && state.likes == 0)
+        #expect(state.reposted && state.reposts == 1)
     }
 
     @Test func lateReactionsCannotOverwriteAnotherAccountOrForumVote() async {
@@ -821,6 +848,9 @@ struct InteractionStoreTests {
         store.reconcile(with: [detail, home])
         #expect(store.override(for: "post") == nil)
         for card in [home, detail] {
+            let state = store.actionState(for: card)
+            #expect(state.liked && state.likes == 11)
+            #expect(state.reposted && state.reposts == 5)
             #expect(store.likeUri(for: card) == "like")
             #expect(store.likeCount(for: card) == 11)
             #expect(store.repostUri(for: card) == "repost")
@@ -832,6 +862,9 @@ struct InteractionStoreTests {
         #expect(store.likeCount(for: detail) == 10)
         #expect(store.repostUri(for: detail) == nil)
         #expect(store.repostCount(for: detail) == 4)
+        let removed = store.actionState(for: detail)
+        #expect(!removed.liked && removed.likes == 10)
+        #expect(!removed.reposted && removed.reposts == 4)
         store.reset()
         #expect(store.likeUri(for: detail) == "like")
         #expect(store.repostUri(for: detail) == "repost")

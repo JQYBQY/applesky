@@ -30,23 +30,33 @@ private struct DoubleTapLike: ViewModifier {
                     including: enabled ? .all : .subviews)
             }
         }
-            .overlay { LikeBurst(trigger: beats, size: heartSize, location: tapLocation) }
-            .accessibilityAction(named: "Like") {
-                guard let post, session.isLoggedIn else {
-                    if post != nil { router.showingLogin = true }
-                    return
+            .overlay {
+                if beats > 0 {
+                    LikeBurst(trigger: $beats, size: heartSize, location: tapLocation)
+                        .onDisappear { beats = 0 }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-                Task { await interactions.toggleLike(post: post, session: session) }
             }
+            .accessibilityAction(named: "Like") { addLike() }
     }
 
     private func like(_ location: CGPoint) {
-        guard let post else { return }
+        guard post != nil else { return }
         guard session.isLoggedIn else { router.showingLogin = true; return }
         tapLocation = location
         beats += 1
-        guard interactions.likeUri(for: post) == nil else { return }
-        Task { await interactions.toggleLike(post: post, session: session) }
+        addLike()
+    }
+
+    private func addLike() {
+        guard let post else { return }
+        guard session.isLoggedIn else { router.showingLogin = true; return }
+        let generation = session.generation
+        Task {
+            guard session.generation == generation else { return }
+            await interactions.toggleLike(post: post, session: session, addOnly: true)
+        }
     }
 }
 
@@ -133,7 +143,7 @@ extension View {
 
 /// The heart that swells and fades on a double tap, centred on the tap.
 private struct LikeBurst: View {
-    let trigger: Int
+    @Binding var trigger: Int
     let size: CGFloat
     let location: CGPoint
 
@@ -147,14 +157,12 @@ private struct LikeBurst: View {
             .scaleEffect(showing ? 1 : 0.5)
             .opacity(showing ? 0.95 : 0)
             .position(location)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .onChange(of: trigger) {
+            .task(id: trigger) {
                 withAnimation(.spring(response: 0.22, dampingFraction: 0.5)) { showing = true }
-                Task {
-                    try? await Task.sleep(for: .milliseconds(420))
-                    withAnimation(.easeOut(duration: 0.25)) { showing = false }
-                }
+                do { try await Task.sleep(for: .milliseconds(420)) } catch { return }
+                withAnimation(.easeOut(duration: 0.25)) { showing = false }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                trigger = 0
             }
     }
 }

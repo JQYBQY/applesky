@@ -70,6 +70,40 @@ extension EnvironmentValues {
     @Entry var feedPlaybackActive = true
 }
 
+// Observe playback changes in the overlays so buffering and first-frame
+// updates don't rebuild the player surface or re-evaluate its startup task.
+private struct FeedPlayBadge: View {
+    let indicator: FeedPlaybackIndicator
+
+    var body: some View {
+        Image(systemName: "play.circle.fill")
+            .font(.title)
+            .foregroundStyle(.white.opacity(0.85))
+            .shadow(radius: 4)
+            .opacity(indicator.isPlaying ? 0 : 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct FeedPoster: View {
+    let thumb: URL?
+    let width: CGFloat
+    let hasPlayer: Bool
+    let frameReady: FrameReadiness
+
+    var body: some View {
+        ZStack {
+            if let thumb, !hasPlayer || !frameReady.ready {
+                CachedImage(url: thumb, targetWidth: width)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: frameReady.ready)
+        .allowsHitTesting(false)
+    }
+}
+
 /// Autoplaying, muted, looping HLS video for feed cells (AVPlayer = hardware decode).
 ///
 /// Keep the poster mounted while the card enters the viewport and until
@@ -111,23 +145,8 @@ struct FeedVideoView: View {
                 }
                 .allowsHitTesting(false)
             }
-            // Release the decoded poster and cancel a late thumbnail fetch
-            // once AVFoundation has an actual frame, even while paused.
-            ZStack {
-                if let thumb = item.thumbURL, player == nil || !frameReady.ready {
-                    CachedImage(url: thumb, targetWidth: width)
-                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
-                }
-            }
-            .animation(.easeOut(duration: 0.15), value: frameReady.ready)
-            .allowsHitTesting(false)
-            Image(systemName: "play.circle.fill")
-                .font(.title)
-                .foregroundStyle(.white.opacity(0.85))
-                .shadow(radius: 4)
-                .opacity(indicator.isPlaying ? 0 : 1)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            FeedPoster(thumb: item.thumbURL, width: width, hasPlayer: player != nil, frameReady: frameReady)
+            FeedPlayBadge(indicator: indicator)
         }
         .onScrollVisibilityChange(threshold: 0.25) { onScreen = $0 }
         .task(id: requestedURL) {
@@ -147,7 +166,7 @@ struct FeedVideoView: View {
                 return
             }
             if playingURL != url { releasePlayer() }
-            if player == nil, !VideoWarmup.shared.hasPlayer(for: url) {
+            if player == nil, !VideoWarmup.shared.hasPlayer(for: url, asPreview: true) {
                 do { try await Task.sleep(for: .milliseconds(profileCard ? 160 : 100)) } catch { return }
             }
             guard !Task.isCancelled, requestedURL == url else { return }

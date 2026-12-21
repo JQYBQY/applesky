@@ -25,6 +25,28 @@ struct VideoGestureTests {
         #expect(warmer.takePlayer(for: url) == nil)
     }
 
+    @Test func mixedFeedChecksVisibilityOnlyForPossibleVideos() {
+        let author = ProfileViewBasic(did: "did:plc:a", handle: "author.test")
+        let stream = "https://example.test/video.m3u8"
+        func row(_ uri: String, _ embed: EmbedView? = nil) -> FeedViewPost {
+            FeedViewPost(post: PostView(uri: uri, cid: uri, author: author, embed: embed))
+        }
+        let rows = [row("first"), row("text"), row("photo", EmbedView(images: [EmbedImageView()])),
+                    row("missing", EmbedView(type: "app.bsky.embed.video#view")),
+                    row("other", EmbedView(type: "app.bsky.embed.external#view", playlist: stream)),
+                    row("hidden", EmbedView(type: "app.bsky.embed.video#view", playlist: stream)),
+                    row("quoted", EmbedView(media: EmbedMediaBox(type: "app.bsky.embed.video#view", playlist: stream)))]
+        var checked: [String] = []
+        let next = ProfileVideoSelection.next(after: 0, in: rows, firstByURI: FeedPositions(rows).byURI,
+                                               allowSensitive: false) {
+            checked.append($0)
+            return $0 == "hidden"
+        }
+        #expect(checked == ["other", "hidden", "quoted"])
+        #expect(next?.uri == "quoted")
+        #expect(EmbedView(type: "app.bsky.embed.video", playlist: stream).isVideo)
+    }
+
     @Test func gifSizeComesFromMediaEvenInQuotedPosts() throws {
         let uri = "https://cdn.example/clip.GIF?hh=280&ww=498"
         let embed = EmbedView(media: EmbedMediaBox(external: EmbedExternalView(uri: uri)))
@@ -101,7 +123,10 @@ struct VideoGestureTests {
         }
         let pool = VideoWarmup(expiry: .milliseconds(25), canPreload: { true })
         pool.preparePreview(next, resolution: CGSize(width: 320, height: 180))
+        #expect(pool.hasPlayer(for: next, asPreview: true))
         pool.prepareNextReel(next)
+        #expect(!pool.hasPlayer(for: next, asPreview: true))
+        #expect(pool.hasPlayer(for: next))
         pool.warm(other)
         #expect(pool.hasPlayer(for: other))
         try await Task.sleep(for: .milliseconds(150))

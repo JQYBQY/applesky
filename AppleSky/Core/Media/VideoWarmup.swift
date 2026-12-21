@@ -68,7 +68,9 @@ final class VideoWarmup {
         warm(url, preview: resolution)
     }
 
-    func hasPlayer(for url: URL) -> Bool { entries[url] != nil }
+    func hasPlayer(for url: URL, asPreview: Bool = false) -> Bool {
+        (!asPreview || nextReel != url) && entries[url] != nil
+    }
 
     func warm(_ url: URL, preview: CGSize? = nil) {
         if entries[url] != nil {
@@ -78,7 +80,8 @@ final class VideoWarmup {
         }
         guard !ProcessInfo.processInfo.isLowPowerModeEnabled,
               ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
-        let item = VideoPlaybackManager.shared.makeItem(for: url)
+        // preparePreview already checked for a matching active asset this turn.
+        let item = preview == nil ? VideoPlaybackManager.shared.makeItem(for: url) : AVPlayerItem(url: url)
         if let preview {
             item.preferredMaximumResolution = preview
             item.preferredForwardBufferDuration = 3

@@ -172,6 +172,7 @@ struct LinkPostsScreen: View {
                 PostTextView(text: post.text, facets: post.record?.facets, font: .body,
                              sourcePost: post,
                              translationID: post.uri, translationLangs: post.record?.langs)
+                    .doubleTapToLike(post)
             }
 
             HStack(spacing: 16) {

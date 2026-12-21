@@ -444,13 +444,10 @@ private struct RenderedPostCard: View {
     private var artRow: some View {
         VStack(alignment: .leading, spacing: 0) {
             artIdentity
-            if let media, !media.items.isEmpty {
-                artMedia(media)
-                artCaption(hasMedia: true)
-            } else {
-                artCaption(hasMedia: false)
-            }
+            let media = self.media
+            if let media, !media.items.isEmpty { artMedia(media) }
             artActions
+            artCaption(hasMedia: media?.items.isEmpty == false)
             if (tracksRead || profileCard) && scheme == .dark {
                 Rectangle().fill(PostSurface.homeBackdrop).frame(height: 4).padding(.top, 12)
             } else {
@@ -586,6 +583,8 @@ private struct RenderedPostCard: View {
                              translationID: profilePreview ? nil : post.uri, translationLangs: post.record?.langs)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .doubleTapToLike(post, enabled: !blurred)
             }
             if let quoted {
                 QuotedPostCard(record: quoted, showFullText: true)

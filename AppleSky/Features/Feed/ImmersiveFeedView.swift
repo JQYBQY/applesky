@@ -90,7 +90,8 @@ struct ImmersiveFeedPane: View {
     }
 
     var body: some View {
-        let next = upcomingVideo
+        // No speculative stream can start while the pager is moving.
+        let next = pagerMoving ? nil : upcomingVideo
         GeometryReader { geo in
             let screenHeight = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
             // With the comments open, the post keeps the top of the screen at this height.
@@ -166,7 +167,7 @@ struct ImmersiveFeedPane: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { VideoWarmup.shared.prepareNextReel(nil) }
         }
-        .task(id: pagerMoving ? nil : next) {
+        .task(id: next) {
             // Wait out a fast swipe and let the new foreground player claim
             // its warmed item before recycling the previous reservation.
             guard !pagerMoving else { return }
@@ -621,7 +622,7 @@ private struct ImmersivePostPage: View {
                             .buttonStyle(.plain)
                         }
                         authorRow
-                        caption(hasMedia: media != nil)
+                        caption(hasMedia: media != nil, video: hasVideoControls)
                         actionBar.padding(.top, hasVideoControls ? ReelControlLayout.trackSpace : 0)
                     }
                     .padding(.horizontal, 14)
@@ -718,10 +719,10 @@ private struct ImmersivePostPage: View {
 
 
     @ViewBuilder
-    private func caption(hasMedia: Bool) -> some View {
+    private func caption(hasMedia: Bool, video: Bool) -> some View {
         if hasMedia, !post.text.isEmpty {
             // Rich text, so mentions, links and tags in a caption are tappable like anywhere else.
-            PostTextView(text: post.text, facets: post.record?.facets,
+            let label = PostTextView(text: post.text, facets: post.record?.facets,
                          lineLimit: expandedCaption ? 12 : 3, font: .footnote, sourcePost: post,
                          translationID: post.uri, translationLangs: post.record?.langs)
                 .foregroundStyle(.white)
@@ -729,6 +730,8 @@ private struct ImmersivePostPage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture { withAnimation(.snappy) { expandedCaption.toggle() } }
+            // Non-video pages already handle double taps across the entire page.
+            if video { label.doubleTapToLike(post) } else { label }
         }
     }
 

@@ -1177,7 +1177,7 @@ struct PostMedia: Hashable, Sendable, Identifiable {
         if let media = embed.media {
             if let photos = media.images, !photos.isEmpty { return .images(photos) }
             if let gallery = media.items, !gallery.isEmpty { return .gallery(gallery) }
-            if media.type?.contains("embed.video") == true, let playlist = media.playlist {
+            if let playlist = media.playlist, EmbedView.isVideoType(media.type) {
                 return .video(playlist: playlist, thumbnail: media.thumbnail, alt: nil,
                               aspect: media.aspectRatio?.ratio ?? (16.0 / 9))
             }

@@ -136,6 +136,31 @@ final class InteractionStore {
 
     func override(for uri: String) -> PostOverride? { self[uri] }
 
+    struct ActionState {
+        let liked: Bool
+        let likes: Int
+        let reposted: Bool
+        let reposts: Int
+    }
+
+    /// One set of per-post observation reads for both icons, counts and VoiceOver.
+    /// Keep the single-reaction accessors for views that only need one value.
+    func actionState(for post: PostView) -> ActionState {
+        let key = post.uri
+        let change = overrides[key]
+        let settled = confirmed[key]
+        let like = change?.likeUri ?? settled?.like
+        let repost = change?.repostUri ?? settled?.repost
+        let liking = pendingLikes[key]?.adding
+        let reposting = pendingReposts[key]?.adding
+        let viewer = post.viewer
+        return ActionState(
+            liked: liking == nil && (like ?? viewer?.like) != nil,
+            likes: Self.count(post.likeCount, viewer: viewer?.like, pending: liking, value: like),
+            reposted: reposting == nil && (repost ?? viewer?.repost) != nil,
+            reposts: Self.count(post.repostCount, viewer: viewer?.repost, pending: reposting, value: repost))
+    }
+
     func likeUri(for post: PostView) -> String? {
         if pendingLikes[post.uri] != nil { return nil }
         if let uri = self[post.uri]?.likeUri ?? confirmed[post.uri]?.like { return uri }
@@ -228,9 +253,9 @@ final class InteractionStore {
         scheduleSave()
     }
 
-    func toggleLike(post: PostView, session: SessionStore) async {
+    func toggleLike(post: PostView, session: SessionStore, addOnly: Bool = false) async {
         guard let did = session.activeDid else { return }
-        await changeReaction(.like, post: post) { current in
+        await changeReaction(.like, post: post, addOnly: addOnly) { current in
             try await session.withAuthRetry { t in
                 if let current {
                     try await BskyAPI.deleteRecord(t, atUri: current)
@@ -254,12 +279,13 @@ final class InteractionStore {
         }
     }
 
-    func changeReaction(_ reaction: Reaction, post: PostView,
+    func changeReaction(_ reaction: Reaction, post: PostView, addOnly: Bool = false,
                         write: (String?) async throws -> String?) async {
         let key = post.uri
         let pending = reaction == .like ? pendingLikes : pendingReposts
         guard pending[key] == nil else { return }
         let current = reaction == .like ? likeUri(for: post) : repostUri(for: post)
+        guard !addOnly || current == nil else { return }
         let request = PendingReaction(adding: current == nil)
         pending[key] = request
         defer { if pending[key] === request { pending[key] = nil } }

@@ -57,7 +57,6 @@ struct PostTextView: View {
             .font(font)
             .lineLimit(lineLimit)
             .fixedSize(horizontal: false, vertical: lineLimit == nil)
-            .textSelection(.enabled)
             .environment(\.openURL, linkAction)
     }
 

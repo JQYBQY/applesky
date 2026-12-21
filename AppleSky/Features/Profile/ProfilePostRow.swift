@@ -91,6 +91,7 @@ struct ProfilePostRow: View {
                     PostTextView(text: displayedText, facets: post.record?.facets, font: .body,
                                  sourcePost: post,
                                  translationID: post.uri, translationLangs: post.record?.langs)
+                        .feedPostTap(post, enabled: !blurred, open: openPost)
                 }
                 if let media {
                     mediaGrid(media)

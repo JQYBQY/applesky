@@ -898,6 +898,7 @@ struct ProfileScreen: View {
 
                 if let desc = p.description, !desc.isEmpty {
                     PostTextView(text: desc, facets: RichText.localFacets(in: desc), font: .subheadline)
+                        .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

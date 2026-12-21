@@ -991,6 +991,7 @@ struct PostContents: View {
             PostTextView(text: text, facets: post.record?.facets, font: .body,
                          sourcePost: post,
                          translationID: post.uri, translationLangs: post.record?.langs, jump: jump)
+                .doubleTapToLike(post, enabled: !blurred)
         }
         if !settings.textOnly, let media { mediaGallery(media) }
         if let quoted = post.embed?.quotedRecord { QuotedPostCard(record: quoted, showFullText: true) }
@@ -1085,6 +1086,7 @@ private struct CommentsHeader: View {
                 PostTextView(text: post.text, facets: post.record?.facets, font: .body,
                              sourcePost: post,
                              translationID: post.uri, translationLangs: post.record?.langs)
+                    .doubleTapToLike(post)
             }
             if let quoted = post.embed?.quotedRecord {
                 QuotedPostCard(record: quoted, showFullText: true)

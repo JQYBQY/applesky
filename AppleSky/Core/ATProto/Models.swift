@@ -246,7 +246,14 @@ struct EmbedView: Codable, Hashable, Sendable {
         case images, items, external, playlist, thumbnail, alt, aspectRatio, captions, record, media
     }
 
-    var isVideo: Bool { type?.contains("embed.video") == true && playlist != nil }
+    // Feed filters, ranking and lookahead all inspect video types. Avoid searching
+    // non-video embeds and keep the fallback for alternative view type names.
+    static func isVideoType(_ type: String?) -> Bool {
+        guard let type else { return false }
+        return type == "app.bsky.embed.video#view" || type.contains("embed.video")
+    }
+
+    var isVideo: Bool { playlist != nil && Self.isVideoType(type) }
 
     /// Images from either embed shape: `embed.images` or the newer `embed.gallery`.
     var allImages: [EmbedImageView] {

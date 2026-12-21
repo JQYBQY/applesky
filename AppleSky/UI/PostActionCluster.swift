@@ -41,6 +41,7 @@ struct InlineActionLabel: View {
     let system: String
     let count: Int?
     var side: CGFloat = 17
+    var matchHeight = false
     private var iconSize: CGFloat { system == "SharePlane" ? side + 3 : side }
 
     var body: some View {
@@ -50,7 +51,9 @@ struct InlineActionLabel: View {
                 .scaledToFit()
                 .fontWeight(.medium)
                 // The SharePlane asset includes a small transparent inset.
-                .frame(width: iconSize, height: iconSize)
+                // The wide repost arrows need their natural width to reach the same height.
+                .frame(width: matchHeight ? nil : iconSize, height: iconSize)
+                .fixedSize(horizontal: matchHeight, vertical: false)
             if let count {
                 Text(Self.total(count))
                     .font(.caption.weight(.semibold).monospacedDigit())
@@ -101,31 +104,12 @@ struct PostActionCluster: View {
     private var isSaved: Bool { boards.membership.contains(post.uri) }
 
     var body: some View {
+        let state = interactions.actionState(for: post)
         Group {
-            if artFeed {
-                HStack(spacing: 0) {
-                    likeItem
-                    replyItem
-                    repostMenu
-                    shareItem
-                    Spacer(minLength: 0)
-                    bookmarkItem
-                    moreItem
-                }
-            } else if browserDock {
-                HStack(spacing: 0) {
-                    replyItem
-                    repostMenu
-                    likeItem
-                    bookmarkItem
-                    shareItem
-                    moreItem
-                }
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            } else if pills {
-                pillRow
+            if browserDock {
+                actionRow(state).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             } else {
-                timelineRow
+                actionRow(state)
             }
         }
         .frame(maxWidth: .infinity)
@@ -137,24 +121,22 @@ struct PostActionCluster: View {
 
     // MARK: Post actions
 
-    private var timelineRow: some View {
-        HStack(spacing: 0) {
-            replyItem
-            repostMenu
-            likeItem
-            bookmarkItem
-            shareItem
-            if showsMore { moreItem }
-        }
-    }
-
-    private var pillRow: some View {
-        HStack(spacing: 5) {
-            replyItem
-            repostMenu
-            likeItem
-            bookmarkItem
-            shareItem
+    private func actionRow(_ state: InteractionStore.ActionState) -> some View {
+        HStack(spacing: pills ? 5 : 0) {
+            if artFeed {
+                likeItem(state)
+                replyItem
+                repostMenu(state)
+                shareItem
+                Spacer(minLength: 0)
+                bookmarkItem
+            } else {
+                replyItem
+                repostMenu(state)
+                likeItem(state)
+                bookmarkItem
+                shareItem
+            }
             if showsMore { moreItem }
         }
     }
@@ -180,10 +162,10 @@ struct PostActionCluster: View {
         .foregroundStyle(restingStyle)
     }
 
-    private var likeItem: some View {
-        let liked = interactions.likeUri(for: post) != nil
+    private func likeItem(_ state: InteractionStore.ActionState) -> some View {
+        let liked = state.liked
         return item(liked ? "heart.fill" : "heart",
-             count: interactions.likeCount(for: post),
+             count: state.likes,
              tint: liked ? .pink : nil,
              label: "Like") {
             guard signedIn else { return }
@@ -202,25 +184,25 @@ struct PostActionCluster: View {
     }
 
     /// Keep the confirmation step for public reposts.
-    private var repostMenu: some View {
+    private func repostMenu(_ state: InteractionStore.ActionState) -> some View {
         Menu {
             Button {
                 guard signedIn else { return }
                 Task { await interactions.toggleRepost(post: post, session: session) }
             } label: {
-                Label(interactions.repostUri(for: post) != nil ? "Undo repost" : "Repost",
+                Label(state.reposted ? "Undo repost" : "Repost",
                       systemImage: "arrow.2.squarepath")
             }
             QuotePostButton(post: post, beforeLogin: beforeLogin)
         } label: {
-            itemLabel("arrow.2.squarepath", count: interactions.repostCount(for: post))
+            itemLabel("arrow.2.squarepath", count: state.reposts)
         }
         .menuOrder(.fixed)
         .menuStyle(.button)
         .buttonStyle(.plain)
-        .foregroundStyle(interactions.repostUri(for: post) != nil ? AnyShapeStyle(Color.green) : restingStyle)
+        .foregroundStyle(state.reposted ? AnyShapeStyle(Color.green) : restingStyle)
         .accessibilityLabel("Repost")
-        .accessibilityValue(String(interactions.repostCount(for: post)))
+        .accessibilityValue(String(state.reposts))
     }
 
     @ViewBuilder
@@ -270,7 +252,8 @@ struct PostActionCluster: View {
     @ViewBuilder
     private func itemLabel(_ system: String, count: Int?) -> some View {
         if artFeed {
-            InlineActionLabel(system: system, count: count == 0 ? nil : count, side: 19)
+            InlineActionLabel(system: system, count: count == 0 ? nil : count, side: 19,
+                              matchHeight: system == "arrow.2.squarepath")
                 .padding(.horizontal, 6)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())

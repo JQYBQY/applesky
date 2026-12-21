@@ -29,6 +29,14 @@ struct PostSurfaceTests {
         }
     }
 
+    @MainActor @Test func photoRepostUsesItsNaturalWidthAtFullIconHeight() {
+        let label = InlineActionLabel(system: "arrow.2.squarepath", count: nil, side: 19, matchHeight: true)
+        var size = CGSize.zero
+        ImageRenderer(content: label).render { measured, _ in size = measured }
+        #expect(size.height == 19)
+        #expect(size.width > size.height && size.width <= 32)
+    }
+
     @MainActor @Test func reelCountsStayBesideTheirIcons() {
         #expect(InlineActionLabel.total(0) == "0")
         #expect(InlineActionLabel.total(129) == "129")

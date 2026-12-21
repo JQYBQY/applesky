@@ -53,7 +53,7 @@ enum ReelPreload {
     }
 
     static func playlist(for post: PostView, allowSensitive: Bool) -> URL? {
-        guard let embed = post.embed, embed.isVideo || embed.media?.playlist != nil,
+        guard let embed = post.embed, embed.playlist != nil || embed.media?.playlist != nil,
               MediaWindow.eligible(post, allowSensitive: allowSensitive),
               let url = PostMedia.source(embed)?.playlistURL,
               url.scheme?.lowercased() == "https", url.host != nil else { return nil }
@@ -152,13 +152,10 @@ enum ProfileVideoSelection {
                                       skip: (String) -> Bool) -> PostView? {
         for row in rows {
             let post = row.post
-            guard !skip(post.uri),
-                  post.author.viewer?.muted != true, post.author.viewer?.blockedBy != true,
-                  post.author.viewer?.blocking == nil,
-                  allowSensitive || !ContentLabels.isNsfw(post),
-                  post.embed?.isVideo == true || post.embed?.media?.playlist != nil,
-                  let url = PostMedia.source(post.embed)?.playlistURL,
-                  url.scheme?.lowercased() == "https", url.host != nil else { continue }
+            // On a mixed feed most rows have no stream. Skip those before the
+            // URI index and hidden-post lookups, then share Reels' safety checks.
+            guard let embed = post.embed, embed.playlist != nil || embed.media?.playlist != nil,
+                  !skip(post.uri), ReelPreload.playlist(for: post, allowSensitive: allowSensitive) != nil else { continue }
             return post
         }
         return nil
