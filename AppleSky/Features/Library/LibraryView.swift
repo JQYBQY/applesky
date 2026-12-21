@@ -97,10 +97,12 @@ private struct HistoryView: View {
 
     var body: some View {
         @Bindable var log = log
-        let rows = log.recent.filter { item in
-            (category == "All" || (category == "Continue watching" && item.seconds != nil)
-             || category.lowercased() == item.kind.rawValue + "s") &&
-            (query.isEmpty || (item.title + " " + item.detail).localizedCaseInsensitiveContains(query))
+        let kind = Visit.Kind(rawValue: String(category.dropLast()).lowercased())
+        let recent = log.recent
+        let rows = category == "All" && query.isEmpty ? recent : recent.filter { item in
+            if category == "Continue watching" && item.seconds == nil { return false }
+            if let kind, item.kind != kind { return false }
+            return query.isEmpty || (item.title + " " + item.detail).localizedCaseInsensitiveContains(query)
         }
         List {
             Picker("Show", selection: $category) {

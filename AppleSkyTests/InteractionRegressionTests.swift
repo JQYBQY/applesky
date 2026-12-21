@@ -391,11 +391,15 @@ struct InteractionRegressionTests {
         #expect(preview().media == nil)
     }
 
-    @Test func notificationPagerLeavesBackSwipeFreeOnAll() {
-        #expect(NotificationPage.all.destination(for: .previous) == nil)
-        #expect(NotificationPage.all.destination(for: .next) == .mentions)
-        #expect(NotificationPage.mentions.destination(for: .previous) == .all)
-        #expect(NotificationPage.mentions.destination(for: .next) == nil)
+    @Test func notificationPagerSettlesAfterDragOrReversal() {
+        #expect(NotificationPage.progress(offset: 195, width: 390) == 0.5)
+        #expect(NotificationPage.progress(offset: 600, width: 390) == 1)
+        #expect(NotificationPage.landing(offset: -15, width: 390) == .all)
+        #expect(NotificationPage.landing(offset: 24, width: 390) == .all)
+        #expect(NotificationPage.landing(offset: 194, width: 390) == .all)
+        #expect(NotificationPage.landing(offset: 301, width: 390) == .mentions)
+        #expect(NotificationPage.landing(offset: 390, width: 390) == .mentions)
+        #expect(NotificationPage.landing(offset: 0, width: 0) == nil)
     }
 
     @Test func notificationsGroupOnlyAdjacentEvents() {
@@ -783,6 +787,9 @@ struct ForumBehaviorTests {
         for sort in ForumOrder.allCases {
             #expect(ForumCandidate.ordered(topics.reversed(), by: sort, now: now) == ForumCandidate.ordered(topics, by: sort, now: now))
             #expect(ForumCandidate.ordered([], by: sort).isEmpty)
+            let copies = [old, topic("old", days: 1, vote: -1), topics[5]]
+            #expect(ForumCandidate.ordered(topics + copies, by: sort, now: now) ==
+                    ForumCandidate.ordered(topics, by: sort, now: now))
         }
     }
 
@@ -1583,7 +1590,7 @@ struct InboxAndGalleryTests {
         #expect(end == nil)
     }
 
-    @Test func subscriptionAvatarsReflectEveryAuthorWithUnseenPosts() throws {
+    @Test func subscriptionAvatarsStayInPlaceWhenPostsAreRead() throws {
         var posts = (0..<9).map { i in
             let author = ProfileViewBasic(did: "did:\(i)", handle: "\(i).test")
             return NotificationView(uri: "post\(i)", cid: "\(i)", author: author,
@@ -1598,17 +1605,20 @@ struct InboxAndGalleryTests {
         var reads = NotificationReads()
         reads.rememberSubscriptions(posts, alreadySeen: { $0 == "post7" })
         reads.clearBadge()
-        #expect(bundle.authors(where: reads.unread).count == 7)
+        let expected = (0...8).map { "did:\($0)" }
+        #expect(bundle.authors.map(\.did) == expected)
+        #expect(bundle.items.contains(where: reads.unread))
         var afterBadgeReset = posts[0]
         afterBadgeReset.isRead = true
         #expect(reads.unread(afterBadgeReset))
         reads.markOpened([afterBadgeReset])
-        #expect(bundle.authors(where: reads.unread).count == 7)
+        #expect(reads.unread(posts[9]))
         reads.markPostViewed("second")
-        #expect(bundle.authors(where: reads.unread).map(\.did) == (1...6).map { "did:\($0)" })
+        #expect(bundle.authors.map(\.did) == expected)
         reads.markOpened(posts)
         reads.rememberSubscriptions(posts)
-        #expect(bundle.authors(where: reads.unread).isEmpty)
+        #expect(!bundle.items.contains(where: reads.unread))
+        #expect(bundle.authors.map(\.did) == expected)
     }
 }
 

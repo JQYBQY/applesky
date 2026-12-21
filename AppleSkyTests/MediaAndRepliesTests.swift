@@ -36,6 +36,18 @@ struct MediaAndRepliesTests {
         #expect(schemes([link(1, 7), second]) == [RichText.mentionScheme, "https", RichText.mentionScheme])
     }
 
+    @Test func timestampCacheTracksSeekAvailabilityAndChangedText() {
+        let cache = PostTextRenderCache()
+        func render(_ text: String, seek: Bool) -> URL? {
+            cache.value(text: text, facets: nil, translated: false, timestamps: seek).link
+        }
+        #expect(render("1:02", seek: false) == nil)
+        #expect(render("1:02", seek: true)?.lastPathComponent == "62")
+        #expect(render("1:02", seek: true)?.lastPathComponent == "62")
+        #expect(render("0:09", seek: true)?.lastPathComponent == "9")
+        #expect(render("0:09", seek: false) == nil)
+    }
+
     @Test func timestampsRespectFacetsAndEmoji() {
         let text = "🐾 0:00 1:02 1:02:03 0:78 5:6 4:03:60 https://example.org/t=3:23"
         let existing = RichText.attributed(text: text, facets: RichText.localFacets(in: text))

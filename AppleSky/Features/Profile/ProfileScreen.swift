@@ -180,6 +180,14 @@ final class ProfileVisibleRows {
 }
 
 enum ProfilePaging {
+    /// Scale the moving page's displacement into one tab slot.
+    static func highlightOffset(origin: CGFloat, width: CGFloat, index: Int, count: Int, rtl: Bool) -> CGFloat {
+        guard count > 0, width > 0, width.isFinite, origin.isFinite else { return 0 }
+        let direction: CGFloat = rtl ? -1 : 1
+        let position = CGFloat(index) - direction * origin / width
+        return direction * min(CGFloat(count - 1), max(0, position)) * width / CGFloat(count)
+    }
+
     /// The system chooses the resting position, including interrupted
     /// flicks and cancelled drags. Commit only after it settles.
     static func landing(offset: CGFloat, width: CGFloat, count: Int) -> Int? {
@@ -726,7 +734,6 @@ struct ProfileScreen: View {
                     ZStack {
                         if active {
                             tabBar
-                                .fixedProfileChrome()
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stripHeight = $0 }
                         } else {
                             Color.clear.frame(height: stripHeight)
@@ -809,9 +816,14 @@ struct ProfileScreen: View {
     }
 
     // Fixed equal slots keep every label visible, even with the owner's sixth tab.
+    @Environment(\.layoutDirection) private var tabDirection
     private var tabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(availableTabs, id: \.self) { t in
+        let tabs = availableTabs
+        let index = tabs.firstIndex(of: tab) ?? 0
+        let count = tabs.count
+        let rtl = tabDirection == .rightToLeft
+        return HStack(spacing: 0) {
+            ForEach(tabs, id: \.self) { t in
                 let selected = t == tab
                 Button {
                     selectSection(t)
@@ -823,11 +835,6 @@ struct ProfileScreen: View {
                     }
                     .foregroundStyle(selected ? Color.primary : Color.secondary)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(selected ? Color.accentColor.opacity(0.13) : Color.clear)
-                    .overlay(alignment: .bottom) {
-                        Capsule().fill(Color.accentColor).frame(height: 3)
-                            .padding(.horizontal, 5).opacity(selected ? 1 : 0)
-                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -838,8 +845,28 @@ struct ProfileScreen: View {
         }
         .frame(maxWidth: .infinity)
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .background(Color.canvas)
         .overlay(alignment: .bottom) { Divider() }
+        .fixedProfileChrome()
+        .background {
+            // Read the page origin independently from the fixed labels.
+            // Only this layer moves. No drag samples enter profile state.
+            GeometryReader { strip in
+                Color.accentColor.opacity(0.13)
+                    .overlay(alignment: .bottom) {
+                        Capsule().fill(Color.accentColor).frame(height: 3).padding(.horizontal, 5)
+                    }
+                    .frame(width: strip.size.width / CGFloat(count))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .visualEffect { content, proxy in
+                        let x = proxy.frame(in: .named("profile-pager")).minX
+                        let shift = ProfilePaging.highlightOffset(origin: x, width: proxy.size.width,
+                                                                  index: index, count: count, rtl: rtl)
+                        return content.offset(x: shift - x)
+                    }
+            }
+            .allowsHitTesting(false)
+        }
+        .background { Color.canvas.fixedProfileChrome() }
         .id("profile-tabs")
     }
 

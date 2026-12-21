@@ -115,7 +115,16 @@ private final class HistoryFiles: @unchecked Sendable {
     @ObservationIgnored private var files: HistoryFiles?
     @ObservationIgnored private var changed = Set<String>()
     @ObservationIgnored private var replaceArchive = false
-    var recent: [Visit] { records.values.sorted { $0.date > $1.date } }
+    @ObservationIgnored private var orderedVisits: [Visit]?
+    var recent: [Visit] {
+        // Keep observing records even on hits. A search keystroke or a
+        // category change only has to filter the already sorted snapshot.
+        let visits = records.values
+        if let orderedVisits { return orderedVisits }
+        let sorted = visits.sorted { $0.date > $1.date }
+        orderedVisits = sorted
+        return sorted
+    }
 
     func activate(_ did: String?, directory: URL? = nil) {
         flush()
@@ -125,11 +134,13 @@ private final class HistoryFiles: @unchecked Sendable {
         paused = UserDefaults.standard.bool(forKey: url.path + ".paused")
         let storage = HistoryFiles(url)
         files = storage
+        orderedVisits = nil
         records = storage.load()
     }
 
     func record(_ visit: Visit) {
         guard !paused, file != nil else { return }
+        orderedVisits = nil
         let previousCount = records.count
         Self.insert(visit, into: &records)
         if records.count < previousCount { replaceArchive = true }
@@ -186,6 +197,7 @@ private final class HistoryFiles: @unchecked Sendable {
     }
 
     func clear() {
+        orderedVisits = nil
         records = [:]
         replaceArchive = true
         flush()

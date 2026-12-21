@@ -2,21 +2,6 @@ import Foundation
 import Synchronization
 import SwiftUI
 
-/// One rendered value per mounted post view. A translated string needs its
-/// own detected facets. Byte equality matters because offsets are UTF-8.
-final class PostTextRenderCache {
-    private var last: (text: String, facets: [Facet]?, translated: Bool, value: AttributedString)?
-
-    func value(text: String, facets: [Facet]?, translated: Bool) -> AttributedString {
-        if let last, last.translated == translated, last.facets == facets,
-           last.text.utf8.elementsEqual(text.utf8) { return last.value }
-        let resolved = translated ? RichText.localFacets(in: text) : facets
-        let value = RichText.attributed(text: text, facets: resolved)
-        last = (text, facets, translated, value)
-        return value
-    }
-}
-
 /// Rich text rendering + facet detection for the AT Protocol.
 enum RichText {
 

@@ -9,6 +9,41 @@ import Testing
                         record: PostRecord(text: text, createdAt: isoNow()))
     }
 
+    @Test func recentVisitsRefreshAcrossEditsAccountsAndClear() {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = ReadingLog()
+        let first = dir.appending(path: "one")
+        log.activate("one", directory: first)
+        for key in [2, 1, 3] {
+            log.record(Visit(kind: .post, target: String(key), title: "Post", date: Date(timeIntervalSince1970: Double(key))))
+        }
+        #expect(log.recent.map(\.target) == ["3", "2", "1"])
+        #expect(log.recent.count == 3)
+        log.record(Visit(kind: .post, target: "1", title: "Edited"))
+        #expect(log.recent.first?.title == "Edited")
+        log.activate("two", directory: dir.appending(path: "two"))
+        #expect(log.recent.isEmpty)
+        log.activate("one", directory: first)
+        #expect(log.recent.first?.title == "Edited")
+        log.clear()
+        log.activate("one", directory: first)
+        #expect(log.recent.isEmpty)
+    }
+
+    @Test func exclusionsRefreshAfterRuleChanges() {
+        let library = DiscoveryLibrary()
+        let item = post("A café in town")
+        library.prefs.excluded = ["FROM:ArTiSt.TeSt", "studio"]
+        #expect(library.excluded(item))
+        library.prefs.excluded[0] = "from:another.test"
+        #expect(!library.excluded(item))
+        library.prefs.excluded.append("CAFÉ")
+        #expect(library.excluded(item))
+        library.prefs = Preferences()
+        #expect(!library.excluded(item))
+    }
+
     @Test func historyIsPrivateBoundedAndResumable() throws {
         let temp = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }

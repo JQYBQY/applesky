@@ -180,9 +180,9 @@ struct NotificationRows: View {
     var body: some View {
         ForEach(groups) { group in
             if bundlePosts, group.first.reason == "subscribed-post" {
-                let authors = group.authors(where: session.notificationReads.unread)
-                postBundle(group, authors: authors)
-                    .notificationRow(unread: !authors.isEmpty)
+                let isUnread = unread(group)
+                postBundle(group, isUnread: isUnread)
+                    .notificationRow(unread: isUnread)
             } else if group.first.isPostReaction, let uri = group.first.postURI {
                 let isUnread = unread(group)
                 reaction(group, uri: uri, isUnread: isUnread)
@@ -286,30 +286,31 @@ struct NotificationRows: View {
         .padding(.vertical, 12)
     }
 
-    private func postBundle(_ group: NotificationGroup, authors: [ProfileViewBasic]) -> some View {
+    private func postBundle(_ group: NotificationGroup, isUnread: Bool) -> some View {
+        let authors = group.authors
         let size: CGFloat = compact ? 26 : 32
         return Button {
             open(.newPostNotifications)
         } label: {
             HStack(alignment: .top, spacing: 12) {
-                activityIcon(group, isUnread: !authors.isEmpty)
+                activityIcon(group, isUnread: isUnread)
                 VStack(alignment: .leading, spacing: 6) {
-                    if let first = authors.first {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: size, maximum: size), spacing: 5)],
-                                  alignment: .leading, spacing: 5) {
-                            ForEach(authors) { author in
-                                AvatarView(url: author.avatar, size: size)
-                            }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: size, maximum: size), spacing: 5)],
+                              alignment: .leading, spacing: 5) {
+                        ForEach(authors) { author in
+                            AvatarView(url: author.avatar, size: size)
+                                .overlay {
+                                    if author.avatar == nil {
+                                        Image(systemName: "person.fill").foregroundStyle(.secondary)
+                                    }
+                                }
                         }
-                        .accessibilityHidden(true)
-                        let others = authors.count - 1
-                        let more = others == 0 ? "" : others == 1 ? " and 1 other" : " and \(others) others"
-                        Text("New posts from \(Text(first.name).bold())\(more)")
-                            .font(.subheadline)
-                    } else {
-                        Text("New post notifications").font(.subheadline)
-                            .foregroundStyle(.secondary)
                     }
+                    .accessibilityHidden(true)
+                    let others = authors.count - 1
+                    let more = others == 0 ? "" : others == 1 ? " and 1 other" : " and \(others) others"
+                    Text("New posts from \(Text(group.first.author.name).bold())\(more)")
+                        .font(.subheadline)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")

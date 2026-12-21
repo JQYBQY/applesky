@@ -46,41 +46,57 @@ struct ForumCandidate: Equatable {
             return top(a, b)
         }
 
-        let keep = input.filter { $0.vote >= 0 }
-        let lowered = input.filter { $0.vote < 0 }.sorted(by: active)
-        let ranked: [Self]
+        // Sort indices so the lanes share candidate storage. Deduplicate
+        // once, including downvoted copies appended after the normal lanes.
+        let keep = input.indices.filter { input[$0].vote >= 0 }
+        let lowered = input.indices.filter { input[$0].vote < 0 }
+        var seen = Set<String>()
+        var rows = [String]()
+        seen.reserveCapacity(input.count)
+        rows.reserveCapacity(input.count)
+        func append(_ index: Int) -> Bool {
+            let id = input[index].id
+            guard seen.insert(id).inserted else { return false }
+            rows.append(id)
+            return true
+        }
+        func appendSorted(_ indices: [Int], by precedes: (Self, Self) -> Bool) {
+            for index in indices.sorted(by: { precedes(input[$0], input[$1]) }) {
+                _ = append(index)
+            }
+        }
         switch order {
-        case .votes: ranked = keep.sorted(by: top)
-        case .active: ranked = keep.sorted(by: active)
-        case .replies: ranked = keep.sorted(by: popular)
-        case .archive: ranked = keep.sorted(by: older)
+        case .votes: appendSorted(keep, by: top)
+        case .active: appendSorted(keep, by: active)
+        case .replies: appendSorted(keep, by: popular)
+        case .archive: appendSorted(keep, by: older)
         case .mix:
-            let recent = keep.sorted(by: active)
-            let best = keep.sorted(by: top)
-            let rediscover = best.filter { $0.created != .distantPast && now.timeIntervalSince($0.created) >= 7 * 86400 }
+            let recent = keep.sorted { active(input[$0], input[$1]) }
+            let best = keep.sorted { top(input[$0], input[$1]) }
+            let rediscover = best.filter {
+                let created = input[$0].created
+                return created != .distantPast && now.timeIntervalSince(created) >= 7 * 86400
+            }
             var lanes = [
-                recent.filter(\.watched),
-                best.filter { !$0.watched },
-                recent.filter(\.joined),
+                recent.filter { input[$0].watched },
+                best.filter { !input[$0].watched },
+                recent.filter { input[$0].joined },
                 recent,
                 rediscover,
                 best
             ].map { $0[...] }
-            var seen = Set<String>()
-            var rows: [Self] = []
             while rows.count < keep.count {
                 let start = rows.count
                 for i in lanes.indices {
                     while let next = lanes[i].popFirst() {
-                        if seen.insert(next.id).inserted { rows.append(next); break }
+                        if append(next) { break }
                     }
                 }
                 if start == rows.count { break }
             }
-            ranked = rows
         }
-        var unique = Set<String>()
-        return (ranked + lowered).compactMap { unique.insert($0.id).inserted ? $0.id : nil }
+        appendSorted(lowered, by: active)
+        return rows
     }
 }
 

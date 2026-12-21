@@ -408,7 +408,7 @@ struct PostCommentsSheet: View {
     var position: ReelSheetPosition? = nil
 
     var body: some View {
-        let keepVideoVisible = position != nil || PostMedia.source(post.embed)?.first?.playlistURL != nil
+        let keepVideoVisible = position != nil || PostMedia.source(post.embed)?.playlistURL != nil
         PresentedThread(post: post)
             .presentationDetents(keepVideoVisible ? [initial] : [initial, .large])
             .presentationDragIndicator(.visible)

@@ -1,6 +1,22 @@
 import SwiftUI
 import Translation
 
+/// One rendered value per mounted post view. A translated string needs its
+/// own detected facets. Byte equality matters because offsets are UTF-8.
+final class PostTextRenderCache {
+    private var last: (text: String, facets: [Facet]?, translated: Bool, timestamps: Bool, value: AttributedString)?
+
+    func value(text: String, facets: [Facet]?, translated: Bool, timestamps: Bool = false) -> AttributedString {
+        if let last, last.translated == translated, last.timestamps == timestamps, last.facets == facets,
+           last.text.utf8.elementsEqual(text.utf8) { return last.value }
+        let resolved = translated ? RichText.localFacets(in: text) : facets
+        let base = RichText.attributed(text: text, facets: resolved)
+        let value = timestamps ? VideoTimestamp.linked(base, text: text) : base
+        last = (text, facets, translated, timestamps, value)
+        return value
+    }
+}
+
 /// Renders post text with tappable facets and tap-to-reveal ||spoilers||.
 ///
 /// Web links open in the in-app browser with `sourcePost` docked beneath them, so the
@@ -50,8 +66,7 @@ struct PostTextView: View {
         if !times && !translated && facets?.isEmpty != false && !text.utf8.contains(UInt8(ascii: "@")) {
             label = Text(verbatim: text)
         } else {
-            let value = rendered.value(text: text, facets: facets, translated: translated)
-            label = Text(times ? VideoTimestamp.linked(value, text: text) : value)
+            label = Text(rendered.value(text: text, facets: facets, translated: translated, timestamps: times))
         }
         return label
             .font(font)

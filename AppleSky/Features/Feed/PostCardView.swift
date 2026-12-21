@@ -828,9 +828,12 @@ private struct RenderedPostCard: View {
             if let feedSource {
                 FeedBadge(source: feedSource, size: 10)
             }
-            SaveToBoardButton(post: post, compact: true)
             if !settings.cardView.isFull { Spacer(minLength: 0) }
-            GridMenuButton(post: post)
+            HStack(spacing: 0) {
+                SaveToBoardButton(post: post, compact: true)
+                GridMenuButton(post: post)
+            }
+            .padding(.trailing, 4)
         }
         .padding(.leading, 8)
     }
@@ -858,7 +861,7 @@ private struct GridMenuButton: View {
         Button { expanded.toggle() } label: {
             Image(systemName: "ellipsis")
                 .rotationEffect(.degrees(90))
-                .frame(width: 40, height: 32)
+                .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

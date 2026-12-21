@@ -342,9 +342,10 @@ struct HomePager: View {
 /// Switches off the rubber-band at the ends of the scroll view it sits inside. SwiftUI has no
 /// setting for it — `scrollBounceBehavior` only covers content that already fits — so this finds
 /// the backing `UIScrollView` once it's in a window. Dragging past an end simply stops there.
-private struct NoEdgeBounce: UIViewRepresentable {
-    let inFlow: Bool
-    let covered: Bool
+struct NoEdgeBounce: UIViewRepresentable {
+    var inFlow = false
+    var covered = false
+    var reservesBack = false
     func makeUIView(context: Context) -> Probe {
         let probe = Probe()
         probe.isUserInteractionEnabled = false
@@ -354,6 +355,7 @@ private struct NoEdgeBounce: UIViewRepresentable {
     func updateUIView(_ view: Probe, context: Context) {
         view.gate.enabled = inFlow
         view.gate.covered = covered
+        view.gate.reservesBack = reservesBack
     }
 
     static func dismantleUIView(_ view: Probe, coordinator: ()) { view.gate.remove() }
@@ -374,13 +376,14 @@ private struct NoEdgeBounce: UIViewRepresentable {
         }
     }
 
-    /// Only the outer Home pager waits for this decision. The vertical feed,
+    /// Only the outer horizontal pager waits for this decision. The vertical feed,
     /// scrubber and album gestures keep their own recognition rules.
     final class DirectionGate: NSObject, UIGestureRecognizerDelegate {
         weak var scroll: UIScrollView?
         weak var pan: UIPanGestureRecognizer?
         var enabled = false
         var covered = false
+        var reservesBack = false
 
         func attach(to scroll: UIScrollView) {
             self.scroll = scroll
@@ -406,14 +409,22 @@ private struct NoEdgeBounce: UIViewRepresentable {
             // During a post return, win against the horizontal pager for
             // either direction without competing with the return gesture.
             if covered { return true }
-            guard enabled, let pan, let scroll else { return false }
+            guard let pan, let scroll else { return false }
             let v = pan.velocity(in: scroll)
-            return FlowPaging.reservesVerticalSwipe(x: v.x, y: v.y)
+            if reservesBack {
+                // The pager owns motion between pages. At the leading edge
+                // a drag back belongs to the interactive navigation pop.
+                let rtl = scroll.effectiveUserInterfaceLayoutDirection == .rightToLeft
+                let distance = rtl ? scroll.contentSize.width + scroll.adjustedContentInset.right - scroll.bounds.maxX
+                                   : scroll.bounds.minX + scroll.adjustedContentInset.left
+                return distance <= 1 && (rtl ? -v.x : v.x) > abs(v.y)
+            }
+            return enabled && FlowPaging.reservesVerticalSwipe(x: v.x, y: v.y)
         }
 
         func gestureRecognizer(_ gesture: UIGestureRecognizer,
                                shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            (enabled || covered) && other === scroll?.panGestureRecognizer
+            (enabled || covered || reservesBack) && other === scroll?.panGestureRecognizer
         }
 
         func gestureRecognizer(_ gesture: UIGestureRecognizer,

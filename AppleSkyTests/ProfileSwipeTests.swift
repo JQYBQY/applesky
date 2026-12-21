@@ -6,6 +6,25 @@ import Testing
 
 @MainActor
 struct ProfileSwipeTests {
+    @Test func tabHighlightTracksFingerInBothDirections() {
+        for count in [5, 6] {
+            let slot = 390 / CGFloat(count)
+            for index in 0..<(count - 1) {
+                for delta: CGFloat in [0, 0.25, 0.5, 0.85, 1, 0.25, 0] {
+                    let expected = (CGFloat(index) + delta) * slot
+                    let left = ProfilePaging.highlightOffset(origin: -390 * delta, width: 390,
+                                                             index: index, count: count, rtl: false)
+                    let right = ProfilePaging.highlightOffset(origin: 390 * (1 - delta), width: 390,
+                                                              index: index + 1, count: count, rtl: false)
+                    #expect(abs(left - expected) < 0.001)
+                    #expect(abs(right - expected) < 0.001)
+                }
+            }
+        }
+        #expect(ProfilePaging.highlightOffset(origin: 195, width: 390, index: 0, count: 5, rtl: true) == -39)
+        #expect(ProfilePaging.highlightOffset(origin: 40, width: 390, index: 0, count: 5, rtl: false) == 0)
+    }
+
     @Test func profileBannerPinsBeforeTitleAndFollowAndReversesOnPullDown() {
         let layout = ProfileHeaderLayout(width: 390)
         let motion = ProfileHeaderMotion()

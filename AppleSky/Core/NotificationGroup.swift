@@ -81,18 +81,17 @@ struct NotificationGroup: Identifiable {
     var id: String { first.id }
     let first: NotificationView
     private(set) var items: [NotificationView]
-    // Only multi-event reactions need a persistent author list. Subscription
-    // bundles must still select authors dynamically as posts are read.
-    private var reactionAuthors: [ProfileViewBasic]? = nil
-    private var reactionDIDs: Set<String>? = nil
+    // Both reaction and subscription bundles keep a stable roster on read.
+    private var groupedAuthors: [ProfileViewBasic]?
+    private var groupedDIDs: Set<String>?
 
-    private mutating func appendReaction(_ event: NotificationView) {
-        if reactionDIDs == nil {
-            reactionDIDs = [first.author.did]
-            reactionAuthors = [first.author]
+    private mutating func appendGrouped(_ event: NotificationView) {
+        if groupedDIDs == nil {
+            groupedDIDs = [first.author.did]
+            groupedAuthors = [first.author]
         }
-        if reactionDIDs?.insert(event.author.did).inserted == true {
-            reactionAuthors?.append(event.author)
+        if groupedDIDs?.insert(event.author.did).inserted == true {
+            groupedAuthors?.append(event.author)
         }
         items.append(event)
     }
@@ -118,7 +117,7 @@ struct NotificationGroup: Identifiable {
                 if bundlePosts, n.reason == "subscribed-post" {
                     // Keep the bundle where its newest event landed, even across pages.
                     if let bundleIndex {
-                        groups[bundleIndex].items.append(n)
+                        groups[bundleIndex].appendGrouped(n)
                     } else {
                         bundleIndex = groups.count
                         groups.append(NotificationGroup(first: n, items: [n]))
@@ -128,7 +127,7 @@ struct NotificationGroup: Identifiable {
                     // Keep its newest position even if another event intervened.
                     let key = n.reason + "|" + uri
                     if let index = reactions[key] {
-                        groups[index].appendReaction(n)
+                        groups[index].appendGrouped(n)
                     } else {
                         reactions[key] = groups.count
                         groups.append(NotificationGroup(first: n, items: [n]))
@@ -143,16 +142,7 @@ struct NotificationGroup: Identifiable {
         }
     }
 
-    var authors: [ProfileViewBasic] {
-        if let reactionAuthors { return reactionAuthors }
-        if items.count == 1 { return [first.author] }
-        return authors(where: { _ in true })
-    }
-
-    func authors(where include: (NotificationView) -> Bool) -> [ProfileViewBasic] {
-        var seen = Set<String>()
-        return items.compactMap { include($0) && seen.insert($0.author.did).inserted ? $0.author : nil }
-    }
+    var authors: [ProfileViewBasic] { groupedAuthors ?? [first.author] }
 
     var hasUnread: Bool { items.contains { $0.isRead == false } }
 

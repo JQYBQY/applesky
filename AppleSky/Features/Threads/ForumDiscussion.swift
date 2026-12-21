@@ -366,7 +366,7 @@ private struct ForumMessage: View {
     private var videoJump: ((Double) -> Void)? {
         guard post.uri != root.uri, !settings.textOnly,
               !(settings.nsfw == .blurred && ContentLabels.isNsfw(root)),
-              PostMedia.source(root.embed)?.first?.playlistURL != nil else { return nil }
+              PostMedia.source(root.embed)?.playlistURL != nil else { return nil }
         return { seconds in
             ActiveVideo.shared.jump(to: seconds, uri: root.uri, onNextLoad: true)
             router.open(root)

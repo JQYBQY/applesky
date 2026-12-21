@@ -61,13 +61,37 @@ struct Preferences: Codable, Sendable {
     var strength = 1
 }
 
+/// Compile account exclusions once when the list changes. Free text
+/// keeps the same locale-aware matching, including accents and case.
+struct FeedExclusions {
+    private var authors = Set<String>()
+    private var phrases: [String] = []
+
+    init(_ rules: [String]) {
+        for rule in rules {
+            let lower = rule.lowercased()
+            if lower.hasPrefix("from:") { authors.insert(String(lower.dropFirst(5))) }
+            else { phrases.append(rule) }
+        }
+    }
+
+    func contains(_ post: PostView) -> Bool {
+        if !authors.isEmpty, authors.contains(post.author.handle.lowercased()) { return true }
+        guard !phrases.isEmpty else { return false }
+        let text = post.text
+        return phrases.contains { text.localizedCaseInsensitiveContains($0) }
+    }
+}
+
 @MainActor @Observable final class DiscoveryLibrary {
     static let shared = DiscoveryLibrary()
     private(set) var viewer: String?
     private var file: URL?
     var error: String?
+    private var exclusions = FeedExclusions([])
     var prefs = Preferences() {
         didSet {
+            if prefs.excluded != oldValue.excluded { exclusions = FeedExclusions(prefs.excluded) }
             guard let file else { return }
             do { try PrivateFiles.write(prefs, at: file) }
             catch { self.error = error.localizedDescription }
@@ -107,13 +131,7 @@ struct Preferences: Codable, Sendable {
         start = index + 1
         return Array(list[index...] + list[..<index])
     }
-    func excluded(_ post: PostView) -> Bool {
-        guard !prefs.excluded.isEmpty else { return false }
-        return prefs.excluded.contains {
-            if $0.lowercased().hasPrefix("from:") { return $0.lowercased() == "from:" + post.author.handle.lowercased() }
-            return post.text.localizedCaseInsensitiveContains($0)
-        }
-    }
+    func excluded(_ post: PostView) -> Bool { exclusions.contains(post) }
 }
 
 @MainActor enum DiscoverySearch {

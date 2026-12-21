@@ -3,7 +3,8 @@ import SwiftUI
 struct NotificationsScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
-    @Namespace private var underline
+    @State private var motion = NotificationTabMotion()
+    @State private var pageID: NotificationPage?
     var pushed = false
 
     private var selection: Binding<NotificationPage> {
@@ -27,25 +28,42 @@ struct NotificationsScreen: View {
                             }
                             .overlay(alignment: .bottom) { Divider() }
                     }
-                    // A horizontal TabView claims even the outward swipe on All.
-                    // Keep both scroll positions, but recognize only a real tab change.
                     GeometryReader { proxy in
                         let page = selection.wrappedValue
-                        ZStack {
-                            notificationPage(.all, stream: .all, selected: page, width: proxy.size.width)
-                            notificationPage(.mentions, stream: .mentions, selected: page, width: proxy.size.width)
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 0) {
+                                notificationPage(.all, stream: .all, selected: page)
+                                notificationPage(.mentions, stream: .mentions, selected: page)
+                            }
+                            .scrollTargetLayout()
+                            .background(NoEdgeBounce(reservesBack: pushed))
                         }
-                        .clipped()
+                        .scrollIndicators(.hidden, axes: .horizontal)
+                        .scrollTargetBehavior(.paging)
+                        .defaultScrollAnchor(page == .all ? .leading : .trailing, for: .initialOffset)
+                        .scrollPosition(id: $pageID, anchor: .center)
+                        .onChange(of: page, initial: true) {
+                            if pageID != page { pageID = page }
+                        }
+                        .onScrollGeometryChange(for: CGFloat?.self) { geo in
+                            NotificationPage.progress(offset: geo.contentOffset.x + geo.contentInsets.leading,
+                                                      width: geo.containerSize.width)
+                        } action: { _, progress in
+                            motion.progress = progress
+                        }
+                        .onScrollPhaseChange { _, phase, context in
+                            // Activate a list only after settling. A partial drag
+                            // must not mark the other tab's notifications read.
+                            guard phase == .idle else { return }
+                            let geo = context.geometry
+                            if let landed = NotificationPage.landing(offset: geo.contentOffset.x + geo.contentInsets.leading,
+                                                                     width: geo.containerSize.width), landed != page {
+                                selection.wrappedValue = landed
+                            }
+                        }
                         .contentMargins(.bottom, proxy.safeAreaInsets.bottom, for: .scrollContent)
                         .scrollEdgeEffectHidden(true, for: .bottom)
                         .ignoresSafeArea(.container, edges: .bottom)
-                        .pagerSwipe(reservingLeadingEdge: pushed, canStep: { step in
-                            selection.wrappedValue.destination(for: step) != nil
-                        }, onStep: { step in
-                            if let tab = selection.wrappedValue.destination(for: step) {
-                                withAnimation(.easeOut(duration: 0.18)) { selection.wrappedValue = tab }
-                            }
-                        })
                     }
                 }
                 .id(session.activeDid)
@@ -66,13 +84,14 @@ struct NotificationsScreen: View {
     }
 
     private func notificationPage(_ page: NotificationPage, stream: NotificationStream,
-                                  selected: NotificationPage, width: CGFloat) -> some View {
-        let active = page == selected
-        return NotificationList(stream: stream, active: active)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .offset(x: active ? 0 : (page == .all ? -width : width))
-            .allowsHitTesting(active)
-            .accessibilityHidden(!active)
+                                  selected: NotificationPage) -> some View {
+        ZStack {
+            NotificationList(stream: stream, active: page == selected)
+        }
+        .containerRelativeFrame(.horizontal)
+        .frame(maxHeight: .infinity)
+        .accessibilityHidden(page != selected)
+        .id(page)
     }
 
     private var settingsLink: some View {
@@ -87,7 +106,10 @@ struct NotificationsScreen: View {
             ForEach(NotificationPage.allCases, id: \.self) { page in
                 let selected = selection.wrappedValue == page
                 Button {
-                    withAnimation(.easeOut(duration: 0.15)) { selection.wrappedValue = page }
+                    withAnimation(.snappy(duration: 0.24)) {
+                        pageID = page
+                        selection.wrappedValue = page
+                    }
                 } label: {
                     HStack(spacing: 5) {
                         if page == .all { Image(systemName: "bell").accessibilityHidden(true) }
@@ -99,12 +121,6 @@ struct NotificationsScreen: View {
                     .foregroundStyle(selected ? .primary : .secondary)
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .contentShape(Rectangle())
-                    .overlay(alignment: .bottom) {
-                        if selected {
-                            Capsule().fill(.primary).frame(width: 52, height: 3)
-                                .matchedGeometryEffect(id: "selection", in: underline)
-                        }
-                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -112,17 +128,44 @@ struct NotificationsScreen: View {
             }
         }
         .frame(maxWidth: 480)
+        .overlay(alignment: .bottom) {
+            NotificationUnderline(motion: motion, selection: selection.wrappedValue)
+        }
+    }
+}
+
+// Only the underline observes motion. Neither list is rebuilt per drag sample.
+@Observable private final class NotificationTabMotion {
+    var progress: CGFloat?
+}
+
+private struct NotificationUnderline: View {
+    let motion: NotificationTabMotion
+    let selection: NotificationPage
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        GeometryReader { strip in
+            let progress = motion.progress ?? (selection == .mentions ? 1 : 0)
+            let shift = (progress - 0.5) * strip.size.width / 2
+            Capsule().fill(.primary).frame(width: 52, height: 3)
+                .frame(maxWidth: .infinity)
+                .offset(x: direction == .rightToLeft ? -shift : shift)
+        }
+        .frame(height: 3)
+        .allowsHitTesting(false)
     }
 }
 
 extension NotificationPage {
-    // Leave the rightward drag on All to the native interactive navigation pop.
-    func destination(for step: PagerStep) -> Self? {
-        switch (self, step) {
-        case (.all, .next): .mentions
-        case (.mentions, .previous): .all
-        default: nil
-        }
+    static func progress(offset: CGFloat, width: CGFloat) -> CGFloat? {
+        guard width > 0, width.isFinite, offset.isFinite else { return nil }
+        return min(1, max(0, offset / width))
+    }
+
+    static func landing(offset: CGFloat, width: CGFloat) -> Self? {
+        guard let fraction = progress(offset: offset, width: width) else { return nil }
+        return fraction < 0.5 ? .all : .mentions
     }
 }
 
