@@ -151,6 +151,7 @@ struct InAppBrowser: View {
     let request: BrowserRequest
 
     @State private var model = WebViewModel()
+    @State private var back = BrowserBackSwipe()
     @State private var minimized: Bool
     @State private var manuallyMinimized = false
 
@@ -179,8 +180,12 @@ struct InAppBrowser: View {
             BrowserDrawer(request: request, minimized: Binding(
                 get: { minimized },
                 set: { minimized = $0; manuallyMinimized = $0 }
-            ), model: model)
+            ), model: model, back: back)
         }
+        .modifier(BrowserSlide(swipe: back, layer: .browser))
+        .allowsHitTesting(!back.settling)
+        .presentationBackground(.clear)
+        .interactiveDismissDisabled()
         .onAppear {
             let reply = BrowserDock.startsMinimized(request.post)
             model.onPageScroll = { [minimized = $minimized, manual = $manuallyMinimized] down in
@@ -199,6 +204,7 @@ private struct BrowserDrawer: View {
     let request: BrowserRequest
     @Binding var minimized: Bool
     let model: WebViewModel
+    let back: BrowserBackSwipe
 
     @Environment(\.dismiss) private var dismiss
     @Environment(Router.self) private var parent
@@ -237,11 +243,21 @@ private struct BrowserDrawer: View {
                     viewport(height: height, full: travel.full)
                 }
                 .contentShape(Rectangle())
-                .gesture(BrowserDrawerPan(scroll: scroll, expanded: showingThread, handle: pan))
+                .gesture(BrowserDrawerPan(scroll: scroll, expanded: showingThread) { event in
+                    pan(event, width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing)
+                })
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("browser-dock")
             }
             .fixedSize(horizontal: false, vertical: true)
+            .modifier(BrowserSlide(swipe: back, layer: .thread))
+            .background(alignment: .bottom) {
+                if back.layer == .thread {
+                    restingDock
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .clipped()
             .background(alignment: .bottom) {
@@ -357,7 +373,24 @@ private struct BrowserDrawer: View {
         settle(minimized ? .minimize : .preview)
     }
 
-    private func pan(_ event: BrowserDrawerPan.Event) {
+    /// Reveal the original page and its collapsed dock under the live thread.
+    /// Keep the thread mounted at its scroll position until the swipe commits.
+    private var restingDock: some View {
+        BrowserBottomBar {
+            controls
+        } content: {
+            VStack(spacing: 0) {
+                grabber
+                if !minimized, let post = request.post {
+                    BrowserPostPreview(post: post, expand: expand)
+                }
+                actionRow.environment(actions)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func pan(_ event: BrowserDrawerPan.Event, width: CGFloat) {
         switch event {
         case .moved(let distance):
             showingOptions = false
@@ -366,8 +399,19 @@ private struct BrowserDrawer: View {
         case .released(let distance, let velocity):
             settle(BrowserDock.landing(pull: distance, velocity: velocity, expanded: showingThread,
                                        minimized: minimized, hasPost: request.post != nil))
-        case .back:
-            if showingThread { collapse() } else { dismiss() }
+        case .back(let distance, let velocity, let state):
+            if state == .began { showingOptions = false }
+            back.update(distance: distance, velocity: velocity, state: state, width: width,
+                        expanded: showingThread, reduceMotion: reduceMotion) { origin in
+                switch origin {
+                case .browser:
+                    dismiss()
+                case .thread:
+                    showingThread = false
+                    mounted = false
+                    scroll.offset = 0
+                }
+            }
         }
     }
 

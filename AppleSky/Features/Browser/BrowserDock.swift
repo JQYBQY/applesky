@@ -149,13 +149,64 @@ final class BrowserThreadScroll {
     var offset: CGFloat = 0
 }
 
+/// Only one layer moves per gesture. Keep the origin fixed until the slide finishes,
+/// even if the finger reverses or UIKit interrupts the gesture.
+@MainActor @Observable
+final class BrowserBackSwipe {
+    enum Layer { case thread, browser }
+    private(set) var layer: Layer?
+    private(set) var offset: CGFloat = 0
+    private(set) var settling = false
+
+    func update(distance: CGFloat, velocity: CGFloat, state: UIGestureRecognizer.State,
+                width: CGFloat, expanded: Bool, reduceMotion: Bool,
+                finish: @escaping (Layer) -> Void) {
+        guard !settling else { return }
+        switch state {
+        case .began, .changed:
+            if layer == nil { layer = expanded ? .thread : .browser }
+            offset = max(0, min(distance, width))
+        case .ended, .cancelled, .failed:
+            guard let origin = layer else { return }
+            let commit = PostReturnMotion.commits(distance: distance, velocity: velocity, width: width, state: state)
+            settling = true
+            withAnimation(reduceMotion ? nil : .easeOut(duration: commit ? 0.2 : 0.16),
+                          completionCriteria: .removed) {
+                offset = commit ? width : 0
+            } completion: {
+                // No second (vertical) modal transition after the horizontal slide.
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    if commit { finish(origin) }
+                    if commit && origin == .browser { return }
+                    self.offset = 0
+                    self.layer = nil
+                    self.settling = false
+                }
+            }
+        default: break
+        }
+    }
+}
+
+/// Keep drag updates local to the transform, away from WebKit and the thread's layout.
+struct BrowserSlide: ViewModifier {
+    let swipe: BrowserBackSwipe
+    let layer: BrowserBackSwipe.Layer
+
+    func body(content: Content) -> some View {
+        content.offset(x: swipe.layer == layer ? swipe.offset : 0)
+    }
+}
+
 /// Keep one recognizer on the drawer surface, outside the changing contents.
 /// A pan cancels the original button touch even when it began over Save or More.
 struct BrowserDrawerPan: UIGestureRecognizerRepresentable {
     enum Event {
         case moved(CGFloat)
         case released(CGFloat, CGFloat)
-        case back
+        case back(distance: CGFloat, velocity: CGFloat, state: UIGestureRecognizer.State)
     }
 
     let scroll: BrowserThreadScroll
@@ -167,6 +218,7 @@ struct BrowserDrawerPan: UIGestureRecognizerRepresentable {
         let scroll: BrowserThreadScroll
         var expanded: Bool
         var horizontal = false
+        var canGoBack = true
         var lastPull: CGFloat = 0
 
         init(converter: CoordinateSpaceConverter, scroll: BrowserThreadScroll, expanded: Bool) {
@@ -175,12 +227,17 @@ struct BrowserDrawerPan: UIGestureRecognizerRepresentable {
             self.expanded = expanded
         }
 
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            canGoBack = !expanded || PostReturnMotion.accepts(touch, in: gesture)
+            return true
+        }
+
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
             let v = pan.velocity(in: nil)
             horizontal = abs(v.x) > abs(v.y)
             lastPull = 0
-            if horizontal { return v.x > 0 }
+            if horizontal { return canGoBack && PostReturnMotion.follows(v) }
             guard expanded else { return true }
             let startY = converter.localLocation.y - pan.translation(in: nil).y
             return startY <= BrowserDock.handleHeight ||
@@ -214,7 +271,8 @@ struct BrowserDrawerPan: UIGestureRecognizerRepresentable {
         let translation = pan.translation(in: nil)
         let state = context.coordinator
         if state.horizontal {
-            if pan.state == .ended, translation.x > 60, translation.x > abs(translation.y) { handle(.back) }
+            // Measure in the window so the moving drawer never subtracts its own offset.
+            handle(.back(distance: translation.x, velocity: pan.velocity(in: nil).x, state: pan.state))
             return
         }
         switch pan.state {

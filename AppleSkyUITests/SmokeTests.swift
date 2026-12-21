@@ -789,6 +789,34 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 15))
     }
 
+    func testRightSwipeFromLinkDrawerCanCancelAndReturnOneLayerAtATime() {
+        app.terminate()
+        app.launchArguments = ["--uitest-reset", "--uitest-browser"]
+        app.launch()
+        let dock = app.otherElements["browser-dock"].firstMatch
+        let close = app.buttons["Close browser"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 30))
+        func swipe(_ fraction: CGFloat) {
+            let start = dock.coordinate(withNormalizedOffset: CGVector(dx: 0.24, dy: 0.4))
+            let end = start.withOffset(CGVector(dx: dock.frame.width * fraction, dy: 2))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        let home = dock.frame
+        swipe(0.18)
+        XCTAssertTrue(close.isHittable)
+        XCTAssertEqual(dock.frame.minX, home.minX, accuracy: 1)
+        dock.buttons["Comments"].firstMatch.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        swipe(0.18)
+        XCTAssertGreaterThan(dock.frame.height, app.frame.height * 0.7)
+        swipe(0.55)
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertEqual(dock.frame.minY, home.minY, accuracy: 2)
+        swipe(0.55)
+        XCTAssertTrue(dock.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 15))
+    }
+
     func testBrowserDomainOpensPageMenu() {
         app.terminate()
         app.launchArguments = ["--uitest-reset", "--uitest-browser"]

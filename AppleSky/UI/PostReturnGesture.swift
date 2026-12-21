@@ -8,6 +8,20 @@ enum PostReturnMotion {
         velocity.x > 0 && velocity.x > abs(velocity.y) * 1.35
     }
 
+    /// A video scrubber, text field or gallery with earlier pages owns its horizontal drag.
+    @MainActor static func accepts(_ touch: UITouch, in gesture: UIGestureRecognizer) -> Bool {
+        guard !SwipeToPopExemptions.shared.contains(touch.location(in: nil)) else { return false }
+        var ancestor = touch.view
+        while let view = ancestor, view !== gesture.view {
+            if view is UITextField || (view as? UITextView)?.isEditable == true { return false }
+            if let scroll = view as? UIScrollView, scroll.isScrollEnabled,
+               scroll.contentSize.width > scroll.bounds.width + 1,
+               scroll.contentOffset.x > -scroll.adjustedContentInset.left + 1 { return false }
+            ancestor = view.superview
+        }
+        return true
+    }
+
     static func transform(_ drag: CGPoint, width: CGFloat) -> CGAffineTransform {
         let x = max(0, drag.x)
         let scale = 1 - min(0.22, 0.29 * x / max(1, width))
@@ -206,17 +220,7 @@ struct PostReturnGesture: UIViewControllerRepresentable {
         }
 
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard !settling, !UIAccessibility.isReduceMotionEnabled,
-                  !SwipeToPopExemptions.shared.contains(touch.location(in: nil)) else { return false }
-            var ancestor = touch.view
-            while let view = ancestor, view !== gesture.view {
-                if view is UITextField || (view as? UITextView)?.isEditable == true { return false }
-                if let scroll = view as? UIScrollView, scroll.isScrollEnabled,
-                   scroll.contentSize.width > scroll.bounds.width + 1,
-                   scroll.contentOffset.x > -scroll.adjustedContentInset.left + 1 { return false }
-                ancestor = view.superview
-            }
-            return true
+            !settling && !UIAccessibility.isReduceMotionEnabled && PostReturnMotion.accepts(touch, in: gesture)
         }
 
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
