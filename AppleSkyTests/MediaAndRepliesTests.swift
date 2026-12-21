@@ -18,6 +18,24 @@ struct MediaAndRepliesTests {
         #expect(rendered.runs.compactMap(\.link).first?.host == "example.org")
     }
 
+    @Test func linkedHandlesDoNotHideUnlinkedMentions() {
+        let prefix = "🦋 @first "
+        let text = prefix + "@second and @third"
+        func link(_ start: Int, _ length: Int) -> Facet {
+            .init(index: .init(byteStart: start, byteEnd: start + length),
+                  features: [.init(type: "app.bsky.richtext.facet#link", uri: "https://example.org/\(start)")])
+        }
+        let first = link("🦋 ".utf8.count, 6)
+        let second = link(prefix.utf8.count, 7)
+        let third = link(text.utf8.count - 6, 6)
+        func schemes(_ facets: [Facet]) -> [String] {
+            RichText.attributed(text: text, facets: facets).runs.compactMap { $0.link?.scheme }
+        }
+        #expect(schemes([third, first, second]) == ["https", "https", "https"])
+        #expect(schemes([third, first]) == ["https", RichText.mentionScheme, "https"])
+        #expect(schemes([link(1, 7), second]) == [RichText.mentionScheme, "https", RichText.mentionScheme])
+    }
+
     @Test func timestampsRespectFacetsAndEmoji() {
         let text = "🐾 0:00 1:02 1:02:03 0:78 5:6 4:03:60 https://example.org/t=3:23"
         let existing = RichText.attributed(text: text, facets: RichText.localFacets(in: text))

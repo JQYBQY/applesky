@@ -127,97 +127,133 @@ struct FeedVideoView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
-    @State private var player: AVPlayer?
-    @State private var onScreen = false
-    @State private var playingURL: URL?
+    @State private var preview = FeedVideoPreview()
 
-    private var requestedURL: URL? {
-        guard onScreen, playbackActive, scenePhase == .active, !blurred else { return nil }
-        return item.playlistURL
+    private var source: FeedVideoPreview.Source? {
+        guard playbackActive, scenePhase == .active, !blurred, let url = item.playlistURL else { return nil }
+        return .init(url: url, resolution: PreviewResolution.maximum(width: width, scale: displayScale, aspect: item.aspect),
+                     profile: profileCard)
     }
-    private var previewResolution: CGSize {
-        PreviewResolution.maximum(width: width, scale: displayScale, aspect: item.aspect)
-    }
-
-    @State private var frameReady = FrameReadiness()
-    @State private var indicator = FeedPlaybackIndicator()
-    @State private var endObserver: NSObjectProtocol?
 
     var body: some View {
         ZStack {
-            if let player {
+            if let player = preview.player {
                 PlayerSurface(player: player) { view in
-                    frameReady.watch(view.playerLayer)
+                    preview.frameReady.watch(view.playerLayer)
                 }
+                .id(ObjectIdentifier(player))
                 .allowsHitTesting(false)
             }
-            FeedPoster(thumb: item.thumbURL, width: width, hasPlayer: player != nil, frameReady: frameReady)
-            FeedPlayBadge(indicator: indicator)
+            FeedPoster(thumb: item.thumbURL, width: width, hasPlayer: preview.player != nil, frameReady: preview.frameReady)
+            FeedPlayBadge(indicator: preview.indicator)
         }
-        .onScrollVisibilityChange(threshold: 0.25) { onScreen = $0 }
-        .task(id: requestedURL) {
-            guard !Task.isCancelled else { return }
-            guard let url = requestedURL else {
-                guard let player else { return }
-                guard playbackActive, scenePhase == .active, !blurred else {
-                    releasePlayer()
-                    return
-                }
-                VideoPlaybackManager.shared.deactivate(player)
-                // A quick reversal can reuse the stream. A card parked just
-                // beyond the viewport must not hold a decoder indefinitely.
-                do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
-                guard !Task.isCancelled else { return }
-                releasePlayer()
-                return
-            }
-            if playingURL != url { releasePlayer() }
-            if player == nil, !VideoWarmup.shared.hasPlayer(for: url, asPreview: true) {
-                do { try await Task.sleep(for: .milliseconds(profileCard ? 160 : 100)) } catch { return }
-            }
-            guard !Task.isCancelled, requestedURL == url else { return }
-            start(url)
-        }
-        .onChange(of: previewResolution) { _, limit in
-            player?.currentItem?.preferredMaximumResolution = limit
-        }
-        .onDisappear { releasePlayer() }
-        // Playback is automatic; taps belong to the card (like / open / lightbox).
+        .onScrollVisibilityChange(threshold: 0.25) { preview.setVisible($0) }
+        .onChange(of: source, initial: true) { _, source in preview.configure(source) }
+        .onDisappear { preview.stop() }
         .allowsHitTesting(false)
         .accessibilityLabel(item.alt ?? "Video")
     }
+}
 
-    private func releasePlayer() {
+/// A scroll threshold crossing only changes the pending work. SwiftUI needs
+/// to redraw the surface when a player attaches or leaves, not on every flick.
+@MainActor @Observable
+final class FeedVideoPreview {
+    struct Source: Equatable {
+        let url: URL
+        let resolution: CGSize
+        let profile: Bool
+    }
+
+    let frameReady = FrameReadiness()
+    let indicator = FeedPlaybackIndicator()
+    private(set) var player: AVPlayer?
+    @ObservationIgnored private var source: Source?
+    @ObservationIgnored private var visible = false
+    @ObservationIgnored private var pending: Task<Void, Never>?
+    @ObservationIgnored private var endObserver: NSObjectProtocol?
+
+    func configure(_ next: Source?) {
+        if let source, let next, source.url == next.url {
+            if source.resolution != next.resolution { player?.currentItem?.preferredMaximumResolution = next.resolution }
+            self.source = next
+            return
+        }
+        release()
+        source = next
+        if visible { activate() }
+    }
+
+    func setVisible(_ value: Bool) {
+        guard value != visible else { return }
+        visible = value
+        pending?.cancel()
+        pending = nil
+        if value {
+            activate()
+        } else if let player {
+            VideoPlaybackManager.shared.deactivate(player)
+            // Allow quick reversals to reuse the paused stream.
+            pending = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.release()
+            }
+        }
+    }
+
+    func stop() {
+        release()
+        visible = false
+        source = nil
+    }
+
+    private func release() {
+        pending?.cancel()
+        pending = nil
         guard let player else { return }
         indicator.reset()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
-        VideoPlaybackManager.shared.deactivate(player)
+        // A parked player was already paused and unregistered at the threshold.
+        if visible { VideoPlaybackManager.shared.deactivate(player) }
         player.replaceCurrentItem(with: nil)
         self.player = nil
         frameReady.reset()
-        playingURL = nil
     }
 
-    private func start(_ url: URL) {
+    private func activate() {
+        guard let source else { return }
+        if player != nil || VideoWarmup.shared.hasPlayer(for: source.url, asPreview: true) {
+            start(source.url, resolution: source.resolution)
+            return
+        }
+        pending = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(source.profile ? 160 : 100)) } catch { return }
+            guard !Task.isCancelled, let self, visible, let current = self.source else { return }
+            pending = nil
+            start(current.url, resolution: current.resolution)
+        }
+    }
+
+    private func start(_ url: URL, resolution: CGSize) {
         if player == nil {
             let warm = VideoWarmup.shared.takePlayer(for: url, asPreview: true)
             let item = warm?.currentItem ?? VideoPlaybackManager.shared.makeItem(for: url)
             // Apply preview limits before a cold player starts preparing the stream.
-            item.preferredMaximumResolution = previewResolution
+            item.preferredMaximumResolution = resolution
             item.preferredForwardBufferDuration = 3
             let p = warm ?? AVPlayer(playerItem: item)
             p.actionAtItemEnd = .none
             endObserver = NotificationCenter.default.addObserver(
                 forName: AVPlayerItem.didPlayToEndTimeNotification,
-                object: p.currentItem, queue: .main
+                object: item, queue: .main
             ) { [weak p] _ in
                 guard let p else { return }
                 p.seek(to: .zero)
                 MainActor.assumeIsolated { VideoPlaybackManager.shared.resumeIfVisible(p) }
             }
             player = p
-            playingURL = url
             indicator.watch(p)
         }
         if let player { VideoPlaybackManager.shared.activate(player, url: url) }

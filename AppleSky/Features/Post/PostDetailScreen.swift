@@ -894,7 +894,7 @@ private struct PostAuthorTitle: View {
     @Environment(Router.self) private var router
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 9) {
             FollowableAvatar(author: author, size: 28, openProfile: openProfile)
                 .fixedSize()
             VStack(alignment: .leading, spacing: 0) {

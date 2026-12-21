@@ -279,7 +279,8 @@ final class VideoPlayback {
                 Task { @MainActor in
                     guard let self, let currentItem = self.backingPlayer?.currentItem,
                           ObjectIdentifier(currentItem) == observed, self.endObserver != nil else { return }
-                    if let post = self.tracked, self.owner == ReadingLog.shared.owner {
+                    // Record completion once per loaded clip, even on a loop.
+                    if !self.finished, let post = self.tracked, self.owner == ReadingLog.shared.owner {
                         self.finished = true
                         ReadingLog.shared.progress(post, seconds: self.duration, duration: self.duration)
                     }
@@ -310,7 +311,7 @@ final class VideoPlayback {
                     let seconds = time.seconds
                     if seconds.isFinite, self.current != seconds {
                         self.current = seconds
-                        if self.tracked != nil && abs(Int(seconds) - self.checkpoint) >= 5 {
+                        if !self.finished, self.tracked != nil, abs(Int(seconds) - self.checkpoint) >= 5 {
                             self.checkpoint = Int(seconds)
                             self.savePosition()
                         }

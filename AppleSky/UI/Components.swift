@@ -72,11 +72,16 @@ struct FollowableAvatar: View {
     /// The badge keeps a workable hit area without eating the avatar's own tap — held in
     /// proportion, so a 22pt avatar in a feed card isn't swallowed by its own plus.
     private var badgeHitArea: CGFloat { max(20, min(28, size * 0.7)) }
-    private var badgeSize: CGFloat { openProfile == nil ? max(13, size * 0.4) : 21 }
+    private var badgeSize: CGFloat {
+        openProfile == nil ? max(13, size * 0.4) : min(21, size * 0.5)
+    }
     /// The hit area is wider than the plus itself, and centring it in there parked the plus most
     /// of the way into the picture. This pushes it back down into the corner, just proud of the
     /// edge, so the face stays visible.
-    private var badgeOffset: CGFloat { (badgeHitArea - badgeSize) / 2 + badgeSize * 0.12 }
+    private var badgeOffset: CGFloat {
+        let corner = openProfile != nil && size <= 32 ? 0.28 : 0.12
+        return (badgeHitArea - badgeSize) / 2 + badgeSize * corner
+    }
 
     @ViewBuilder private var picture: some View {
         if let openProfile {

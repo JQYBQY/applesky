@@ -160,6 +160,40 @@ struct VideoGestureTests {
         return url
     }
 
+    @MainActor @Test func scrollingPreviewCancelsFastPassesAndReusesBrieflyParkedPlayer() async throws {
+        let url = try silentClip()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let preview = FeedVideoPreview()
+        defer { preview.stop() }
+        let source = FeedVideoPreview.Source(url: url, resolution: CGSize(width: 640, height: 360), profile: false)
+        preview.configure(source)
+        for _ in 0..<20 {
+            preview.setVisible(true)
+            preview.setVisible(false)
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(preview.player == nil)
+        preview.setVisible(true)
+        for _ in 0..<50 where preview.player == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let player = try #require(preview.player)
+        let item = try #require(player.currentItem)
+        preview.setVisible(false)
+        #expect(VideoPlaybackManager.shared.previewAsset(for: url) == nil)
+        preview.setVisible(true)
+        preview.configure(.init(url: url, resolution: .zero, profile: false))
+        #expect(item.preferredMaximumResolution == .zero)
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(preview.player === player && player.currentItem === item)
+        preview.setVisible(false)
+        preview.configure(nil)
+        #expect(preview.player == nil && player.currentItem == nil)
+        preview.configure(source)
+        preview.setVisible(true)
+        preview.stop()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(preview.player == nil)
+    }
+
     @MainActor @Test func feedPlayIconTracksPlaybackAndPlayerReuse() async throws {
         let url = try silentClip()
         defer { try? FileManager.default.removeItem(at: url) }

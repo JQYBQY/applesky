@@ -45,9 +45,9 @@ struct PostTextView: View {
     private func plain(text: String, facets: [Facet]?, translated: Bool = false) -> some View {
         // Literal text needs neither attributed runs nor facet resolution.
         // Translations still need local detection even with no server facets.
-        let times = jump != nil && text.contains(":")
+        let times = jump != nil && text.utf8.contains(UInt8(ascii: ":"))
         let label: Text
-        if !times && !translated && facets?.isEmpty != false && !text.contains("@") {
+        if !times && !translated && facets?.isEmpty != false && !text.utf8.contains(UInt8(ascii: "@")) {
             label = Text(verbatim: text)
         } else {
             let value = rendered.value(text: text, facets: facets, translated: translated)

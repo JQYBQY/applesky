@@ -219,6 +219,7 @@ struct MasonryGrid<Item: TimelineEntry, Cell: View>: View {
                 .safeAreaPadding(.top, topSpacing)
                 .scrollDismissesKeyboard(.interactively)
                 .background(backdrop)
+                .gridPostMenu()
                 .task {
                     guard !Task.isCancelled else { return }
                     mountedMode = mode

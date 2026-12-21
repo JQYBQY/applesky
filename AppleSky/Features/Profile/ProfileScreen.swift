@@ -739,6 +739,7 @@ struct ProfileScreen: View {
             .dismissViewSettingsOnTap($showingViewSettings)
         }
         .scrollClipDisabled()
+        .gridPostMenu()
         .scrollEdgeEffectHidden(true, for: .top)
         .onScrollGeometryChange(for: ProfileHeaderSample?.self) { geo in
             guard active else { return nil }

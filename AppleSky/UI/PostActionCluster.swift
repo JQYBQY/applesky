@@ -3,11 +3,13 @@ import SwiftUI
 struct QuotePostButton: View {
     let post: PostView
     let beforeLogin: () -> Void
+    var onSelect: () -> Void = {}
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
 
     var body: some View {
         Button("Quote post", systemImage: "quote.opening") {
+            onSelect()
             guard session.isLoggedIn else { beforeLogin(); router.showingLogin = true; return }
             router.compose(quoting: post)
         }
@@ -42,6 +44,7 @@ struct InlineActionLabel: View {
     let count: Int?
     var side: CGFloat = 17
     var matchHeight = false
+    var pill = false
     private var iconSize: CGFloat { system == "SharePlane" ? side + 3 : side }
 
     var body: some View {
@@ -56,11 +59,11 @@ struct InlineActionLabel: View {
                 .fixedSize(horizontal: matchHeight, vertical: false)
             if let count {
                 Text(Self.total(count))
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                    .font((pill ? Font.footnote : .subheadline).weight(.semibold).monospacedDigit())
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
                     .lineLimit(1)
                     .allowsTightening(true)
-                    .minimumScaleFactor(0.45)
+                    .minimumScaleFactor(pill ? 0.45 : 0.55)
             }
         }
     }
@@ -70,6 +73,58 @@ struct InlineActionLabel: View {
         if count < 1_000 { return String(count) }
         if count < 100_000 { return compactCount(count) }
         return count.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
+    }
+}
+
+/// Reserve the natural width of each count before allocating any optional gaps.
+/// Only the space above a 44pt target compresses on small screens.
+private struct PostActionLayout: Layout {
+    let pills: Bool
+    let showsMore: Bool
+
+    struct Cache {
+        var widths: [CGFloat] = []
+        var total: CGFloat = 0
+        var height: CGFloat = 44
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        var cache = Cache()
+        for button in subviews {
+            let size = button.sizeThatFits(.unspecified)
+            let width = max(44, ceil(size.width))
+            cache.widths.append(width)
+            cache.total += width
+            cache.height = max(cache.height, size.height)
+        }
+        return cache
+    }
+
+    private func requiredGaps(_ count: Int) -> CGFloat {
+        pills ? CGFloat(max(0, count - (showsMore ? 2 : 1))) * 4 : 0
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let gaps = requiredGaps(subviews.count)
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? cache.total + gaps
+        return CGSize(width: max(width, CGFloat(subviews.count) * 44 + gaps), height: cache.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let bookmark = subviews.count - (showsMore ? 2 : 1)
+        let extra = cache.total - 44 * CGFloat(subviews.count)
+        let slack = bounds.width - requiredGaps(subviews.count) - cache.total
+        let scale = extra > 0 ? min(1, max(0, 1 + slack / extra)) : 1
+        let inset = min(8, max(0, slack / CGFloat(max(1, bookmark))))
+        let gap = (pills ? 4 : 0) + min(pills ? 8 : 16, max(0, slack - inset) / CGFloat(max(1, bookmark - 1)))
+        var x = bounds.minX + inset
+        for i in subviews.indices {
+            let width = 44 + (cache.widths[i] - 44) * scale
+            if i == bookmark { x = bounds.maxX - width - (showsMore ? 44 : 0) }
+            subviews[i].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                              proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + (i < bookmark ? gap : 0)
+        }
     }
 }
 
@@ -120,28 +175,14 @@ struct PostActionCluster: View {
     // MARK: Post actions
 
     private func actionRow(_ state: InteractionStore.ActionState) -> some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0).frame(maxWidth: 8).layoutPriority(gapPriority)
+        PostActionLayout(pills: pills, showsMore: showsMore) {
             likeItem(state)
-            actionGap
             repostMenu(state)
-            actionGap
             replyItem
-            actionGap
             shareItem
-            Spacer(minLength: pills ? 4 : 0).layoutPriority(gapPriority)
             bookmarkItem
             if showsMore { moreItem }
         }
-    }
-
-    // The browser uses ViewThatFits to drop a count when space runs out.
-    // Let it choose that variant before assigning extra space to the gaps.
-    private var gapPriority: Double { browserDock ? -1 : 0 }
-
-    // Give the first four actions breathing room, yielding to counts on narrow screens.
-    private var actionGap: some View {
-        Spacer(minLength: pills ? 4 : 0).frame(maxWidth: pills ? 12 : 16).layoutPriority(gapPriority)
     }
 
     // MARK: Controls
@@ -259,7 +300,7 @@ struct PostActionCluster: View {
         if browserDock {
             BrowserActionLabel(system: system, count: compactCount(count))
         } else if pills {
-            InlineActionLabel(system: system, count: count)
+            InlineActionLabel(system: system, count: count, pill: true)
                 .shadow(color: .black.opacity(0.55), radius: 2)
                 .padding(.horizontal, 3)
                 .frame(minWidth: 44)
@@ -271,7 +312,7 @@ struct PostActionCluster: View {
             let side: CGFloat = timeline || comment ? 17 : 19
             InlineActionLabel(system: system, count: count == 0 ? nil : count, side: side,
                               matchHeight: artFeed && system == "arrow.2.squarepath")
-                .padding(.horizontal, 5)
+                .padding(.horizontal, 2)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }

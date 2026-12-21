@@ -102,6 +102,39 @@ struct PostSurfaceTests {
         #expect(!(236...270).contains(where: painted))
     }
 
+    @MainActor @Test func multiDigitCountsKeepTheirNaturalWidthWhenThereIsSpace() throws {
+        let author = ProfileViewBasic(did: "did:plc:test", handle: "author.test")
+        let session = SessionStore()
+        let router = Router()
+        // Measure the rendered ink, since a row can fit while a label inside it is truncated.
+        func columns(_ view: some View) throws -> [Int] {
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            var pixels = [UInt8](repeating: 0, count: 4 * image.width * image.height)
+            pixels.withUnsafeMutableBytes { bytes in
+                let ctx = CGContext(data: bytes.baseAddress, width: image.width, height: image.height,
+                                    bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                ctx?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            }
+            return (0..<image.width).map { x in
+                stride(from: x * 4 + 3, to: pixels.count, by: image.width * 4).filter { pixels[$0] > 32 }.count
+            }
+        }
+        for (likes, reposts, replies) in [(512, 79, 2), (5_400, 1_200, 18), (888, 888, 888)] {
+            let post = PostView(uri: "at://did:plc:test/app.bsky.feed.post/a", cid: "a", author: author,
+                                replyCount: replies, repostCount: reposts, likeCount: likes)
+            for photos in [true, false] {
+                let row = PostActionCluster(post: post, onReply: {}, artFeed: photos)
+                    .environment(session).environment(router)
+                let roomy = try columns(row.frame(width: 600)).reduce(0, +)
+                let phone = try columns(row.frame(width: 368)).reduce(0, +)
+                #expect(roomy > 0 && phone >= roomy * 97 / 100, "Lost count pixels for \(likes), \(reposts), \(replies)")
+            }
+        }
+    }
+
     @MainActor @Test func gridRendersBothSidesAfterFullWidthLayouts() throws {
         let suite = "grid-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -160,7 +193,7 @@ struct PostSurfaceTests {
             for type in [DynamicTypeSize.large, .accessibility3] {
                 for (symbol, count) in [("bubble.left", 16), ("arrow.2.squarepath", 129),
                                         ("heart", 495), ("bookmark", 40), ("heart.fill", 999_900)] {
-                    let label = InlineActionLabel(system: symbol, count: count).dynamicTypeSize(type)
+                    let label = InlineActionLabel(system: symbol, count: count, pill: true).dynamicTypeSize(type)
                     let renderer = ImageRenderer(content: label)
                     renderer.proposedSize = ProposedViewSize(width: available, height: nil)
                     var size = CGSize.zero

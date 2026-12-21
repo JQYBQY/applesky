@@ -27,9 +27,13 @@ enum RichText {
     /// Build an AttributedString from post text + facets (byte offsets are UTF-8).
     static func attributed(text: String, facets: [Facet]?) -> AttributedString {
         var out = AttributedString(text)
-        if facets?.isEmpty != false && !text.contains("@") { return out }
         let bytes = text.utf8
-        for facet in (facets ?? []).sorted(by: { $0.index.byteStart < $1.index.byteStart }) {
+        // Only run mention detection if a literal @ remains outside the links
+        // supplied by the server. The facets and this cursor are both byte-based.
+        var unlinked = bytes.firstIndex(of: UInt8(ascii: "@"))
+        let facets = facets ?? []
+        let ordered = facets.count < 2 ? facets : facets.sorted { $0.index.byteStart < $1.index.byteStart }
+        for facet in ordered {
             guard facet.index.byteStart >= 0, facet.index.byteEnd <= bytes.count,
                   facet.index.byteStart < facet.index.byteEnd,
                   let start = bytes.index(bytes.startIndex, offsetBy: facet.index.byteStart).samePosition(in: text.unicodeScalars),
@@ -48,10 +52,13 @@ enum RichText {
                 if let link {
                     out[range].link = link
                     out[range].foregroundColor = .accentColor
+                    if let at = unlinked, start <= at, at < end {
+                        unlinked = bytes[end...].firstIndex(of: UInt8(ascii: "@"))
+                    }
                 }
             }
         }
-        linkBareMentions(in: &out, plain: text)
+        if unlinked != nil { linkBareMentions(in: &out, plain: text) }
         return out
     }
 
@@ -61,10 +68,7 @@ enum RichText {
     /// or from a client that didn't resolve it — still opens that profile when tapped. A handle
     /// with no domain is taken as a bsky.social one, which is what people mean by "@alice".
     private static func linkBareMentions(in out: inout AttributedString, plain: String) {
-        guard plain.contains("@"),
-              // Not after a letter, digit, underscore or dot, so an email address isn't a mention.
-              let re = bareMention
-        else { return }
+        guard let re = bareMention else { return }
         let ns = plain as NSString
         for match in re.matches(in: plain, range: NSRange(location: 0, length: ns.length)) {
             guard let whole = Range(match.range, in: plain),
