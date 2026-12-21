@@ -335,6 +335,7 @@ struct ProfileScreen: View {
     /// Bumped by pull to refresh, so a load that was already running can't pour stale posts
     /// into the fresh sections.
     @State private var feedGeneration = 0
+    @State private var refreshRequest: ProfileTab?
     @State private var firstPages = ProfileFirstPages()
     @State private var loadedScope: ProfileFirstPages.Scope?
     @State private var loadedAt: Date?
@@ -376,6 +377,7 @@ struct ProfileScreen: View {
         var firstByURI: [String: Int] = [:]
         var requestID: UUID?
         var failure: String?
+        var failedReset = false
         var loading = false
         /// At least one load has finished — tells "nothing yet" apart from "nothing".
         var loaded = false
@@ -481,7 +483,7 @@ struct ProfileScreen: View {
                     .clipped()
                     .background(alignment: .top) {
                         ProfileBanner(url: p.banner.flatMap(URL.init(string:)), layout: .init(width: width),
-                                      top: top, motion: headerMotion)
+                                      top: top, motion: headerMotion, refreshing: refreshRequest != nil)
                             .offset(y: -top)
                     }
             } else if let error {
@@ -568,6 +570,7 @@ struct ProfileScreen: View {
             if loadedScope != scope {
                 loadedScope = scope
                 headerMotion = ProfileHeaderMotion()
+                refreshRequest = nil
                 loadedAt = nil
                 profile = nil
                 error = nil
@@ -620,7 +623,8 @@ struct ProfileScreen: View {
         }
     }
 
-    private func reload(initial: ProfileArrival? = nil) async {
+    private func reload(initial: ProfileArrival? = nil, refreshing: ProfileTab? = nil) async {
+        let target = refreshing ?? tab
         feedGeneration += 1
         let generation = feedGeneration
         firstPages.reset()
@@ -630,14 +634,15 @@ struct ProfileScreen: View {
             else { sections[key] = nil }
         }
         // Start the feed alongside the header, including for ordinary avatar taps.
-        if tab != .boards && tab != .likes { _ = openingPage(tab, initial: initial) }
+        if target != .boards && target != .likes { _ = openingPage(target, initial: initial) }
         await loadProfile(initial: initial)
         guard !Task.isCancelled, generation == feedGeneration, loadedScope == scope, profile != nil else { return }
-        if tab == .boards {
+        let section = refreshing ?? tab
+        if section == .boards {
             boardsLoaded = false
             await loadBoards(force: true)
         } else {
-            await loadFeed(tab, reset: true, initial: initial)
+            await loadFeed(section, reset: true, initial: initial)
         }
         if !Task.isCancelled, generation == feedGeneration, error == nil { loadedAt = .now }
     }
@@ -689,6 +694,13 @@ struct ProfileScreen: View {
         .accessibilityIdentifier("profile-section-pager")
         .onDisappear { pages.paging = false }
         .onChange(of: scenePhase) { if scenePhase != .active { pages.paging = false } }
+        .task(id: refreshRequest) {
+            guard let section = refreshRequest else { return }
+            defer { refreshRequest = nil }
+            // Keep the visible cards and their scroll extent until the new page is ready.
+            sections = sections.filter { $0.key == section }
+            await reload(refreshing: section)
+        }
         .task(id: continuationKey) {
             guard let key = continuationKey, let feed = sections[key.section] else { return }
             // Give the just-inserted cards a layout pass. A full viewport,
@@ -701,7 +713,6 @@ struct ProfileScreen: View {
             await loadFeed(key.section, reset: false)
         }
         .onChange(of: tab) {
-            headerMotion.pull = 0
             showingViewSettings = false
             router.profileSection = .init(actor: actor, section: tab.rawValue)
             if tab == .boards {
@@ -728,13 +739,6 @@ struct ProfileScreen: View {
                     if active {
                         header(p, width: width)
                             .fixedProfileChrome()
-                            // During refresh the system can change contentInsets.top.
-                            // Track the actual gap, including the spring back to rest.
-                            .onGeometryChange(for: CGFloat.self) { proxy in
-                                max(0, proxy.frame(in: .named("profile-pager")).minY)
-                            } action: { pull in
-                                if section == tab { headerMotion.pull = pull }
-                            }
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                     } else {
                         Color.clear.frame(height: headerHeight)
@@ -779,13 +783,18 @@ struct ProfileScreen: View {
         } action: { _, close in
             if close { nearBottom.insert(section) } else { nearBottom.remove(section) }
         }
-        .onScrollPhaseChange { _, phase in
-            if active && phase == .interacting { showingViewSettings = false }
-        }
-        .refreshable {
+        .onScrollPhaseChange { previous, phase, context in
             guard section == tab else { return }
-            sections = [:]
-            await reload()
+            if phase == .interacting { showingViewSettings = false }
+            let geo = context.geometry
+            if refreshRequest == nil, ProfileHeaderLayout.releasedForRefresh(
+                from: previous, to: phase, offset: geo.contentOffset.y + geo.contentInsets.top
+            ) {
+                refreshRequest = section
+            }
+        }
+        .accessibilityAction(named: "Refresh profile") {
+            if section == tab, refreshRequest == nil { refreshRequest = section }
         }
     }
 
@@ -1168,7 +1177,7 @@ struct ProfileScreen: View {
     }
 
     private var continuationKey: ContinuationKey? {
-        guard let feed = sections[tab], feed.loaded,
+        guard refreshRequest != tab, let feed = sections[tab], feed.loaded,
               let cursor = feed.continuation.demand(active: scenePhase == .active && previewBarHeight == nil,
                                                      nearEnd: nearBottom.contains(tab), empty: feed.items.isEmpty,
                                                      failed: feed.failure != nil) else { return nil }
@@ -1188,11 +1197,11 @@ struct ProfileScreen: View {
                     VStack(spacing: 8) {
                         Text(failure).font(.footnote).foregroundStyle(.secondary)
                         Button("Retry") {
-                            Task { await loadFeed(tab, reset: !current.loaded || current.cursor == nil) }
+                            Task { await loadFeed(tab, reset: current.failedReset) }
                         }
                     }
                     .padding()
-                } else if current.loading || (current.cursor != nil && current.items.isEmpty) {
+                } else if refreshRequest != tab && (current.loading || (current.cursor != nil && current.items.isEmpty)) {
                     ProgressView().frame(height: 44)
                 }
             }
@@ -1334,6 +1343,7 @@ struct ProfileScreen: View {
         } catch {
             guard current(), !Task.isCancelled else { return }
             if section == .posts { openingFeed = false }
+            sections[section]?.failedReset = reset
             sections[section]?.failure = friendlyError(error)
         }
     }
@@ -1895,7 +1905,6 @@ private final class ProfilePages {
 
     func register(_ scroll: UIScrollView, for tab: Tab) {
         scroll.delaysContentTouches = false
-        scroll.refreshControl?.tintColor = .white
         views.setObject(scroll, forKey: tab.rawValue as NSString)
     }
 

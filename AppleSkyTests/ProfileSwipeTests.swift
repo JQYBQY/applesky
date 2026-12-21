@@ -54,11 +54,9 @@ struct ProfileSwipeTests {
             let layout = ProfileHeaderLayout(width: width)
             let top: CGFloat = 101
             let resting = top + layout.banner
-            // The refresh control may hold the content down with a zero
-            // normalized scroll offset. The visible gap still needs filling.
-            for pull: CGFloat in [0, 0.5, 28, 56, 104, 180, 60, 12, 0] {
-                motion.pull = pull
-                motion.update(offset: 0, layout: layout, height: 380)
+            for pull: CGFloat in [0, 0.5, 28, 56, 88, 104, 166, 167, 168, 205, 180, 60, 12, 0] {
+                let sample = ProfileHeaderSample(width: width, height: 380, offset: -pull)
+                motion.update(offset: sample.offset, layout: sample.layout, height: sample.height)
                 let height = layout.bannerHeight(top: top, distance: motion.distance, pull: motion.pull)
                 #expect(height == resting + pull)
                 #expect(layout.blur(at: motion.distance, pull: motion.pull) == min(1, pull / 56))
@@ -71,6 +69,16 @@ struct ProfileSwipeTests {
                 #expect(height == max(top, resting - offset))
             }
         }
+    }
+
+    @Test func refreshOnlyTriggersOnceOnReleaseBeyondTheThreshold() {
+        let threshold = ProfileHeaderLayout.refreshThreshold
+        #expect(!ProfileHeaderLayout.releasedForRefresh(from: .tracking, to: .interacting, offset: -167))
+        #expect(!ProfileHeaderLayout.releasedForRefresh(from: .interacting, to: .decelerating, offset: -threshold + 1))
+        #expect(ProfileHeaderLayout.releasedForRefresh(from: .interacting, to: .idle, offset: -threshold))
+        #expect(ProfileHeaderLayout.releasedForRefresh(from: .interacting, to: .decelerating, offset: -205))
+        #expect(!ProfileHeaderLayout.releasedForRefresh(from: .decelerating, to: .idle, offset: -100))
+        #expect(!ProfileHeaderLayout.releasedForRefresh(from: .interacting, to: .decelerating, offset: 300))
     }
 
     @Test func compactFollowWaitsForTheActualActionRow() {

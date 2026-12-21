@@ -5,6 +5,13 @@ import SwiftUI
 struct ProfileHeaderLayout: Equatable {
     static let avatarLift: CGFloat = 38
     static let spacing: CGFloat = 10
+    static let refreshThreshold: CGFloat = 88
+
+    static func releasedForRefresh(from previous: ScrollPhase, to phase: ScrollPhase,
+                                   offset: CGFloat) -> Bool {
+        previous == .interacting && (phase == .decelerating || phase == .idle)
+            && offset <= -refreshThreshold
+    }
 
     let banner: CGFloat
     init(width: CGFloat) {
@@ -40,7 +47,7 @@ struct ProfileHeaderSample: Equatable {
     init(width: CGFloat, height: CGFloat, offset: CGFloat) {
         layout = ProfileHeaderLayout(width: width)
         self.height = height
-        self.offset = min(height, max(0, offset))
+        self.offset = min(height, offset)
     }
 }
 
@@ -49,11 +56,14 @@ struct ProfileHeaderSample: Equatable {
 @MainActor @Observable
 final class ProfileHeaderMotion {
     private(set) var distance: CGFloat = 0
-    var pull: CGFloat = 0
+    private(set) var pull: CGFloat = 0
     private(set) var title: CGFloat = 0
     private(set) var showFollow = false
 
     func update(offset: CGFloat, layout: ProfileHeaderLayout, height: CGFloat) {
+        // Both directions come from the same sample, including the bounce through zero.
+        let stretch = max(0, -offset)
+        if pull != stretch { pull = stretch }
         let next = min(layout.banner + ProfileHeaderLayout.avatarLift, max(0, offset))
         if distance != next { distance = next }
         let progress = layout.title(at: offset)
@@ -63,13 +73,14 @@ final class ProfileHeaderMotion {
     }
 }
 
-/// A single backdrop behind both the navigation bar and the native refresh
-/// control. Its size never enters the scroll view's content measurements.
+/// Keep the refresh indicator out of the scroll view. A native refresh control
+/// can change the top inset by its own height for a frame during a long pull.
 struct ProfileBanner: View {
     let url: URL?
     let layout: ProfileHeaderLayout
     let top: CGFloat
     let motion: ProfileHeaderMotion
+    var refreshing = false
 
     var body: some View {
         let pull = motion.pull
@@ -98,6 +109,27 @@ struct ProfileBanner: View {
         .clipped()
         .background(Color(white: 0.11))
         .overlay(Color.black.opacity(0.42 * amount))
+        .overlay(alignment: .top) {
+            if height > top + 26 {
+                Group {
+                    if refreshing {
+                        ProgressView().tint(.white)
+                    } else if pull > 0 {
+                        Circle()
+                            .trim(from: 0, to: min(1, pull / ProfileHeaderLayout.refreshThreshold))
+                            .stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .frame(width: 20, height: 20)
+                    }
+                }
+                .frame(height: 24)
+                .padding(.top, top + layout.banner / 2 - 12)
+                .shadow(radius: 2)
+            }
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: pull >= ProfileHeaderLayout.refreshThreshold) {
+            _, ready in ready && !refreshing
+        }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
