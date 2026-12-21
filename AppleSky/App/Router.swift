@@ -72,6 +72,7 @@ final class Router {
     @ObservationIgnored var pendingProfileSection: NavigationResume.ProfileSection?
     var notificationFilter: String?
     private(set) var notificationVisit = 0
+    private(set) var notificationCache = NotificationCache()
 
     func openNotificationAlert(wide: Bool) {
         notificationFilter = nil
@@ -91,6 +92,7 @@ final class Router {
 
     /// Only the window router restores state. Sheets create their own empty routers.
     func restore(for did: String?, from url: URL = NavigationResume.file) {
+        if did != viewer { notificationCache = NotificationCache() }
         viewer = did
         guard let state = NavigationResume.load(viewer: did, from: url) else { return }
         profileSection = state.profileSection
@@ -137,6 +139,7 @@ final class Router {
     func changeViewer(to did: String?) {
         guard did != viewer else { return }
         NavigationResume.clear()
+        notificationCache = NotificationCache()
         viewer = did
         forumRequest = nil
         showCommunities = false

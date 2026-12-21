@@ -210,7 +210,7 @@ private struct BrowserDrawer: View {
     @State private var pull: CGFloat?
     @State private var showingOptions = false
     @State private var offlineMessage: String?
-    @State private var sharePage: BrowserShare?
+    @State private var sharePage: URLShareSheet?
     @State private var headerHeight: CGFloat = 0
     @State private var actionHeight: CGFloat = BrowserDock.minimumActionHeight + 4
     @State private var controlsHeight: CGFloat = 44
@@ -227,11 +227,6 @@ private struct BrowserDrawer: View {
                                             full: max(actionHeight, geo.size.height - BrowserDock.handleHeight))
             let height = travel.height(pull: request.post == nil ? 0 : (pull ?? 0),
                                        expanded: showingThread, minimized: minimized)
-            if showingOptions {
-                Color.clear.contentShape(Rectangle())
-                    .onTapGesture { showingOptions = false }
-                    .accessibilityHidden(true)
-            }
             BrowserBottomBar {
                 controls
                     .allowsHitTesting(!showingThread && pull == nil)
@@ -497,7 +492,7 @@ private struct BrowserDrawer: View {
     // WebKit has redirected or the source post is folded down to one row.
     private func pageOptions(_ page: URL) -> some View {
         let rows = VStack(spacing: 0) {
-            pageAction("Share", icon: "SharePlane") { sharePage = BrowserShare(url: page) }
+            pageAction("Share", icon: "SharePlane") { sharePage = URLShareSheet(url: page) }
             pageAction("Open in browser", icon: "globe") { UIApplication.shared.open(page) }
             pageAction("Save text offline", icon: "arrow.down.circle") {
                 guard let web = model.webView else { return }
@@ -526,6 +521,9 @@ private struct BrowserDrawer: View {
         .shadow(color: .black.opacity(0.16), radius: 14, y: 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("browser-page-options")
+        .background {
+            MenuDismissObserver { showingOptions = false }.allowsHitTesting(false)
+        }
         .accessibilityAction(.escape) { showingOptions = false }
     }
 
@@ -541,15 +539,4 @@ private struct BrowserDrawer: View {
         }
         .buttonStyle(.plain)
     }
-}
-
-private struct BrowserShare: Identifiable, UIViewControllerRepresentable {
-    let url: URL
-    nonisolated var id: URL { url }
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

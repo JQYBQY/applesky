@@ -115,10 +115,13 @@ private struct HistoryView: View {
         .navigationTitle("Recently viewed")
         .searchable(text: $query, prompt: "Search history")
         .toolbar {
-            Menu("History settings", systemImage: "ellipsis.circle") {
+            ScrollingMenu {
                 Toggle("Pause history", isOn: $log.paused)
                 Button("Clear history", role: .destructive) { clearing = true }
+            } label: {
+                Image(systemName: "ellipsis.circle")
             }
+            .accessibilityLabel("History settings")
         }
         .confirmationDialog("Clear history and playback positions for this account?", isPresented: $clearing, titleVisibility: .visible) {
             Button("Clear history", role: .destructive) { log.clear() }

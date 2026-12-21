@@ -191,7 +191,7 @@ struct LinkPostsScreen: View {
                 }
                 .buttonStyle(.plain)
                 Spacer(minLength: 0)
-                Menu { PostContextMenu(post: post) } label: {
+                ScrollingMenu { PostContextMenu(post: post) } label: {
                     Image(systemName: "ellipsis").rotationEffect(.degrees(90)).frame(width: 36, height: 36).contentShape(Rectangle())
                 }.accessibilityLabel("More")
             }

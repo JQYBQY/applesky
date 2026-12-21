@@ -225,12 +225,16 @@ struct ChatListScreen: View {
     /// Who can start a conversation with you — what decides whether a message even becomes a
     /// request. It lives on your account, so it follows you to any client.
     private var privacyMenu: some View {
-        Menu {
-            Picker("Who can message you", selection: Binding(get: { allowIncoming ?? "following" },
-                                                             set: { setPrivacy($0) })) {
-                Text("Everyone").tag("all")
-                Text("People I follow").tag("following")
-                Text("No one").tag("none")
+        ScrollingMenu {
+            Text("Who can message you").font(.caption).foregroundStyle(.secondary)
+            ForEach([("all", "Everyone"), ("following", "People I follow"), ("none", "No one")], id: \.0) { key, title in
+                Button { setPrivacy(key) } label: {
+                    HStack {
+                        Text(title)
+                        Spacer()
+                        if key == (allowIncoming ?? "following") { Image(systemName: "checkmark") }
+                    }
+                }
             }
         } label: {
             Image(systemName: "ellipsis.circle").rotationEffect(.degrees(90))

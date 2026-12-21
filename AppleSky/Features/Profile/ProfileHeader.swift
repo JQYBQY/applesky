@@ -140,7 +140,7 @@ struct ProfileBarActions<Options: View>: View {
     var body: some View {
         let show = canFollow && motion.showFollow
         HStack(spacing: 4) {
-            Menu(content: options) {
+            ScrollingMenu(content: options) {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .bold))
                     .frame(width: 35, height: 35)
@@ -148,8 +148,6 @@ struct ProfileBarActions<Options: View>: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
             .accessibilityLabel("More profile actions")
             .accessibilityIdentifier("profile-toolbar-menu")
             if show {

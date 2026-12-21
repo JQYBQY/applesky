@@ -348,6 +348,7 @@ struct ProfileScreen: View {
     @State private var showingViewSettings = false
     @State private var interactions = InteractionStore.shared
     @State private var showingEdit = false
+    @State private var profileShare: URLShareSheet?
     @State private var showingGoLive = false
     @State private var addingToList = false
     @State private var liveBusy = false
@@ -525,6 +526,7 @@ struct ProfileScreen: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
+        .sheet(item: $profileShare) { $0 }
         .sheet(isPresented: $showingEdit) {
             if let profile {
                 EditProfileSheet(profile: profile) { updated in
@@ -746,7 +748,6 @@ struct ProfileScreen: View {
             .dismissViewSettingsOnTap($showingViewSettings)
         }
         .scrollClipDisabled()
-        .gridPostMenu()
         .scrollEdgeEffectHidden(true, for: .top)
         .onScrollGeometryChange(for: ProfileHeaderSample?.self) { geo in
             guard active else { return nil }
@@ -1015,7 +1016,7 @@ struct ProfileScreen: View {
             Divider()
         }
         if let url = bskyAppUrl(forProfile: p.handle) {
-            ShareLink(item: url) { Label("Share profile", image: "SharePlane") }
+            Button { profileShare = URLShareSheet(url: url) } label: { Label("Share profile", image: "SharePlane") }
             Button { UIPasteboard.general.url = url } label: { Label("Copy link", systemImage: "link") }
             Link(destination: url) { Label("Open in Bluesky", systemImage: "safari") }
         }
@@ -1050,10 +1051,10 @@ struct ProfileScreen: View {
                     Label("Message", systemImage: "bubble.left")
                 }
             }
-            NavigationLink(value: Destination.lists(actor: p.did)) {
+            Button { router.push(.lists(actor: p.did)) } label: {
                 Label("Lists", systemImage: "list.bullet.rectangle")
             }
-            NavigationLink(value: Destination.starterPacks(actor: p.did)) {
+            Button { router.push(.starterPacks(actor: p.did)) } label: {
                 Label("Starter packs", systemImage: "person.2.badge.plus")
             }
             if session.isLoggedIn {

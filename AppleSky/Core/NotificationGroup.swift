@@ -29,10 +29,12 @@ extension NotificationView {
         return !key.isEmpty && !key.contains(UInt8(ascii: "/"))
     }
 
-    static func previewURIs(_ items: [Self], excluding known: (String) -> Bool = { _ in false }) -> [String] {
+    static func previewURIs(_ items: [Self], bundlePosts: Bool = false,
+                            excluding known: (String, Self) -> Bool = { _, _ in false }) -> [String] {
         var seen = Set<String>()
         return items.compactMap { item in
-            guard let uri = item.postURI, !known(uri), seen.insert(uri).inserted else { return nil }
+            guard !bundlePosts || item.reason != "subscribed-post", let uri = item.postURI,
+                  !known(uri, item), seen.insert(uri).inserted else { return nil }
             return uri
         }
     }
@@ -191,6 +193,95 @@ enum NotificationStream {
         case .mentions: ["mention", "reply", "quote"]
         case .newPosts: ["subscribed-post"]
         }
+    }
+}
+
+/// A fresh screen can display the previous result synchronously. Keep the
+/// server order as well as the grouped index so a new first page can join
+/// the already paged-in tail without losing its cursor.
+struct NotificationSnapshot {
+    private(set) var events: [NotificationView] = []
+    private(set) var index = NotificationGroup.Index()
+    private(set) var subjects: [String: PostView] = [:]
+    private(set) var cursor: String?
+    private(set) var lastRefresh: Date?
+    private var fullRefresh: Date?
+    private var version = 0
+    var paging = NotificationPaging()
+
+    func needsRefresh(version: Int, now: Date = .now) -> Bool {
+        guard let lastRefresh else { return true }
+        return self.version != version || now.timeIntervalSince(lastRefresh) >= 60
+    }
+
+    func canReusePreviews(now: Date = .now) -> Bool {
+        guard let fullRefresh else { return false }
+        return now.timeIntervalSince(fullRefresh) < 300
+    }
+
+    func missing(_ fresh: [NotificationView], stream: NotificationStream, reuse: Bool) -> [String] {
+        NotificationView.previewURIs(fresh, bundlePosts: stream == .all) { uri, item in
+            guard reuse, let post = subjects[uri] else { return false }
+            return uri != item.uri || item.cid == post.cid
+        }
+    }
+
+    mutating func apply(_ fresh: [NotificationView], posts: [PostView], stream: NotificationStream,
+                        next: String?, returned: String?, reuse: Bool, version: Int, now: Date = .now) {
+        let bundle = stream == .all
+        if next == nil {
+            self.version = version
+            lastRefresh = now
+            var merged = fresh
+            // Only keep a continuous tail. A gap needs the new server cursor.
+            if reuse, returned?.isEmpty == false, let last = fresh.last,
+               let join = events.firstIndex(where: { $0.id == last.id }), join + 1 < events.count {
+                let ids = Set(fresh.map(\.id))
+                merged.append(contentsOf: events[(join + 1)...].filter { !ids.contains($0.id) })
+            } else {
+                cursor = paging.nextCursor(after: nil, returned: returned)
+            }
+            if !reuse {
+                fullRefresh = now
+                subjects.removeAll(keepingCapacity: true)
+            }
+            if events != merged {
+                events = merged
+                index = NotificationGroup.Index()
+                index.append(merged, bundlePosts: bundle)
+                if reuse {
+                    let current = Set(merged.compactMap(\.postURI))
+                    subjects = subjects.filter { current.contains($0.key) }
+                    for item in fresh {
+                        if let cached = subjects[item.uri], cached.cid != item.cid { subjects[item.uri] = nil }
+                    }
+                }
+            }
+        } else {
+            events.append(contentsOf: fresh)
+            index.append(fresh, bundlePosts: bundle)
+            cursor = paging.nextCursor(after: next, returned: returned)
+        }
+        for post in posts { subjects[post.uri] = post }
+    }
+}
+
+@MainActor final class NotificationCache {
+    private var snapshots: [NotificationStream: NotificationSnapshot] = [:]
+    private(set) var version = 0
+    var pendingSeenAt: String?
+
+    func invalidate() { version &+= 1 }
+
+    func snapshot(for stream: NotificationStream) -> NotificationSnapshot {
+        snapshots[stream] ?? NotificationSnapshot()
+    }
+
+    func remember(_ snapshot: NotificationSnapshot, for stream: NotificationStream) {
+        // Bound retained history, while allowing unlimited paging on screen.
+        guard snapshot.events.count <= 150 else { return }
+        snapshots[stream] = snapshot
+        snapshots[stream]?.paging.endScroll()
     }
 }
 

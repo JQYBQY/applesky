@@ -76,7 +76,9 @@ enum BskyAPI {
     /// Batched getPosts (max 25 URIs per request).
     static func posts(_ t: XRPCTransport, uris: [String]) async throws -> [PostView] {
         var out: [PostView] = []
-        for chunk in stride(from: 0, to: uris.count, by: 25).map({ Array(uris[$0..<min($0 + 25, uris.count)]) }) {
+        for start in stride(from: 0, to: uris.count, by: 25) {
+            try Task.checkCancellation()
+            let chunk = uris.count <= 25 ? uris : Array(uris[start..<min(start + 25, uris.count)])
             let res: PostsResponse = try await t.getWithRepeatedParam("app.bsky.feed.getPosts", name: "uris", values: chunk)
             out += res.posts
         }

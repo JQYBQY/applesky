@@ -14,7 +14,7 @@ struct NotificationsScreen: View {
 
     var body: some View {
         Group {
-            if session.isLoggedIn {
+            if session.isLoggedIn, router.viewer == session.activeDid {
                 VStack(spacing: 0) {
                     if !pushed {
                         tabs
@@ -66,7 +66,7 @@ struct NotificationsScreen: View {
                         .ignoresSafeArea(.container, edges: .bottom)
                     }
                 }
-                .id(session.activeDid)
+                .id(ObjectIdentifier(router.notificationCache))
                 .toolbarBackground(.hidden, for: .tabBar)
                 .toolbar(pushed ? .visible : .hidden, for: .navigationBar)
                 .toolbar {
@@ -86,7 +86,7 @@ struct NotificationsScreen: View {
     private func notificationPage(_ page: NotificationPage, stream: NotificationStream,
                                   selected: NotificationPage) -> some View {
         ZStack {
-            NotificationList(stream: stream, active: page == selected)
+            NotificationList(stream: stream, active: page == selected, cache: router.notificationCache)
         }
         .containerRelativeFrame(.horizontal)
         .frame(maxHeight: .infinity)
@@ -170,12 +170,13 @@ extension NotificationPage {
 }
 
 struct NewPostNotificationsScreen: View {
+    @Environment(Router.self) private var router
     @Environment(SessionStore.self) private var session
 
     var body: some View {
         Group {
-            if session.isLoggedIn {
-                NotificationList(stream: .newPosts, active: true).id(session.activeDid)
+            if session.isLoggedIn, router.viewer == session.activeDid {
+                NotificationList(stream: .newPosts, active: true, cache: router.notificationCache).id(ObjectIdentifier(router.notificationCache))
             } else {
                 SignInPrompt(feature: "New posts")
             }
@@ -193,14 +194,22 @@ private struct NotificationList: View {
     @Environment(\.feedPlaybackActive) private var playbackActive
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
-    @State private var index = NotificationGroup.Index()
-    @State private var subjects: [String: PostView] = [:]
-    @State private var cursor: String?
+    let cache: NotificationCache
+    @State private var data: NotificationSnapshot
     @State private var loading = false
-    @State private var lastRefresh: Date?
+    private var index: NotificationGroup.Index { data.index }
+    private var cursor: String? { data.cursor }
+
+    init(stream: NotificationStream, active: Bool, cache: NotificationCache) {
+        self.stream = stream
+        self.active = active
+        self.cache = cache
+        _data = State(initialValue: cache.snapshot(for: stream))
+        _pendingSeenAt = State(initialValue: stream == .all ? cache.pendingSeenAt : nil)
+    }
     @State private var error: String?
+    @State private var retryFromStart = true
     @State private var requestID = UUID()
-    @State private var paging = NotificationPaging()
     @State private var olderRequest: String?
     @State private var needsFill = false
     @State private var pendingSeenAt: String?
@@ -227,7 +236,7 @@ private struct NotificationList: View {
         Group {
             if index.groups.isEmpty, let error {
                 ErrorRetryView(message: error) { await load(reset: true) }
-            } else if index.groups.isEmpty, lastRefresh == nil || cursor != nil {
+            } else if index.groups.isEmpty, data.lastRefresh == nil || cursor != nil {
                 ProgressView()
             } else if index.groups.isEmpty {
                 RefreshablePlaceholder(refresh: { await load(reset: true) }) {
@@ -235,11 +244,11 @@ private struct NotificationList: View {
                 }
             } else {
                 List {
-                    NotificationRows(groups: index.groups, subjects: subjects,
+                    NotificationRows(groups: index.groups, subjects: data.subjects,
                                      bundlePosts: stream == .all) { router.push($0) }
                         .environment(\.feedPlaybackActive, active && playbackActive)
                     if let error {
-                        Button("Retry: \(error)") { Task { await load(reset: cursor == nil) } }
+                        Button("Retry: \(error)") { Task { await load(reset: retryFromStart) } }
                     } else if loading, olderRequest != nil {
                         ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
                     }
@@ -247,8 +256,8 @@ private struct NotificationList: View {
                 .listStyle(.plain)
                 .scrollBounceBehavior(.always, axes: .vertical)
                 .onScrollPhaseChange { _, phase in
-                    if phase == .interacting { paging.beginScroll() }
-                    if phase == .idle { paging.endScroll() }
+                    if phase == .interacting { data.paging.beginScroll() }
+                    if phase == .idle { data.paging.endScroll() }
                 }
                 .onScrollGeometryChange(for: NotificationPaging.Viewport.self) { geo in
                     NotificationPaging.Viewport(offset: geo.contentOffset.y + geo.contentInsets.top,
@@ -258,7 +267,7 @@ private struct NotificationList: View {
                 } action: { previous, next in
                     if needsFill != next.needsMore { needsFill = next.needsMore }
                     guard active, !loading, olderRequest == nil, error == nil, let cursor,
-                          !next.needsMore, paging.advance(from: previous.position, to: next.position) else { return }
+                          !next.needsMore, data.paging.advance(from: previous.position, to: next.position) else { return }
                     olderRequest = cursor
                 }
                 .task(id: olderRequest) {
@@ -275,7 +284,10 @@ private struct NotificationList: View {
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             guard stamp == seenAtToSend, !Task.isCancelled else { return }
             try? await session.withAuthRetry { t in try await BskyAPI.updateSeenNotifications(t, seenAt: stamp) }
-            if !Task.isCancelled, pendingSeenAt == stamp { pendingSeenAt = nil }
+            if !Task.isCancelled, pendingSeenAt == stamp {
+                pendingSeenAt = nil
+                if cache.pendingSeenAt == stamp { cache.pendingSeenAt = nil }
+            }
         }
         .task(id: fillCursor) {
             guard let requested = fillCursor else { return }
@@ -285,18 +297,19 @@ private struct NotificationList: View {
             await load(reset: false)
         }
         .task(id: active) {
-            guard active, lastRefresh.map({ Date().timeIntervalSince($0) > 60 }) ?? true else { return }
-            await load(reset: true)
+            guard active, data.needsRefresh(version: cache.version) else { return }
+            await load(reset: true, automatic: true)
         }
     }
 
-    private func load(reset: Bool) async {
+    private func load(reset: Bool, automatic: Bool = false) async {
         guard active, let did = session.activeDid, reset || (!loading && cursor != nil) else { return }
         let id = UUID()
         requestID = id
         loading = true
         defer { if requestID == id { loading = false } }
         let next = reset ? nil : cursor
+        let version = cache.version
         let reasons = stream.reasons
         do {
             let page = try await session.withAuthRetry { t in
@@ -307,30 +320,26 @@ private struct NotificationList: View {
             let fresh = page.notifications.filter {
                 (reasons.isEmpty || reasons.contains($0.reason)) && (reset || !index.contains($0)) && existing.insert($0.id).inserted
             }
-            // The bundle shows avatars only. Load its full posts in the dedicated list.
-            let previews = stream == .all ? fresh.filter { $0.reason != "subscribed-post" } : fresh
-            let wanted = NotificationView.previewURIs(previews) { !reset && subjects[$0] != nil }
+            let reuse = !reset || (automatic && data.canReusePreviews())
+            let wanted = data.missing(fresh, stream: stream, reuse: reuse)
             let posts = await session.notificationPreviews(uris: wanted)
-            guard requestID == id, !Task.isCancelled, session.activeDid == did else { return }
-            if reset {
-                index = NotificationGroup.Index()
-                let current = Set(wanted)
-                subjects = subjects.filter { current.contains($0.key) }
-                lastRefresh = Date()
-            }
+            guard requestID == id, !Task.isCancelled, session.activeDid == did,
+                  cache === router.notificationCache else { return }
             session.notificationReads.rememberSubscriptions(fresh, alreadySeen: settings.hasSeen)
-            index.append(fresh, bundlePosts: stream == .all)
-            for post in posts { subjects[post.uri] = post }
+            data.apply(fresh, posts: posts, stream: stream, next: next, returned: page.cursor,
+                       reuse: reuse, version: version)
+            cache.remember(data, for: stream)
             error = nil
-            cursor = paging.nextCursor(after: next, returned: page.cursor)
             loading = false
             if reset, stream == .all {
                 session.notificationReads.clearBadge()
                 ActivityAlerts.shared.clearNotification()
                 pendingSeenAt = isoNow()
+                cache.pendingSeenAt = pendingSeenAt
             }
         } catch {
             guard requestID == id, !Task.isCancelled, session.activeDid == did else { return }
+            retryFromStart = reset
             self.error = friendlyError(error)
         }
     }

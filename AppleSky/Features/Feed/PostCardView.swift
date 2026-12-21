@@ -839,105 +839,32 @@ private struct RenderedPostCard: View {
     }
 }
 
-/// Only the active button publishes an anchor. The menu lives outside the
-/// clipped card and scroll view, so it can span both grid columns.
-private struct GridMenuAnchor: PreferenceKey {
-    struct Source {
-        let bounds: Anchor<CGRect>
-        let post: PostView
-        let close: () -> Void
-    }
-    static var defaultValue: Source? { nil }
-    static func reduce(value: inout Source?, nextValue: () -> Source?) {
-        if let next = nextValue() { value = next }
-    }
-}
-
 private struct GridMenuButton: View {
     let post: PostView
-    @State private var expanded = false
 
     var body: some View {
-        Button { expanded.toggle() } label: {
+        ScrollingMenu(width: 232) {
+            GridPostActions(post: post)
+        } label: {
             Image(systemName: "ellipsis")
                 .rotationEffect(.degrees(90))
                 .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .foregroundStyle(Color.accentColor)
-        .accessibilityLabel(expanded ? "Close post menu" : "More")
+        .accessibilityLabel("More")
         .accessibilityIdentifier("grid-more")
-        .background {
-            if expanded {
-                Color.clear.anchorPreference(key: GridMenuAnchor.self, value: .bounds) {
-                    .init(bounds: $0, post: post, close: { expanded = false })
-                }
-            }
-        }
-        .onDisappear { expanded = false }
-    }
-}
-
-extension View {
-    func gridPostMenu() -> some View {
-        overlayPreferenceValue(GridMenuAnchor.self) { source in
-            if let source {
-                GeometryReader { geo in
-                    let button = geo[source.bounds]
-                    let width = min(232, max(0, geo.size.width - 24))
-                    let above = button.midY > geo.size.height / 2
-                    let edge = above ? button.minY - 6 : button.maxY + 6
-                    let height = max(0, above ? edge : geo.size.height - edge)
-                    Color.clear.contentShape(Rectangle()).onTapGesture { source.close() }
-                    GridPostActions(post: source.post, close: source.close)
-                        .gridActionPanel()
-                        .frame(width: width, height: height, alignment: above ? .bottom : .top)
-                        .offset(x: min(max(12, button.maxX - width), geo.size.width - width - 12),
-                                y: above ? 0 : edge)
-                        .accessibilityAction(.escape) { source.close() }
-                }
-            }
-        }
-    }
-
-    private func gridActionPanel() -> some View {
-        let rows = VStack(alignment: .leading, spacing: 0) { self }
-            .labelStyle(GridActionLabel())
-            .buttonStyle(.plain)
-            .padding(.vertical, 6)
-            .fixedSize(horizontal: false, vertical: true)
-        return ViewThatFits(in: .vertical) {
-            rows
-            ScrollView { rows }
-        }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
-        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
-    }
-}
-
-private struct GridActionLabel: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 12) {
-            configuration.icon.frame(width: 24)
-            configuration.title
-        }
-        .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
     }
 }
 
 private struct GridPostActions: View {
     let post: PostView
-    var close: () -> Void = {}
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
 
     var body: some View {
         if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
             Button {
-                close()
                 router.gridShareRequest = GridShareRequest(post: post, url: url,
                     owner: session.activeDid, version: session.generation)
             } label: { Label("Share", image: "SharePlane") }
@@ -945,15 +872,14 @@ private struct GridPostActions: View {
         let root = post.forumRoot
         let watched = session.forum?.contains(root) == true
         Button(watched ? "Unwatch thread" : "Watch thread", systemImage: WatchButton.symbol(watched: watched)) {
-            close()
             guard session.isLoggedIn, let watch = session.forum else {
                 router.showingLogin = true; return
             }
             watch.setWatched(!watch.contains(root), for: watch.ticket(root),
                              baseline: ForumActivity(reply: root, at: Date()))
         }
-        QuotePostButton(post: post, beforeLogin: {}, onSelect: close)
-        Menu("More actions", systemImage: "ellipsis.circle") {
+        QuotePostButton(post: post, beforeLogin: {})
+        ActionSubmenu("More actions", systemImage: "ellipsis.circle") {
             PostContextMenu(post: post, compact: true)
         }
         .menuOrder(.fixed)
@@ -996,7 +922,7 @@ struct PostContextMenu: View {
             QuotePostButton(post: post, beforeLogin: beforeLogin)
         }
         if session.isLoggedIn {
-            Menu("Discover", systemImage: "sparkles") {
+            ActionSubmenu("Discover", systemImage: "sparkles") {
                 Button("Follow topic", systemImage: "plus.circle") { router.followIdea(Interest.seed(post), literal: true) }
                 Button("Track project", systemImage: "hammer") {
                     let seed = Interest.seed(post)
@@ -1006,7 +932,7 @@ struct PostContextMenu: View {
                 }
                 let projects = DiscoveryLibrary.shared.prefs.interests.filter(\.project)
                 if !projects.isEmpty {
-                    Menu("Add discussion to project") {
+                    ActionSubmenu("Add discussion to project") {
                         ForEach(projects) { project in
                             Button(project.name) {
                                 var updated = project
@@ -1020,7 +946,7 @@ struct PostContextMenu: View {
                     let seed = Interest.seed(post)
                     router.push(.library(.edit(Interest(name: seed, queries: [seed], frequency: 3))))
                 }
-                Menu("Less like this", systemImage: "hand.thumbsdown") {
+                ActionSubmenu("Less like this", systemImage: "hand.thumbsdown") {
                     ForEach(Interest.hideOptions(post), id: \.self) { term in
                         Button("Hide “\(term)” from Home") {
                             let library = DiscoveryLibrary.shared
@@ -1031,7 +957,7 @@ struct PostContextMenu: View {
             }
         }
         if session.isLoggedIn {
-            Menu("Save", systemImage: "bookmark") {
+            ActionSubmenu("Save", systemImage: "bookmark") {
                 Button(bookmarked ? "Remove from saved posts" : "Save post", systemImage: "bookmark") {
                     Task { await toggleBookmark() }
                 }
@@ -1039,15 +965,15 @@ struct PostContextMenu: View {
                     router.push(.library(.download(.thread(post.forumRoot))))
                 }
                 Button("Private note", systemImage: "note.text") { router.push(.library(.note(post.uri, "@" + post.author.handle))) }
-                Menu("Remind me", systemImage: "clock") {
+                ActionSubmenu("Remind me", systemImage: "clock") {
                     Button("Tomorrow") { remind(days: 1) }
                     Button("Next week") { remind(days: 7) }
                     Button("When the thread gets a reply") { remind(days: nil) }
                 }
             }
         }
-        Menu("Explore", systemImage: "magnifyingglass") { exploration }
-        Menu("Post tools", systemImage: "wrench") {
+        ActionSubmenu("Explore", systemImage: "magnifyingglass") { exploration }
+        ActionSubmenu("Post tools", systemImage: "wrench") {
             if !post.text.isEmpty {
                 Button("Copy text", systemImage: "doc.on.doc") { UIPasteboard.general.string = post.text }
                 #if !targetEnvironment(macCatalyst)
@@ -1060,7 +986,7 @@ struct PostContextMenu: View {
         if session.isLoggedIn {
             Divider()
             if post.author.did == session.activeDid { management }
-            else { Menu("Moderation", systemImage: "shield") { moderation } }
+            else { ActionSubmenu("Moderation", systemImage: "shield") { moderation } }
         }
     }
 
@@ -1078,7 +1004,7 @@ struct PostContextMenu: View {
                 Label("Posts with this link", systemImage: "bubble.left.and.bubble.right")
             }
             if linkURLs.count > 1 {
-                Menu("Other links on this post") {
+                ActionSubmenu("Other links on this post") {
                     ForEach(linkURLs.dropFirst(), id: \.absoluteString) { link in
                         Button(link.host ?? link.absoluteString) {
                             router.push(.linkPosts(url: PostLinks.canonical(link).absoluteString))
@@ -1088,9 +1014,9 @@ struct PostContextMenu: View {
             }
         }
         if !reverseImages.isEmpty {
-            Menu {
+            ActionSubmenu {
                 ForEach(Array(reverseImages.enumerated()), id: \.offset) { index, imageURL in
-                    Menu(reverseImages.count == 1 ? "Search on the web" : "Image \(index + 1)") {
+                    ActionSubmenu(reverseImages.count == 1 ? "Search on the web" : "Image \(index + 1)") {
                         ForEach(PostLinks.reverseSearchDestinations(for: imageURL), id: \.title) { dest in
                             Button(dest.title) { router.openBrowser(url: dest.url, post: post) }
                         }
@@ -1145,7 +1071,7 @@ struct PostContextMenu: View {
         } label: {
             Label("Mute thread", systemImage: "speaker.slash")
         }
-        Menu {
+        ActionSubmenu {
             ReportPostActions(post: post)
         } label: {
             Label("Report post", systemImage: "flag")

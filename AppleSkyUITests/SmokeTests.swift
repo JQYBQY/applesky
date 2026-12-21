@@ -128,6 +128,24 @@ final class SmokeTests: XCTestCase {
         }
     }
 
+    func testGridMenuLetsFirstDragMoveFeed() throws {
+        let buttons = app.buttons.matching(identifier: "grid-more")
+        XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 30))
+        let visible = app.frame.insetBy(dx: 0, dy: 120)
+        let button = try XCTUnwrap(buttons.allElementsBoundByIndex.first { visible.contains($0.frame) && $0.isHittable })
+        let initial = button.frame
+        button.tap()
+        let menu = app.buttons["More actions"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 3))
+        XCTAssertTrue(button.isHittable)
+        let x: CGFloat = initial.midX < app.frame.midX ? 0.91 : 0.09
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.7))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -120)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(!button.exists || button.frame.minY < initial.minY - 40)
+    }
+
     func testGridImageOpensPost() throws {
         app.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(app.buttons["feed-card"].firstMatch.waitForExistence(timeout: 30))
@@ -778,6 +796,11 @@ final class SmokeTests: XCTestCase {
         control.tap()
         XCTAssertTrue(options.waitForExistence(timeout: 5))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.15)).tap()
+        XCTAssertTrue(options.waitForNonExistence(timeout: 5))
+        control.tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.25))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -90)))
         XCTAssertTrue(options.waitForNonExistence(timeout: 5))
     }
 

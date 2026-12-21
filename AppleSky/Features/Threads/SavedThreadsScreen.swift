@@ -669,14 +669,12 @@ private struct ForumPane: View {
                 }.accessibilityLabel(searching ? "Close search" : "Search threads")
                 if loading || (exploring && discovery.busy) { ProgressView().controlSize(.small) }
                 Spacer()
-                Menu {
+                ScrollingMenu {
                     if embedded {
                         Button("How Forum works", systemImage: "info.circle") { explain = true }
                     } else {
-                        Picker("Sort by", selection: $most) {
-                            Label("Latest replies", systemImage: "clock").tag(false)
-                            Label("Most replies", systemImage: "trophy").tag(true)
-                        }
+                        Button("Latest replies", systemImage: most ? "clock" : "checkmark") { most = false }
+                        Button("Most replies", systemImage: most ? "checkmark" : "trophy") { most = true }
                         Divider()
                     }
                     Button("Mark all read", systemImage: "checkmark.circle") {
@@ -862,7 +860,7 @@ private struct ForumPane: View {
                                   router.push(.forumTopic(uri: post.uri))
                               },
                               reply: { router.compose(replyingTo: post, forum: true) }) {
-            Menu {
+            ScrollingMenu {
                 if embedded {
                     let likes = InteractionStore.shared.likeCount(for: post)
                     let downvotes = ballot.count(post.uri)
@@ -883,7 +881,7 @@ private struct ForumPane: View {
                     }
                 }
                 if embedded && !names.isEmpty {
-                    Menu("Communities", systemImage: "person.3") {
+                    ActionSubmenu("Communities", systemImage: "person.3") {
                         ForEach(names, id: \.self) { tag in
                             Button("#" + tag) { browse(tag) }
                         }
@@ -896,8 +894,6 @@ private struct ForumPane: View {
                     .rotationEffect(.degrees(90))
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
-            .menuOrder(.fixed)
             .accessibilityLabel("Thread options")
         }
     }

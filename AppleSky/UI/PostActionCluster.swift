@@ -3,13 +3,11 @@ import SwiftUI
 struct QuotePostButton: View {
     let post: PostView
     let beforeLogin: () -> Void
-    var onSelect: () -> Void = {}
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
 
     var body: some View {
         Button("Quote post", systemImage: "quote.opening") {
-            onSelect()
             guard session.isLoggedIn else { beforeLogin(); router.showingLogin = true; return }
             router.compose(quoting: post)
         }
@@ -22,15 +20,13 @@ struct PostMoreMenu<Actions: View>: View {
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
-        Menu(content: actions) {
+        ScrollingMenu(content: actions) {
             Image(systemName: "ellipsis")
                 .font(.system(size: 16, weight: .medium))
                 .rotationEffect(.degrees(90))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .menuOrder(.fixed)
-        .buttonStyle(.plain)
         .accessibilityLabel("More")
         .accessibilityHint("Actions on the post by @\(post.author.handle)")
         .accessibilityIdentifier(comment ? "comment-more" : "post-more")

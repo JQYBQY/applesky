@@ -442,7 +442,7 @@ struct InteractionRegressionTests {
         #expect(repost.postURI == a.uri)
         #expect(follow.postURI == nil)
         #expect(NotificationView.previewURIs([like, a, follow, repost]) == [a.uri])
-        #expect(NotificationView.previewURIs([like, a, repost], excluding: { $0 == a.uri }).isEmpty)
+        #expect(NotificationView.previewURIs([like, a, repost], excluding: { uri, _ in uri == a.uri }).isEmpty)
         for bad in ["", "at:///app.bsky.feed.post/a", a.uri + "/extra", "at://did:plc:a/app.bsky.feed.post/"] {
             var malformed = a
             malformed.uri = bad
@@ -1135,6 +1135,69 @@ struct NotificationAndTrendTests {
             }
             Issue.record("Cancellation was swallowed")
         } catch is CancellationError {}
+    }
+
+    @MainActor @Test func notificationsReuseUnchangedPreviewsAndRespectAccountSwitches() {
+        let router = Router()
+        let cache = router.notificationCache
+        let now = Date()
+        let event = NotificationView(uri: "at://did:plc:a/app.bsky.feed.post/first", cid: "1", author: a, reason: "reply")
+        let post = PostView(uri: event.uri, cid: event.cid, author: a)
+        var snapshot = cache.snapshot(for: .all)
+        #expect(snapshot.needsRefresh(version: cache.version))
+        snapshot.apply([event], posts: [post], stream: .all, next: nil, returned: "page2",
+                       reuse: false, version: cache.version, now: now)
+        cache.remember(snapshot, for: .all)
+        let reopened = cache.snapshot(for: .all)
+        #expect(reopened.cursor == "page2")
+        #expect(reopened.index.contains(event))
+        #expect(!reopened.needsRefresh(version: cache.version, now: now.addingTimeInterval(59)))
+        #expect(reopened.needsRefresh(version: cache.version, now: now.addingTimeInterval(60)))
+        #expect(!reopened.canReusePreviews(now: now.addingTimeInterval(300)))
+        #expect(reopened.missing([event], stream: .all, reuse: true).isEmpty)
+        #expect(reopened.missing([event], stream: .all, reuse: false) == [post.uri])
+        var edited = event
+        edited.cid = "2"
+        #expect(reopened.missing([edited], stream: .all, reuse: true) == [post.uri])
+        snapshot.apply([edited], posts: [], stream: .all, next: nil, returned: nil, reuse: true, version: 0)
+        #expect(snapshot.subjects.isEmpty)
+        edited.reason = "subscribed-post"
+        #expect(reopened.missing([edited], stream: .all, reuse: false).isEmpty)
+        #expect(reopened.missing([edited], stream: .newPosts, reuse: false) == [edited.uri])
+        #expect(cache.snapshot(for: .mentions).events.isEmpty)
+        cache.invalidate()
+        #expect(reopened.needsRefresh(version: cache.version, now: now))
+        router.restore(for: "other", from: URL(fileURLWithPath: "/missing-\(UUID())"))
+        #expect(router.notificationCache.snapshot(for: .all).events.isEmpty)
+    }
+
+    @Test func notificationUpdatesPreserveOnlyContinuousPages() {
+        func event(_ key: String) -> NotificationView {
+            NotificationView(uri: "at://did:plc:a/app.bsky.feed.post/" + key, cid: key, author: a, reason: "reply")
+        }
+        var data = NotificationSnapshot()
+        data.apply([event("b")], posts: [], stream: .all, next: nil, returned: "2", reuse: false, version: 0)
+        data.apply([event("c")], posts: [], stream: .all, next: "2", returned: "3", reuse: true, version: 0)
+        data.apply([event("a"), event("b")], posts: [], stream: .all, next: nil, returned: "new", reuse: true, version: 1)
+        #expect(data.events.map(\.cid) == ["a", "b", "c"])
+        #expect(data.cursor == "3")
+        data.apply([event("x")], posts: [], stream: .all, next: nil, returned: "gap", reuse: true, version: 2)
+        #expect(data.events.map(\.cid) == ["x"])
+        #expect(data.cursor == "gap")
+        #expect(!data.index.contains(event("c")))
+    }
+
+    @Test func menuLeavesTheTriggerVisibleAndStaysInsideSafeArea() {
+        let safe = CGRect(x: 0, y: 54, width: 390, height: 744)
+        for x in [10, 165, 335] {
+            for y in [60, 420, 750] {
+                let button = CGRect(x: x, y: y, width: 44, height: 44)
+                let menu = MenuPlacement(anchor: button, safe: safe, width: 256)
+                #expect(safe.contains(menu.frame))
+                #expect(!button.intersects(menu.frame))
+                #expect(menu.above == (button.midY > safe.midY))
+            }
+        }
     }
 
     @Test func openingNotificationsClearsOnlyTheirHighlightsAcrossCachedLists() {

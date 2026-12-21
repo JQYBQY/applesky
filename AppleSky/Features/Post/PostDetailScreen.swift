@@ -988,13 +988,14 @@ struct PostContents: View {
 
     var body: some View {
         let text = post.displayText(textOnly: settings.textOnly)
+        if !inForum, !settings.textOnly, let media { mediaGallery(media) }
         if !text.isEmpty {
             PostTextView(text: text, facets: post.record?.facets, font: .body,
                          sourcePost: post,
                          translationID: post.uri, translationLangs: post.record?.langs, jump: jump)
                 .doubleTapToLike(post, enabled: !blurred)
         }
-        if !settings.textOnly, let media { mediaGallery(media) }
+        if inForum, !settings.textOnly, let media { mediaGallery(media) }
         if let quoted = post.embed?.quotedRecord { QuotedPostCard(record: quoted, showFullText: true) }
         if let ext = post.embed?.external, media == nil {
             ExternalLinkCard(external: ext, sourcePost: post)

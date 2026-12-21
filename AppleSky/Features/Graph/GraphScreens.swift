@@ -167,6 +167,7 @@ struct ListScreen: View {
     @State private var loading = false
     @State private var error: String?
     @State private var showingPosts = true
+    @State private var listShare: URLShareSheet?
 
     private var isModList: Bool { list?.isModList == true }
 
@@ -187,6 +188,7 @@ struct ListScreen: View {
             }
         }
         .task { if list == nil { await load() } }
+        .sheet(item: $listShare) { $0 }
     }
 
     private func headerBar(_ list: ListView) -> some View {
@@ -283,7 +285,7 @@ struct ListScreen: View {
 
     @ViewBuilder
     private func listMenu(_ list: ListView) -> some View {
-        Menu {
+        ScrollingMenu {
             if list.isModList {
                 Button(list.viewer?.muted == true ? "Unmute list" : "Mute list", systemImage: "speaker.slash") {
                     Task { await toggleMute(list) }
@@ -294,7 +296,7 @@ struct ListScreen: View {
                 }
             }
             if let url = bskyAppUrl(forList: list.uri, creatorHandle: list.creator?.handle) {
-                ShareLink(item: url) { Label("Share list", image: "SharePlane") }
+                Button { listShare = URLShareSheet(url: url) } label: { Label("Share list", image: "SharePlane") }
             }
         } label: {
             Image(systemName: "ellipsis.circle").rotationEffect(.degrees(90))

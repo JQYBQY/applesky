@@ -1215,7 +1215,7 @@ private struct ReelMoreMenu: View {
     @State private var reporting = false
 
     var body: some View {
-        Menu {
+        ScrollingMenu {
             if PostMedia.source(post.embed)?.playlistURL != nil {
                 Toggle(isOn: Binding(get: { settings.videoAutoscroll },
                                      set: { settings.videoAutoscroll = $0 })) {
@@ -1248,8 +1248,6 @@ private struct ReelMoreMenu: View {
                 .overlay(Circle().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .menuOrder(.fixed)
         .accessibilityLabel("More")
         .accessibilityIdentifier("flow-more")
         .confirmationDialog("Report post", isPresented: $reporting, titleVisibility: .visible) {

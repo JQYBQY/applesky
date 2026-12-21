@@ -234,7 +234,7 @@ struct BoardDetailScreen: View {
             }
             if isMine, let board {
                 ToolbarItem(placement: .primaryAction) {
-                    Menu {
+                    ScrollingMenu {
                         Button("Private note", systemImage: "note.text") { router.push(.library(.note(board.uri, board.title))) }
                         Button("Rename", systemImage: "pencil") {
                             renameText = board.title

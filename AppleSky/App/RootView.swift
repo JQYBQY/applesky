@@ -63,6 +63,7 @@ struct RootView: View {
             ActivityAlerts.shared.openFor = nil
             guard did == session.active?.did else { return }
             // A tap can resume a still-mounted tab with an old filter.
+            router.notificationCache.invalidate()
             session.notificationReads.clearBadge()
             ActivityAlerts.shared.clearNotification()
             router.openNotificationAlert(wide: horizontalSizeClass == .regular)
@@ -283,6 +284,7 @@ struct RootView: View {
         guard let count = try? await session.withAuthRetry({ t in
             try await BskyAPI.unreadNotificationCount(t)
         }), !Task.isCancelled, viewer == session.activeDid, generation == session.generation else { return }
+        if count > 0, version == session.notificationReads.revision { router.notificationCache.invalidate() }
         session.notificationReads.applyBadge(count, requestedAt: version)
     }
 }

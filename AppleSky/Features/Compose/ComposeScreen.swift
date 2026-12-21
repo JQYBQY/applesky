@@ -698,7 +698,7 @@ struct ComposeScreen: View {
     }
 
     private var overflowMenu: some View {
-        Menu {
+        ScrollingMenu {
             if !isReply {
                 Button {
                     showingReplyControls = true
@@ -706,7 +706,7 @@ struct ComposeScreen: View {
                     Label("Reply controls: \(gate.summary)", systemImage: "bubble.left.and.exclamationmark.bubble.right")
                 }
             }
-            Menu {
+            ActionSubmenu {
                 ForEach(PostLanguages.choices, id: \.code) { choice in
                     Button {
                         languages = [choice.code]
