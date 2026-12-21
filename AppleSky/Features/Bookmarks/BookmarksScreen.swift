@@ -26,9 +26,6 @@ struct BookmarksScreen: View {
                                        description: Text("Bookmarks you make here or in any other Bluesky app show up in this list, privately."))
             } else {
                 MasonryGrid(items: posts,
-                            estimatedHeight: { item, w in
-                                PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
-                            },
                             onReachEnd: { Task { await load(reset: false) } }) { item, width in
                     PostCardView(item: item, width: width)
                 }

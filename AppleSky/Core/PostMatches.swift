@@ -29,37 +29,51 @@ enum MatchKey: Hashable {
         return keys
     }
 
-    /// A plain ASCII caption with single spaces is already normalized.
-    /// Keep the full word and grapheme rules for links, tags and Unicode.
+    /// Single-spaced ASCII needs no normalization. Count only prose, keeping
+    /// the complete caption (including tags and URLs) for the actual match.
+    /// Fall back to Character for Unicode and irregular whitespace.
     private static func plainCaptionQualifies(_ text: String) -> Bool? {
         var letters = 0
+        var wordLetters = 0
         var space = true
+        var excluded = false
+        var previous: UInt8 = 0
+        var beforePrevious: UInt8 = 0
         for byte in text.utf8 {
             switch byte {
-            case 65...90, 97...122: letters += 1
+            case 65...90, 97...122: wordLetters += 1
             case 32:
                 if space { return nil }
-                space = true
-                continue
-            case 0...31, 35, 58, 64, 127...255: return nil
+                if !excluded { letters += wordLetters }
+                wordLetters = 0
+                excluded = false
+            case UInt8(ascii: "#"), UInt8(ascii: "@"):
+                if space { excluded = true }
+            case UInt8(ascii: "/"):
+                if beforePrevious == UInt8(ascii: ":") && previous == UInt8(ascii: "/") { excluded = true }
+            case 0...31, 127...255: return nil
             default: break
             }
-            space = false
+            space = byte == 32
+            beforePrevious = previous
+            previous = byte
         }
+        if !excluded { letters += wordLetters }
         return space ? nil : letters >= 32
     }
 
     static func keys(_ post: PostView) -> [Self] {
         var keys = mediaKeys(post)
         // A shorter string cannot contain 32 letters, even in UTF-8.
-        guard post.text.utf8.count >= 32 else { return keys }
-        if let qualifies = plainCaptionQualifies(post.text) {
-            if qualifies { keys.append(.text(post.text)) }
+        let text = post.text
+        guard text.utf8.count >= 32 else { return keys }
+        if let qualifies = plainCaptionQualifies(text) {
+            if qualifies { keys.append(.text(text)) }
             return keys
         }
-        let words = post.text.split(whereSeparator: \.isWhitespace)
+        let words = text.split(whereSeparator: \.isWhitespace)
         var letters = 0
-        prose: for word in words where !word.hasPrefix("#") && !word.hasPrefix("@") && !word.contains("://") {
+        prose: for word in words where !word.hasPrefix("#") && !word.hasPrefix("@") && !(word.utf8.contains(UInt8(ascii: ":")) && word.contains("://")) {
             for ch in word where ch.isLetter {
                 letters += 1
                 if letters == 32 {

@@ -1216,7 +1216,17 @@ struct PostMedia: Hashable, Sendable, Identifiable {
     /// naming any particular host: GIF CDNs hang sizing on the query string
     /// (`…/name.gif?hh=280&ww=498`), which a plain `hasSuffix(".gif")` would miss.
     static func isGifExternal(_ uri: String) -> Bool {
-        guard uri.range(of: ".gif", options: [.literal, .caseInsensitive]) != nil else { return false }
+        // The overwhelming majority of links need no URL parsing. Check the
+        // ASCII extension in-place before asking Foundation for the path.
+        let possible = uri.utf8.withContiguousStorageIfAvailable { bytes in
+            for i in bytes.indices.dropLast(3) where bytes[i] == UInt8(ascii: ".") {
+                if (bytes[i + 1] == UInt8(ascii: "g") || bytes[i + 1] == UInt8(ascii: "G")),
+                   (bytes[i + 2] == UInt8(ascii: "i") || bytes[i + 2] == UInt8(ascii: "I")),
+                   (bytes[i + 3] == UInt8(ascii: "f") || bytes[i + 3] == UInt8(ascii: "F")) { return true }
+            }
+            return false
+        }
+        guard possible ?? (uri.range(of: ".gif", options: [.literal, .caseInsensitive]) != nil) else { return false }
         guard let url = URL(string: uri) else { return uri.lowercased().hasSuffix(".gif") }
         return url.path().lowercased().hasSuffix(".gif")
     }

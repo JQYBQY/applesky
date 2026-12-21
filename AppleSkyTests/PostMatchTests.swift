@@ -60,6 +60,20 @@ import Testing
         }
     }
 
+    @Test func linkAndTagWordsDoNotCountAsProseButStayInTheMatchedText() {
+        let letters = String(repeating: "a", count: 31)
+        for token in ["#hashtag", "@user.test", "https://domain.test/path", letters + "://path"] {
+            let short = letters + " " + token
+            #expect(MatchKey.keys(post("short", 1, text: short)).isEmpty)
+            for text in [short + " b", "b " + token + " " + letters, letters + ":b " + token] {
+                #expect(MatchKey.keys(post("long", 1, text: text)) == [.text(text)])
+            }
+        }
+        let unicode = String(repeating: "光", count: 32)
+        let caption = " @test     " + unicode + "\nhttps://domain.test"
+        #expect(MatchKey.keys(post("unicode", 1, text: caption)) == [.text("@test " + unicode + " https://domain.test")])
+    }
+
     @Test func textOrderExclusionsAndEviction() {
         let index = PostMatchIndex(limit: 2)
         let a = post("a", 1, text: phrase), b = post("b", 2, text: phrase)

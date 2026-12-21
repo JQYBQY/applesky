@@ -101,6 +101,33 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(firstCell.waitForExistence(timeout: 30), "Guest feed did not load any cards")
     }
 
+    func testGridRestoresBothColumnsAfterScrollingSingleColumnLayouts() {
+        app.buttons["Home"].firstMatch.tap()
+        let cards = app.descendants(matching: .any).matching(identifier: "feed-card")
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 30))
+        func switchLayout(_ name: String) {
+            let option = app.buttons["Layout: " + name].firstMatch
+            if !option.exists { app.buttons["View settings"].firstMatch.tap() }
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            let close = app.buttons["Hide view settings"].firstMatch
+            if close.exists { close.tap() }
+        }
+        for source in ["Timeline", "Photo Feed", "Timeline"] {
+            switchLayout(source)
+            for _ in 0..<3 { app.swipeUp() }
+            switchLayout("Grid")
+            let viewport = app.frame.insetBy(dx: 0, dy: 110)
+            let both = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let visible = cards.allElementsBoundByIndex.map { $0.frame }.filter {
+                    $0.width < viewport.width * 0.55 && $0.intersection(viewport).height > 20
+                }
+                return visible.contains { $0.midX < viewport.midX } && visible.contains { $0.midX > viewport.midX }
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [both], timeout: 6), .completed, "Missing column after " + source)
+        }
+    }
+
     func testGridImageOpensPost() throws {
         app.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(app.buttons["feed-card"].firstMatch.waitForExistence(timeout: 30))

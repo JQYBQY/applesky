@@ -1460,9 +1460,7 @@ private struct ProfileCards<Placeholder: View>: View, Equatable {
                     .padding(.bottom, 8)
                 } else {
                     MasonryColumns(items: visible, containerWidth: width,
-                                   estimatedHeight: { row, w in
-                                       PostCardView.estimatedHeight(item: row.item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
-                                   }, onReachEnd: nil, threadRoots: cache.roots,
+                                   onReachEnd: nil, threadRoots: cache.roots,
                                    appendScope: cache.scope, trustedPrefix: true, packing: feed.packing,
                                    preloadEnabled: !preview) { row, w in
                         PostCardView(item: row.item, width: w, profilePreview: preview, profileCard: true)

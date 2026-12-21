@@ -139,9 +139,6 @@ struct SearchScreen: View {
             ZStack {
                 let visible = visibleResults(posts, hidden: interactions.hiddenURIs, safeOnly: settings.nsfw == .sfw)
                 MasonryGrid(items: visible,
-                            estimatedHeight: { item, w in
-                                PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
-                            },
                             onReachEnd: { Task { await searchPosts(reset: false) } },
                             appendScope: packingScope) { item, width in
                     PostCardView(item: item, width: width)
@@ -537,9 +534,6 @@ struct SearchResultsScreen: View {
         let page = pages[s] ?? SortPage()
         let visible = visibleResults(page.posts, hidden: interactions.hiddenURIs, safeOnly: settings.nsfw == .sfw)
         MasonryGrid(items: visible,
-                    estimatedHeight: { item, w in
-                        PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
-                    },
                     onReachEnd: { Task { await load(s, reset: false) } },
                     appendScope: page.packingScope) { item, width in
             PostCardView(item: item, width: width)

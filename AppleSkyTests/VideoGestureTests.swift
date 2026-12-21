@@ -47,6 +47,16 @@ struct VideoGestureTests {
         #expect(EmbedView(type: "app.bsky.embed.video", playlist: stream).isVideo)
     }
 
+    @Test func gifChecksUseThePathAndHandleMixedCase() {
+        for ext in ["gif", "giF", "gIf", "gIF", "Gif", "GiF", "GIf", "GIF"] {
+            #expect(PostMedia.isGifExternal("https://cdn.example/🎞️.\(ext)?ww=120#frame"))
+        }
+        for uri in ["", ".", ".g", ".gi", "https://example.com/.gif/foo", "https://example.com/photo.gifv",
+                    "https://example.com/a#clip.gif", "https://example.com/watch?name=file.GiF"] {
+            #expect(!PostMedia.isGifExternal(uri))
+        }
+    }
+
     @Test func gifSizeComesFromMediaEvenInQuotedPosts() throws {
         let uri = "https://cdn.example/clip.GIF?hh=280&ww=498"
         let embed = EmbedView(media: EmbedMediaBox(external: EmbedExternalView(uri: uri)))

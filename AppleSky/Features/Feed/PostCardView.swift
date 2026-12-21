@@ -82,35 +82,27 @@ struct PostCardView: View {
         width / max(0.4, min(aspect, 2.5))
     }
 
-    /// Estimated height used by MasonryGrid for balancing.
-    /// How much taller text runs at the reader's chosen size. Only the text half of a card
-    /// grows with Dynamic Type — images keep their aspect ratio whatever the font does.
-    @MainActor
-    static var textScale: CGFloat {
-        switch UIApplication.shared.preferredContentSizeCategory {
-        case .extraSmall, .small: 0.9
+    /// Scale only the text portion of masonry cards. Use the same environment
+    /// value that invalidates the packing cache, including per-view overrides.
+    static func textScale(for size: DynamicTypeSize) -> CGFloat {
+        switch size {
+        case .xSmall, .small: 0.9
         case .medium, .large: 1
-        case .extraLarge: 1.12
-        case .extraExtraLarge: 1.24
-        case .extraExtraExtraLarge: 1.38
-        case .accessibilityMedium: 1.7
-        case .accessibilityLarge: 2.0
-        case .accessibilityExtraLarge: 2.4
-        case .accessibilityExtraExtraLarge: 2.8
-        case .accessibilityExtraExtraExtraLarge: 3.2
-        default: 1
+        case .xLarge: 1.12
+        case .xxLarge: 1.24
+        case .xxxLarge: 1.38
+        case .accessibility1: 1.7
+        case .accessibility2: 2.0
+        case .accessibility3: 2.4
+        case .accessibility4: 2.8
+        case .accessibility5: 3.2
+        @unknown default: 1
         }
     }
 
-    /// Only used to balance the masonry columns, never to size a cell — but a bad estimate
-    /// at large Dynamic Type sizes leaves one column visibly longer than the other, so the
-    /// text portion scales with the reader's chosen size.
-    @MainActor
-    static func estimatedHeight(item: FeedViewPost, width: CGFloat, cardView: CardViewMode, textOnly: Bool = false) -> CGFloat {
-        let textScale = Self.textScale
-        if cardView == .oneColumn {
-            return listEstimatedHeight(item: item, width: width, textScale: textScale)
-        }
+    /// Single-column views bypass balancing altogether.
+    static func estimatedHeight(item: FeedViewPost, width: CGFloat, cardView: CardViewMode,
+                                textOnly: Bool, textScale: CGFloat) -> CGFloat {
         var h: CGFloat = 0
         let media = textOnly ? nil : PostMedia.source(item.post.embed)
         if let media {
@@ -131,29 +123,6 @@ struct PostCardView: View {
             h += (cardView.isFull ? 76 : 34) * textScale
         }
         return max(h, 60)
-    }
-
-    /// One-column list estimate: header + text + full-width stacked media + action row.
-    /// Unused for balancing — there's only one column — but Search and boards still pass it through.
-    @MainActor
-    fileprivate static func listEstimatedHeight(item: FeedViewPost, width: CGFloat, textScale: CGFloat) -> CGFloat {
-        let contentWidth = max(80, width - listHPad * 2 - listAvatar - listAvatarGap)
-        var h: CGFloat = (12 + 28 + 8) * textScale
-        let textLen = min(item.post.text.count, 280)
-        if textLen > 0 {
-            h += (CGFloat(textLen) / 2.4 + 18) * textScale
-        }
-        if let media = PostMedia.source(item.post.embed) {
-            h += media.sumHeights { height(aspect: $0, width: contentWidth) }
-            h += CGFloat(max(0, media.count - 1)) * mediaSpacing
-            h += 8
-        }
-        if let quote = item.post.embed?.quotedRecord {
-            h += 72 * textScale
-            if quote.embeds?.contains(where: { PostMedia.source($0) != nil }) == true { h += contentWidth * 0.4 }
-        }
-        h += 44 * textScale
-        return max(h, 72)
     }
 
     /// Alt text when the poster wrote some; otherwise say so plainly rather than implying
@@ -383,6 +352,7 @@ private struct RenderedPostCard: View {
                 // Full always shows some of the words, even when the feed is filtered
                 // to media — that's what this mode is for. Art Only is the picture
                 // and nothing else.
+                let displayedText = self.displayedText
                 if !displayedText.isEmpty {
                     PostTextView(text: displayedText, facets: post.record?.facets,
                                  lineLimit: settings.textOnly ? nil : (media == nil ? 12 : 3), font: .footnote,
@@ -577,6 +547,7 @@ private struct RenderedPostCard: View {
 
     private func artCaption(hasMedia: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
+            let displayedText = self.displayedText
             if !displayedText.isEmpty {
                 PostTextView(text: displayedText, facets: post.record?.facets,
                              font: hasMedia ? .subheadline : .body, sourcePost: post,
@@ -645,6 +616,7 @@ private struct RenderedPostCard: View {
 
                 threadLink
 
+                let displayedText = self.displayedText
                 if !displayedText.isEmpty {
                     PostTextView(text: displayedText, facets: post.record?.facets,
                                  font: .body, sourcePost: post,

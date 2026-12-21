@@ -7,6 +7,15 @@ struct ProfilePostRow: View {
     let item: FeedViewPost
     var notification: NotificationView? = nil
 
+    var body: some View {
+        ResolvedProfilePostRow(item: InteractionStore.shared.currentRow(item), notification: notification)
+    }
+}
+
+private struct ResolvedProfilePostRow: View {
+    let item: FeedViewPost
+    let notification: NotificationView?
+
     @Environment(\.profileVideos) private var profileVideos
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
@@ -17,7 +26,7 @@ struct ProfilePostRow: View {
     @Namespace private var videoZoom
     @State private var replying = false
 
-    private var post: PostView { InteractionStore.shared.currentVersion(of: item.post) }
+    private var post: PostView { item.post }
     @State private var mediaCache = PostMediaCache()
     private var media: PostMedia? { settings.textOnly ? nil : mediaCache.media(for: post) }
     private var displayedText: String { post.displayText(textOnly: settings.textOnly) }
@@ -87,6 +96,7 @@ struct ProfilePostRow: View {
                 } else if let context = item.threadContext(roots: threadRoots) {
                     FeedThreadLabel(context: context)
                 }
+                let displayedText = self.displayedText
                 if !displayedText.isEmpty {
                     PostTextView(text: displayedText, facets: post.record?.facets, font: .body,
                                  sourcePost: post,

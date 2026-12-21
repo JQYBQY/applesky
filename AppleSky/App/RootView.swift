@@ -163,10 +163,12 @@ struct RootView: View {
                 // Never shown: choosing this tab opens the composer instead (`tabSelection`).
                 Color.clear
             }
-            Tab("Messages", systemImage: "paperplane", value: AppTab.messages) {
+            Tab(value: AppTab.messages) {
                 stack($router.messagesPath, rootItem: .messages) {
                     ChatListScreen().id(session.activeDid)
                 }
+            } label: {
+                Label("Messages", image: "SharePlane")
             }
             .badge(messageBadge?.viewer == session.activeDid ? (messageBadge?.count ?? 0) : 0)
             Tab(value: AppTab.profile) {

@@ -133,9 +133,6 @@ struct FeedScreen: View {
             .padding(.top, controlHeight + 8)
         } else {
             MasonryGrid(items: items,
-                        estimatedHeight: { item, w in
-                            PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
-                        },
                         onReachEnd: { Task { await store.loadMore() } },
                         threadRoots: store.positions.roots,
                         appendScope: store.packingScope, trustedPrefix: true,
@@ -148,7 +145,10 @@ struct FeedScreen: View {
                             defer { router.pendingFeedItem = nil }
                             return router.pendingFeedItem
                         },
-                        layoutAnchor: { store.firstVisible(in: visible.uris)?.id ?? router.feedItem }) { item, width in
+                        layoutAnchor: {
+                            let positions = store.positions
+                            return positions.firstVisible(in: visible.uris) ?? router.feedItem.flatMap { positions.byID[$0] }
+                        }) { item, width in
                 PostCardView(item: item, width: width, visible: visible,
                              feedSource: mixing ? store.source(of: item) : nil,
                              tracksRead: true)

@@ -87,8 +87,6 @@ struct MasonryColumn<Row>: RandomAccessCollection {
 struct MasonryColumns<Item: TimelineEntry, Cell: View>: View where Item.ID: Equatable {
     let items: [Item]
     let containerWidth: CGFloat
-    /// Estimated cell height at the given column width — used only for column balancing.
-    let estimatedHeight: (Item, CGFloat) -> CGFloat
     let onReachEnd: (() -> Void)?
     var threadRoots: Set<String>? = nil
     /// Only callers with immutable rows and a fresh ID on reset can reuse a prefix.
@@ -108,12 +106,6 @@ struct MasonryColumns<Item: TimelineEntry, Cell: View>: View where Item.ID: Equa
     /// How many posts from the end of the list still count as "near the bottom" — page
     /// then, not when the sentinel finally appears, so the next screenful is already loaded.
     private var prefetchLead: Int { 16 }
-    /// Full-width rows keep the vertical gap but have no side margins.
-    private var spacing: CGFloat { columns <= 1 ? 0 : Self.spacing }
-    /// One column when the view settings ask for it; otherwise as many as the width allows.
-    private var columns: Int {
-        settings.cardView.forcedColumns ?? AppSettings.columns(forWidth: containerWidth)
-    }
 
     /// Column width for a masonry laid out in `containerWidth`, gutters removed.
     static func columnWidth(containerWidth: CGFloat, columns: Int) -> CGFloat {
@@ -122,13 +114,19 @@ struct MasonryColumns<Item: TimelineEntry, Cell: View>: View where Item.ID: Equa
     }
 
     var body: some View {
-        let count = columns
         let mode = settings.cardView
+        let count = mode.forcedColumns ?? AppSettings.columns(forWidth: containerWidth)
+        let spacing: CGFloat = count == 1 ? 0 : Self.spacing
+        let textOnly = settings.textOnly
+        let scale = PostCardView.textScale(for: typeSize)
         let colWidth = max(0, Self.columnWidth(containerWidth: containerWidth, columns: count))
         let width = PostCardView.mediaWidth(column: colWidth, mode: mode)
         let cols = (packing ?? localPacking).pack(items, columns: count, width: colWidth,
-            mode: mode, textOnly: settings.textOnly, typeSize: typeSize, appendScope: appendScope, trustedPrefix: trustedPrefix,
-            spacing: Self.spacing, estimatedHeight: estimatedHeight)
+            mode: mode, textOnly: textOnly, typeSize: typeSize, appendScope: appendScope, trustedPrefix: trustedPrefix,
+            spacing: Self.spacing) { item, width in
+                PostCardView.estimatedHeight(item: item.feedEntry, width: width, cardView: mode,
+                                             textOnly: textOnly, textScale: scale)
+            }
         HStack(alignment: .top, spacing: spacing) {
             ForEach(0..<cols.count, id: \.self) { c in
                 let column = cols[c]
@@ -180,8 +178,6 @@ struct MasonryColumns<Item: TimelineEntry, Cell: View>: View where Item.ID: Equa
 /// Matches artsky's masonryLayout.ts approach.
 struct MasonryGrid<Item: TimelineEntry, Cell: View>: View {
     let items: [Item]
-    /// Estimated cell height at the given column width — used only for column balancing.
-    let estimatedHeight: (Item, CGFloat) -> CGFloat
     let onReachEnd: () -> Void
     var threadRoots: Set<String>? = nil
     var appendScope: UUID? = nil
@@ -195,21 +191,27 @@ struct MasonryGrid<Item: TimelineEntry, Cell: View>: View {
     /// past on the way would be marked read without ever being seen.
     var scrollToTopAnimated: Bool = true
     var initialItem: (() -> Item.ID?)? = nil
-    var layoutAnchor: (() -> Item.ID?)? = nil
+    var layoutAnchor: (() -> Int?)? = nil
+    @State private var mountedMode: CardViewMode?
+    @State private var packing = MasonryDistributeCache<Item>()
     @Environment(AppSettings.self) private var settings
     @ViewBuilder let cell: (Item, CGFloat) -> Cell
 
     var body: some View {
+        let mode = settings.cardView
+        // Capture the old visible card before its visibility callbacks disappear.
+        // Only the packing data survives a layout switch, never the scroll offset.
+        let switching = mountedMode != nil && mountedMode != mode
+        let anchor = switching ? layoutAnchor?() : nil
         GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
                     MasonryColumns(items: items,
                                    containerWidth: geo.size.width,
-                                   estimatedHeight: estimatedHeight,
                                    onReachEnd: onReachEnd,
                                    threadRoots: threadRoots,
                                    appendScope: appendScope, trustedPrefix: trustedPrefix,
-                                   cell: cell)
+                                   packing: packing, cell: cell)
                         .padding(.bottom, 24)
                         .id("masonry-top")
                         .dismissViewSettingsOnTap(viewSettings)
@@ -218,26 +220,19 @@ struct MasonryGrid<Item: TimelineEntry, Cell: View>: View {
                 .scrollDismissesKeyboard(.interactively)
                 .background(backdrop)
                 .task {
-                    // Restore only a post still in the current feed. Never crawl pages for it.
-                    // Restoring the first card directly would skip the space above it.
-                    guard let id = initialItem?(), id != items.first?.id,
-                          items.contains(where: { $0.id == id }) else { return }
+                    guard !Task.isCancelled else { return }
+                    mountedMode = mode
+                    let index = switching ? anchor : initialItem?().flatMap { id in items.firstIndex { $0.id == id } }
+                    let count = mode.forcedColumns ?? AppSettings.columns(forWidth: geo.size.width)
+                    guard let index, items.indices.contains(index), index >= count else { return }
+                    let target = items[index].id
+                    // The new reader must have its own targets before seeking.
                     await Task.yield()
-                    if !Task.isCancelled { proxy.scrollTo(id, anchor: .top) }
-                }
-                .onChange(of: settings.cardView) {
-                    // A raw scroll offset from the taller timeline can land past
-                    // one column's end. Restore a post in the newly packed grid.
-                    guard let layoutAnchor else { return }
-                    let anchor = layoutAnchor()
+                    guard !Task.isCancelled, settings.cardView == mode else { return }
                     var jump = Transaction()
                     jump.disablesAnimations = true
                     withTransaction(jump) {
-                        if let anchor, anchor != items.first?.id, items.contains(where: { $0.id == anchor }) {
-                            proxy.scrollTo(anchor, anchor: .top)
-                        } else {
-                            proxy.scrollTo("masonry-top", anchor: .top)
-                        }
+                        proxy.scrollTo(target, anchor: switching && count > 1 ? .center : .top)
                     }
                 }
                 .onChange(of: scrollToTopSignal) {
@@ -250,6 +245,9 @@ struct MasonryGrid<Item: TimelineEntry, Cell: View>: View {
                     }
                 }
             }
+            // Replacing just the stacks leaves the old UIScrollView at a
+            // timeline offset that can be beyond one entire Grid column.
+            .id(mode)
         }
     }
 }

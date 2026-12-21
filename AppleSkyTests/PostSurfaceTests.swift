@@ -29,6 +29,47 @@ struct PostSurfaceTests {
         }
     }
 
+    @MainActor @Test func gridRendersBothSidesAfterFullWidthLayouts() throws {
+        let suite = "grid-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let author = ProfileViewBasic(did: "did:plc:test", handle: "author.test")
+        let rows = (0..<16).map { FeedViewPost(post: PostView(uri: "post-\($0)", cid: "cid", author: author)) }
+        let packing = MasonryDistributeCache<FeedViewPost>()
+        let scope = UUID()
+        for mode in [CardViewMode.oneColumn, .full, .artOnly, .full] {
+            settings.cardView = mode
+            let grid = MasonryColumns(items: rows, containerWidth: 390, onReachEnd: nil,
+                                      appendScope: scope, trustedPrefix: true, packing: packing,
+                                      preloadEnabled: false) { item, width in
+                Color.red.frame(width: width, height: 50)
+            }
+            let view = grid.frame(width: 390, height: 200, alignment: .top).clipped().environment(settings)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            let image = try #require(renderer.cgImage)
+            // A single opaque row must cover both quarter points. Sample below
+            // the first row too, to catch a column that stops after its first card.
+            for x in [95, 195, 295] {
+                for y in [20, 80, 135] {
+                    let pixel = try #require(image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+                    var rgba = [UInt8](repeating: 0, count: 4)
+                    rgba.withUnsafeMutableBytes { bytes in
+                        let ctx = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                            bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                        ctx?.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    }
+                    // A stale full-width view would also paint both sides, but
+                    // would fill the four-point gutter in the middle.
+                    let gutter = mode == .full && x == 195
+                    #expect(rgba[3] == (gutter ? 0 : 255))
+                }
+            }
+        }
+    }
+
     @MainActor @Test func photoRepostUsesItsNaturalWidthAtFullIconHeight() {
         let label = InlineActionLabel(system: "arrow.2.squarepath", count: nil, side: 19, matchHeight: true)
         var size = CGSize.zero

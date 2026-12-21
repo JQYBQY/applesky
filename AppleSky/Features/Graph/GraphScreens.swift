@@ -29,9 +29,6 @@ struct PostFeedScreen: View {
                     .refreshableIfPossible { await reload() }
             } else {
                 MasonryGrid(items: posts,
-                            estimatedHeight: { item, w in
-                                PostCardView.estimatedHeight(item: item, width: w, cardView: settings.cardView, textOnly: settings.textOnly)
-                            },
                             onReachEnd: { Task { await loadMore() } }) { item, width in
                     PostCardView(item: item, width: width)
                 }
