@@ -190,7 +190,8 @@ private struct RenderedPostCard: View {
     @State private var revealed = false
     /// Was on screen at some point; scrolling it off again is reading it.
     @State private var wasOnScreen = false
-    @State private var readHere = false
+    /// Freeze the shade while opening a post. History still updates immediately.
+    @State private var readBeforeOpen: Bool?
     @State private var lightbox: LightboxSelection?
     @State private var zoomFrame = PostZoomFrame()
     @Environment(\.zoomNamespace) private var cardNamespace
@@ -212,10 +213,9 @@ private struct RenderedPostCard: View {
     /// Never apply opacity to an entire card, including its media and controls.
     private var cardFill: PostSurface {
         guard tracksRead || profileCard else { return .preview }
-        return isRead ? .readCard : .homePreview
+        return (readBeforeOpen ?? isRead) ? .readCard : .homePreview
     }
-    /// Only the background changes shade when a post has been read.
-    private var isRead: Bool { tracksRead && (readHere || settings.hasSeen(item.post.uri)) }
+    private var isRead: Bool { tracksRead && settings.hasSeen(item.post.uri) }
 
     private var listContentWidth: CGFloat { PostCardView.mediaWidth(column: width, mode: .oneColumn) }
 
@@ -245,7 +245,7 @@ private struct RenderedPostCard: View {
         }
     }
 
-    private var isReply: Bool { item.reply?.parent != nil || post.record?.reply != nil }
+    @Environment(\.hasReplyBelow) private var hasReplyBelow
 
     /// What VoiceOver reads for the whole card, in the order a sighted reader takes it in.
     private var accessibilitySummary: String {
@@ -290,8 +290,9 @@ private struct RenderedPostCard: View {
             // Read only once it has left the screen altogether — a card still peeking over an edge
             // keeps its colour. Only Home keeps track.
             .onScrollVisibilityChange(threshold: 0.01) { isVisible in
-                guard !isVisible, wasOnScreen, tracksRead else { return }
-                markRead()
+                guard !isVisible, tracksRead else { return }
+                readBeforeOpen = nil
+                if wasOnScreen { markRead() }
             }
     }
 
@@ -344,10 +345,10 @@ private struct RenderedPostCard: View {
         settings.markSeen(uri)
         ReadingLog.shared.post(item.post)
         session.viewedSubscription(uri)
-        if !readHere { readHere = true }
     }
 
     private func openPost() {
+        if tracksRead, readBeforeOpen == nil { readBeforeOpen = isRead }
         markRead()
         zoomFrame.capture(post.uri, direct: cardNamespace != nil && !usesListLayout && !usesArtLayout)
         router.open(post, videos: profileVideos)
@@ -356,6 +357,7 @@ private struct RenderedPostCard: View {
     private func openLightbox(start: Int = 0) {
         guard let media else { return }
         if blurred { revealed = true; return }
+        if tracksRead, readBeforeOpen == nil { readBeforeOpen = isRead }
         markRead()
         lightbox = LightboxSelection(media, start: start)
     }
@@ -402,9 +404,7 @@ private struct RenderedPostCard: View {
                 if post.editedAt != nil {
                     EditedIndicator(post: post).padding(.horizontal, 8)
                 }
-                footer
-
-                // Who reposted it, under the original poster's row. The icon already says
+                // Who reposted it, above the original poster's row. The icon already says
                 // "repost", so it's just their name — and tapping it opens their profile.
                 if item.reason?.isRepost == true, settings.cardView.isFull, let by = item.reason?.by {
                     Button {
@@ -421,6 +421,7 @@ private struct RenderedPostCard: View {
                     .padding(.horizontal, 8)
                     .accessibilityLabel("Reposted by \(by.name)")
                 }
+                footer
             }
         }
         .padding(.bottom, settings.cardView == .artOnly ? 0 : 8)
@@ -436,7 +437,6 @@ private struct RenderedPostCard: View {
             }
         }
         .animation(.snappy(duration: 0.2), value: isLiked)
-        .animation(.easeOut(duration: 0.2), value: isRead)
     }
 
     // Art keeps the canvas separate from its controls so swiping an album
@@ -446,12 +446,11 @@ private struct RenderedPostCard: View {
             artIdentity
             if let media, !media.items.isEmpty {
                 artMedia(media)
-                artActions
                 artCaption(hasMedia: true)
             } else {
                 artCaption(hasMedia: false)
-                artActions
             }
+            artActions
             if (tracksRead || profileCard) && scheme == .dark {
                 Rectangle().fill(PostSurface.homeBackdrop).frame(height: 4).padding(.top, 12)
             } else {
@@ -487,7 +486,7 @@ private struct RenderedPostCard: View {
                 }
             }
             Spacer(minLength: 0)
-            PostHeaderActions(post: post)
+            WatchButton(post: post)
         }
         .buttonStyle(.plain)
         .padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 6)
@@ -625,6 +624,8 @@ private struct RenderedPostCard: View {
         VStack(alignment: .leading, spacing: 4) {
             listContext.padding(.leading, PostCardView.listAvatar + PostCardView.listAvatarGap)
             listContent
+            PostActionCluster(post: post, onReply: openComments, timeline: true)
+                .padding(.top, -4)
         }
         .padding(.horizontal, PostCardView.listHPad)
         .padding(.top, 8)
@@ -640,20 +641,6 @@ private struct RenderedPostCard: View {
                     listHeader
                     EditedIndicator(post: post)
                     WatchButton(post: post, timeline: true)
-                    Menu { PostContextMenu(post: post, compact: true) } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 17))
-                            .rotationEffect(.degrees(90))
-                            .frame(width: 36, height: 30)
-                            .contentShape(Rectangle())
-                            .padding(.vertical, -3)
-                    }
-                    .menuOrder(.fixed)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("More")
-                    .accessibilityHint("Actions on the post by @\(post.author.handle)")
-                    .accessibilityIdentifier("post-more")
                 }
                 .padding(.trailing, -12)
 
@@ -677,8 +664,6 @@ private struct RenderedPostCard: View {
                 } else if let external = post.embed?.external, media == nil, !PostMedia.isGifExternal(external.uri) {
                     ExternalLinkCard(external: external, sourcePost: post)
                 }
-                PostActionCluster(post: post, onReply: openComments, timeline: true, showsMore: false)
-                    .padding(.top, -4)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -687,18 +672,17 @@ private struct RenderedPostCard: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// Avatar with a thread line underneath when this post is a reply. The column runs the
-    /// full height of the row so a tap to the left of the media opens the post.
+    /// Only draw a connector to a visible child. The gutter remains tappable either way.
     private var listAvatarColumn: some View {
         VStack(spacing: 4) {
             FollowableAvatar(author: post.author, size: PostCardView.listAvatar) {
                 router.push(.profile(actor: post.author.did))
             }
 
-            // Band beside media / actions — tap opens the post, not the lightbox.
+            // Band beside media — tap opens the post, not the lightbox.
             Button(action: openPost) {
                 Group {
-                    if isReply {
+                    if hasReplyBelow {
                         Capsule()
                             .fill(.separator)
                             .frame(width: 2)
@@ -872,24 +856,20 @@ private struct RenderedPostCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("preview-author")
-            } else {
-                Spacer(minLength: 0)
             }
             // Where the like button used to be: which feed in the mix this post came from.
             if let feedSource {
                 FeedBadge(source: feedSource, size: 10)
             }
-            HStack(spacing: 0) {
-                SaveToBoardButton(post: post, compact: true)
-                Menu { PostContextMenu(post: post, grid: true) } label: {
-                    Image(systemName: "ellipsis")
-                        .rotationEffect(.degrees(90))
-                        .frame(width: 28, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("More")
+            SaveToBoardButton(post: post, compact: true)
+            if !settings.cardView.isFull { Spacer(minLength: 0) }
+            Menu { PostContextMenu(post: post, grid: true) } label: {
+                Image(systemName: "ellipsis")
+                    .rotationEffect(.degrees(90))
+                    .frame(width: 28, height: 32)
+                    .contentShape(Rectangle())
             }
-            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("More")
         }
         .padding(.leading, 8)
     }

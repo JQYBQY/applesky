@@ -133,7 +133,7 @@ struct CommunityFeed: View {
                                    perform(.topic(post.uri))
                                },
                                reply: { perform(.reply(post)) }, communityLabel: group?.handle) {
-                    PostHeaderActions(post: post, showWatch: false)
+                    PostMoreMenu(post: post) { PostContextMenu(post: post, compact: true) }
                 }
                 .listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
             }

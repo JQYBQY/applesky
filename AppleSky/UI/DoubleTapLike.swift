@@ -50,7 +50,7 @@ private struct DoubleTapLike: ViewModifier {
     }
 }
 
-/// Start feedback and the request at the first lift. No system double-tap
+/// Start the request at the first lift. No system double-tap
 /// recognizer in front of the open handler, and no navigation on a Like.
 @MainActor
 final class FeedTapDecision {
@@ -89,37 +89,23 @@ private struct FeedPostTap: ViewModifier {
     let open: () -> Void
     let like: (CGPoint) -> Void
     @State private var decision = FeedTapDecision()
-    @State private var pressed = false
     @Environment(SessionStore.self) private var session
     @Environment(\.scenePhase) private var phase
 
     func body(content: Content) -> some View {
         content
-            .overlay { Color.primary.opacity(pressed ? 0.07 : 0).allowsHitTesting(false) }
             .onTapGesture { point in
                 guard enabled, !UIAccessibility.isVoiceOverRunning else { open(); return }
-                decision.tap(at: point, open: {
-                    pressed = false
-                    open()
-                }, like: {
-                    pressed = false
-                    like(point)
-                }, anticipate: {
-                    pressed = true
+                decision.tap(at: point, open: { open() }, like: { like(point) }, anticipate: {
                     PostSeed.shared.anticipate(post.uri)
                 })
             }
-            .onDisappear { reset() }
-            .onChange(of: post.uri) { reset() }
-            .onChange(of: session.generation) { reset() }
-            .onChange(of: phase) { if phase != .active { reset() } }
+            .onDisappear { decision.cancel() }
+            .onChange(of: post.uri) { decision.cancel() }
+            .onChange(of: session.generation) { decision.cancel() }
+            .onChange(of: phase) { if phase != .active { decision.cancel() } }
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { open() }
-    }
-
-    private func reset() {
-        decision.cancel()
-        pressed = false
     }
 }
 

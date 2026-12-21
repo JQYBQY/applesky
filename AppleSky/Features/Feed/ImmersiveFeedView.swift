@@ -1235,7 +1235,7 @@ private struct ReelMoreMenu: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .rotationEffect(.degrees(90))
                 .foregroundStyle(.white)
                 .frame(width: 44, height: ReelControlLayout.actionHeight)

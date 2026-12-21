@@ -645,9 +645,14 @@ extension FeedViewPost {
         return FeedThreadContext(kind: kind, handle: parent?.author?.handle, parentURI: parentURI)
     }
 
+    /// A downward line promises the very next visible row replies to this one.
+    func hasDirectReply(_ next: FeedViewPost) -> Bool {
+        next.parentURI == post.uri
+    }
+
     /// Chronological feeds can show the child first. Siblings are separate conversations.
     func isConnected(to neighbor: FeedViewPost) -> Bool {
-        parentURI == neighbor.post.uri || neighbor.parentURI == post.uri
+        hasDirectReply(neighbor) || neighbor.hasDirectReply(self)
     }
 }
 

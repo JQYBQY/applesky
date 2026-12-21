@@ -137,6 +137,8 @@ struct MasonryColumns<Item: TimelineEntry, Cell: View>: View where Item.ID: Equa
                     ForEach(column.enumerated(), id: \.element.id) { index, item in
                         let separate = timeline && index > 0 && !item.feedEntry.isConnected(to: column[index - 1].feedEntry)
                         cell(item, colWidth)
+                            .environment(\.hasReplyBelow, timeline && index + 1 < column.count &&
+                                item.feedEntry.hasDirectReply(column[index + 1].feedEntry))
                             .padding(.top, separate ? Self.spacing : 0)
                             .onChange(of: preload.trigger(index: index, count: column.count, width: width,
                                                          layout: mode == .artOnly ? .photos : .cards,

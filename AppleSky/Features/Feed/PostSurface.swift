@@ -81,6 +81,7 @@ extension View {
 extension EnvironmentValues {
     /// Shared by all columns so a reply in another column can identify the root.
     @Entry var loadedThreadRoots: Set<String> = []
+    @Entry var hasReplyBelow = false
 }
 
 struct FeedThreadLabel: View {

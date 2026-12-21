@@ -14,34 +14,59 @@ struct QuotePostButton: View {
     }
 }
 
-struct PostHeaderActions<Actions: View>: View {
+struct PostMoreMenu<Actions: View>: View {
     let post: PostView
-    var showWatch = true
     var comment = false
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
-        HStack(spacing: 0) {
-            if showWatch { WatchButton(post: post) }
-            Menu(content: actions) {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 17, weight: .medium))
-                    .rotationEffect(.degrees(90))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .menuOrder(.fixed)
-            .accessibilityLabel("More")
-            .accessibilityHint("Actions on the post by @\(post.author.handle)")
-            .accessibilityIdentifier(comment ? "comment-more" : "post-more")
+        Menu(content: actions) {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .medium))
+                .rotationEffect(.degrees(90))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
+        .menuOrder(.fixed)
         .buttonStyle(.plain)
+        .accessibilityLabel("More")
+        .accessibilityHint("Actions on the post by @\(post.author.handle)")
+        .accessibilityIdentifier(comment ? "comment-more" : "post-more")
     }
 }
 
-extension PostHeaderActions where Actions == PostContextMenu {
-    init(post: PostView, showWatch: Bool = true) {
-        self.init(post: post, showWatch: showWatch) { PostContextMenu(post: post, compact: true) }
+/// Bound the glyph itself, including wide symbols such as Repost and the custom Share asset.
+/// Only the number compresses when the available width is tight.
+struct InlineActionLabel: View {
+    let system: String
+    let count: Int?
+    var side: CGFloat = 17
+    private var iconSize: CGFloat { system == "SharePlane" ? side + 3 : side }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image.actionIcon(system)
+                .resizable()
+                .scaledToFit()
+                .fontWeight(.medium)
+                // The SharePlane asset includes a small transparent inset.
+                .frame(width: iconSize, height: iconSize)
+            if let count {
+                Text(Self.total(count))
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                    .lineLimit(1)
+                    .allowsTightening(true)
+                    .minimumScaleFactor(0.45)
+            }
+        }
+    }
+
+    // Keep precision for small totals and leave the full count in the button's accessibility value.
+    static func total(_ count: Int) -> String {
+        if count < 1_000 { return String(count) }
+        if count < 100_000 { return compactCount(count) }
+        return count.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
     }
 }
 
@@ -61,7 +86,7 @@ struct PostActionCluster: View {
     var artFeed = false
     /// The single-column Home feed uses smaller glyphs without shrinking touch targets.
     var timeline = false
-    /// Omit More when the header already provides it.
+    /// Reels and comments supply their own trailing menus.
     var showsMore = true
     var comment = false
     var replyDisabled = false
@@ -83,8 +108,8 @@ struct PostActionCluster: View {
                     replyItem
                     repostMenu
                     shareItem
-                    Spacer(minLength: 0)
                     bookmarkItem
+                    moreItem
                 }
             } else if browserDock {
                 HStack(spacing: 0) {
@@ -144,19 +169,14 @@ struct PostActionCluster: View {
     }
 
     private var moreItem: some View {
-        Menu {
+        PostMoreMenu(post: post) {
             if let replyControls {
                 Button("Reply controls", systemImage: "bubble.left.and.exclamationmark.bubble.right",
                        action: replyControls)
             }
             PostContextMenu(post: post, compact: true, beforeLogin: beforeLogin)
-        } label: { itemLabel("ellipsis", count: nil) }
-        .menuOrder(.fixed)
-        .buttonStyle(.plain)
+        }
         .foregroundStyle(restingStyle)
-        .accessibilityLabel("More")
-        .accessibilityHint("Actions on the post by @\(post.author.handle)")
-        .accessibilityIdentifier("post-more")
     }
 
     private var likeItem: some View {
@@ -238,7 +258,7 @@ struct PostActionCluster: View {
     private func item(_ system: String, count: Int? = nil, tint: Color? = nil,
                       label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            itemLabel(system, count: count, tint: tint)
+            itemLabel(system, count: count)
         }
         .buttonStyle(.plain)
         .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? restingStyle)
@@ -247,83 +267,27 @@ struct PostActionCluster: View {
     }
 
     @ViewBuilder
-    private func itemLabel(_ system: String, count: Int?, tint: Color? = nil) -> some View {
+    private func itemLabel(_ system: String, count: Int?) -> some View {
         if artFeed {
-            HStack(spacing: 4) {
-                Image.actionIcon(system)
-                    .font(.system(size: 23))
-                    .fixedSize()
-                if let count, count > 0 {
-                    Text(compactCount(count))
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.65)
-                }
-            }
-            .padding(.horizontal, 4)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
+            InlineActionLabel(system: system, count: count == 0 ? nil : count, side: 19)
+                .frame(minWidth: 32, maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
         } else if browserDock {
             BrowserActionLabel(system: system, count: compactCount(count))
         } else if pills {
-            let icon = Image.actionIcon(system).font(.system(size: 19, weight: .medium))
-            Group {
-                if let count {
-                    let number = Text(count == 0 ? "0" : compactCount(count))
-                        .font(.caption.weight(.semibold).monospacedDigit()).lineLimit(1)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 4) { icon; number }.fixedSize()
-                        VStack(spacing: 1) { icon; number.minimumScaleFactor(0.65) }
-                    }
-                } else { icon }
-            }
-            .shadow(color: .black.opacity(0.55), radius: 2)
-            .padding(.horizontal, 5)
-            .frame(minWidth: 44, maxWidth: count == nil ? 44 : .infinity)
-            .frame(height: ReelControlLayout.actionHeight)
-            .background(.white.opacity(0.16), in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
-            .contentShape(Rectangle())
+            InlineActionLabel(system: system, count: count)
+                .shadow(color: .black.opacity(0.55), radius: 2)
+                .padding(.horizontal, 3)
+                .frame(minWidth: 44, maxWidth: count == nil ? 44 : .infinity)
+                .frame(height: ReelControlLayout.actionHeight)
+                .background(.white.opacity(0.16), in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
+                .contentShape(Rectangle())
         } else {
-            actionContents(system, count: count, tint: tint)
+            let side: CGFloat = timeline || comment ? 17 : 19
+            InlineActionLabel(system: system, count: count == 0 ? nil : count, side: side)
                 .frame(minWidth: 32, maxWidth: count == nil ? 44 : .infinity, minHeight: 44)
                 .contentShape(Rectangle())
-        }
-    }
-
-    /// Keep the icon full size. On narrow screens and deep replies, move the count
-    /// underneath instead of truncating a number or shrinking the entire button.
-    @ViewBuilder
-    private func actionContents(_ system: String, count: Int?, tint: Color?) -> some View {
-        let small = timeline || comment
-        let side: CGFloat = small ? 20 : 24
-        let pointSize: CGFloat = small ? 17 : (compact ? 20 : 22)
-        // SharePlane has a 22 pt canvas with about 19 pt of visible ink.
-        // SF Symbols otherwise draw the bookmark taller at the same font size.
-        let icon = Group {
-            if !small && !compact && (system == "bookmark" || system == "bookmark.fill") {
-                Image(systemName: system).resizable().scaledToFit().frame(height: 19)
-            } else {
-                Image.actionIcon(system)
-            }
-        }
-            .font(.system(size: pointSize, weight: small ? .regular : .medium))
-            .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? restingStyle)
-            .rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
-            .frame(width: side, height: side)
-        if let count, count > 0 {
-            let number = Text(compactCount(count))
-                .font((small ? Font.caption2 : Font.caption).weight(.semibold).monospacedDigit())
-                .lineLimit(1)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 3) { icon; number }.fixedSize()
-                VStack(spacing: 0) {
-                    icon
-                    number.minimumScaleFactor(0.65)
-                }
-            }
-        } else {
-            icon
         }
     }
 }

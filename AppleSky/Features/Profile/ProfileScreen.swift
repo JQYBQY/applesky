@@ -1444,6 +1444,8 @@ private struct ProfileCards<Placeholder: View>: View, Equatable {
                     LazyVStack(spacing: 0) {
                         ForEach(visible.enumerated(), id: \.element.id) { index, row in
                             ProfilePostRow(item: row.item)
+                                .environment(\.hasReplyBelow, index + 1 < visible.count &&
+                                    row.item.hasDirectReply(visible[index + 1].item))
                                 .onChange(of: preload.trigger(index: index, count: visible.count, width: 420,
                                                              layout: .profile, enabled: !preview), initial: true) { _, trigger in
                                     preload.update(trigger) { visible[$0].item.post }

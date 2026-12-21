@@ -23,7 +23,7 @@ struct ProfilePostRow: View {
     private var displayedText: String { post.displayText(textOnly: settings.textOnly) }
     private var blurred: Bool { settings.nsfw == .blurred && ContentLabels.isNsfw(post) && !revealed }
     @Environment(\.loadedThreadRoots) private var threadRoots
-    private var isReply: Bool { item.reply?.parent != nil || post.record?.reply != nil }
+    @Environment(\.hasReplyBelow) private var hasReplyBelow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -31,6 +31,14 @@ struct ProfilePostRow: View {
                 context.padding(.leading, 54)
             }
             row
+            if notification == nil {
+                PostActionCluster(post: post, onReply: toggleReply, compact: true)
+            }
+            if notification == nil, replying {
+                QuickReplyBar(post: post) {
+                    withAnimation(.snappy(duration: 0.2)) { replying = false }
+                }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
@@ -58,7 +66,7 @@ struct ProfilePostRow: View {
                     Text(notification.compactTime).lineLimit(1).minimumScaleFactor(0.7)
                         .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                } else if isReply {
+                } else if hasReplyBelow {
                     Capsule()
                         .fill(.separator)
                         .frame(width: 2)
@@ -93,14 +101,6 @@ struct ProfilePostRow: View {
                     ExternalLinkCard(external: external, sourcePost: post)
                 }
                 if item.reason?.isRepost != true { EarlierPostLink(post: post, compact: true) }
-                if notification == nil {
-                    PostActionCluster(post: post, onReply: toggleReply, compact: true)
-                }
-                if notification == nil, replying {
-                    QuickReplyBar(post: post) {
-                        withAnimation(.snappy(duration: 0.2)) { replying = false }
-                    }
-                }
             }
         }
     }

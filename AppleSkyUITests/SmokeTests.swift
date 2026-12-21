@@ -505,7 +505,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.textFields["Email or handle"].waitForExistence(timeout: 8))
     }
 
-    func testTimelineMoreIsBesideWatchAndOpensPostActions() throws {
+    func testTimelineMoreEndsTheActionRowAndOpensPostActions() throws {
         app.buttons["Home"].firstMatch.tap()
         let eye = app.buttons["View settings"].firstMatch
         XCTAssertTrue(eye.waitForExistence(timeout: 15))
@@ -520,8 +520,11 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(avatar.waitForExistence(timeout: 5))
         XCTAssertEqual(avatar.frame.height, 44, accuracy: 1)
         XCTAssertLessThan(watch.frame.midY - avatar.frame.minY, 18)
-        XCTAssertEqual(more.frame.midY, watch.frame.midY, accuracy: 2)
-        XCTAssertGreaterThanOrEqual(more.frame.minX, watch.frame.maxX)
+        let share = app.buttons["Share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(more.frame.midY, watch.frame.midY)
+        XCTAssertEqual(more.frame.midY, share.frame.midY, accuracy: 2)
+        XCTAssertGreaterThan(more.frame.midX, share.frame.midX)
         more.tap()
         XCTAssertTrue(app.buttons["Post tools"].firstMatch.waitForExistence(timeout: 5))
     }
@@ -603,8 +606,11 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(watch.waitForExistence(timeout: 5))
         let more = app.buttons["post-more"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 5))
-        XCTAssertEqual(more.frame.midY, watch.frame.midY, accuracy: 2)
-        XCTAssertGreaterThanOrEqual(more.frame.minX, watch.frame.maxX)
+        let share = app.buttons["Share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(more.frame.midY, watch.frame.midY)
+        XCTAssertEqual(more.frame.midY, share.frame.midY, accuracy: 2)
+        XCTAssertGreaterThan(more.frame.midX, share.frame.midX)
         let picture = app.descendants(matching: .any).matching(identifier: "art-media").firstMatch
         XCTAssertTrue(picture.waitForExistence(timeout: 30))
         XCTAssertEqual(picture.frame.width, app.frame.width, accuracy: 2)
@@ -765,11 +771,12 @@ final class SmokeTests: XCTestCase {
         }
         let reply = app.buttons["Reply"].firstMatch.frame
         let save = app.buttons["Save to board"].firstMatch.frame
-        XCTAssertGreaterThan(reply.width, save.width)
+        XCTAssertGreaterThanOrEqual(reply.width + 1, save.width)
         XCTAssertEqual(reply.width, app.buttons["Like"].firstMatch.frame.width, accuracy: 1)
         XCTAssertEqual(reply.width, app.buttons["Repost"].firstMatch.frame.width, accuracy: 1)
-        XCTAssertEqual(save.height, save.width, accuracy: 1)
-        XCTAssertEqual(save.width, app.buttons["Share"].firstMatch.frame.width, accuracy: 1)
+        XCTAssertEqual(save.height, 44, accuracy: 1)
+        XCTAssertEqual(save.midY, reply.midY, accuracy: 1)
+        XCTAssertEqual(app.buttons["Share"].firstMatch.frame.width, 44, accuracy: 1)
         XCTAssertTrue(app.buttons["Home"].firstMatch.exists, "The tab bar should stay put")
 
         close.tap()

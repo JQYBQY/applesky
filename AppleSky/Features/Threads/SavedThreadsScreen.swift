@@ -157,7 +157,7 @@ struct SavedThreadRow<Options: View>: View {
                             .buttonStyle(.borderless)
                     }
                 }
-                .font(.subheadline.weight(.medium)).padding(.leading, 16).padding(.trailing, 132).frame(minHeight: 44)
+                .font(.subheadline.weight(.medium)).padding(.leading, 16).padding(.trailing, 88).frame(minHeight: 44)
             }
             VStack(alignment: .leading, spacing: 14) {
                 if !preview.title.isEmpty || pinned || unread {
@@ -177,7 +177,7 @@ struct SavedThreadRow<Options: View>: View {
                                 .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .padding(.leading, 16).padding(.trailing, hasContext ? 16 : 132)
+                    .padding(.leading, 16).padding(.trailing, hasContext ? 16 : 88)
                 }
                 if !preview.excerpt.isEmpty {
                     Text(verbatim: preview.excerpt)
@@ -210,7 +210,6 @@ struct SavedThreadRow<Options: View>: View {
                 metadata.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .forumTopicTaps(open: openTopic, upvote: upvote)
                 HStack(spacing: 0) {
-                    if size >= .xxLarge { Spacer() }
                     if discover {
                         ForumVotes(post: post, watch: watch, ballot: ballot, beforeVote: beforeVote,
                                    upvoteRequest: upvoteRequest)
@@ -240,8 +239,10 @@ struct SavedThreadRow<Options: View>: View {
                     .accessibilityValue("\(thread.replyCount) replies")
                     .accessibilityHint("Reply to the original post")
                     .accessibilityIdentifier("forum-reply")
+                    if size >= .xxLarge { Spacer(minLength: 0) }
+                    options()
                 }
-                .font(.system(size: 19))
+                .font(.system(size: 17))
                 .buttonStyle(.plain)
                 .layoutPriority(1)
             }
@@ -249,12 +250,9 @@ struct SavedThreadRow<Options: View>: View {
             Rectangle().fill(Color(white: scheme == .dark ? 0.105 : 0.94)).frame(height: 8)
         }
         .overlay(alignment: .topTrailing) {
-            HStack(spacing: 0) {
-                WatchButton(post: post, labeled: true)
-                options()
-            }
-            .background { if mediaFirst { Capsule().fill(.regularMaterial) } }
-            .padding(.trailing, 6).padding(.top, mediaFirst ? 6 : 2)
+            WatchButton(post: post, labeled: true)
+                .background { if mediaFirst { Capsule().fill(.regularMaterial) } }
+                .padding(.trailing, 6).padding(.top, mediaFirst ? 6 : 2)
         }
         .onChange(of: settings.nsfw) { revealedCID = nil }
     }

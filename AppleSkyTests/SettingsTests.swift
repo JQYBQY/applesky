@@ -160,11 +160,16 @@ struct SettingsTests {
         let parent = FeedViewPost(post: sample("root"))
         let child = FeedViewPost(post: sample("child", parent: "root"))
         let sibling = FeedViewPost(post: sample("sibling", parent: "root"))
+        #expect(parent.hasDirectReply(child))
+        #expect(!child.hasDirectReply(parent))
+        #expect(!child.hasDirectReply(sibling))
+        #expect(!child.hasDirectReply(FeedViewPost(post: sample("other"))))
         #expect(parent.isConnected(to: child))
         #expect(child.isConnected(to: parent))
         #expect(!child.isConnected(to: sibling))
         #expect(!parent.isConnected(to: FeedViewPost(post: sample("other"))))
         let snapshot = FeedViewPost(post: sample("snapshot"), reply: FeedReplyRef(parent: ThreadPostBox(uri: "root")))
+        #expect(parent.hasDirectReply(snapshot))
         #expect(snapshot.isConnected(to: parent))
     }
 

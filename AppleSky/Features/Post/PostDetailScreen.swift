@@ -949,7 +949,7 @@ struct MainPostView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    PostHeaderActions(post: post, showWatch: showWatch)
+                    WatchButton(post: post)
                 }
             }
 
@@ -963,9 +963,7 @@ struct MainPostView: View {
             }
 
             if let focusReply {
-                // Embedded drawers already have More in the author row.
-                PostActionCluster(post: post, onReply: focusReply, showsMore: !showWatch,
-                                  replyControls: replyControls)
+                PostActionCluster(post: post, onReply: focusReply, replyControls: replyControls)
                     .transition(.identity)
             }
         }
@@ -1165,9 +1163,12 @@ struct CompactPostRow: View {
             .contextMenu { actions }
 
             // Keep action taps out of the open-post and double-tap gesture area.
-            // Reclaim the avatar gutter as a thread gets deeper.
-            PostActionCluster(post: post, onReply: reply, compact: true, showsMore: false, comment: true)
-                .padding(.leading, max(0, 42 - CGFloat(indent) * 16))
+            // Use the avatar gutter for actions and keep the reply-specific menu last.
+            HStack(spacing: 0) {
+                PostActionCluster(post: post, onReply: reply, compact: true, showsMore: false, comment: true)
+                PostMoreMenu(post: post, comment: true) { actions }
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.top, 8)
         .padding(.bottom, 4)
@@ -1223,7 +1224,7 @@ struct CompactPostRow: View {
             }
             Spacer(minLength: 0)
             EditedIndicator(post: post)
-            PostHeaderActions(post: post, comment: true) { actions }
+            WatchButton(post: post)
         }
     }
 

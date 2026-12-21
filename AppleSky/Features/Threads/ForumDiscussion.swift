@@ -403,7 +403,7 @@ private struct ForumMessage: View {
                         Image(systemName: "text.badge.plus").frame(width: 36, height: 36)
                     }.accessibilityLabel("Add to thread highlights")
                 }
-                PostHeaderActions(post: post)
+                WatchButton(post: post)
             }
             .font(.caption.monospacedDigit())
             .padding(.horizontal, 8)
@@ -423,7 +423,7 @@ private struct ForumMessage: View {
                 contents
             }
             PostActionCluster(post: post, onReply: { router.compose(replyingTo: post, forum: true) },
-                              compact: true, showsMore: false, comment: true, replyDisabled: repliesClosed)
+                              compact: true, comment: true, replyDisabled: repliesClosed)
                 .padding(.horizontal, 6)
                 .padding(.bottom, 4)
         }

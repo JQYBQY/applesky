@@ -3,6 +3,27 @@ import Testing
 @testable import AppleSky
 
 struct PostSurfaceTests {
+    @MainActor @Test func reelCountsStayBesideTheirIcons() {
+        #expect(InlineActionLabel.total(0) == "0")
+        #expect(InlineActionLabel.total(129) == "129")
+        for width: CGFloat in [320, 375, 390, 430] {
+            // Subtract the row margins, Share and More, the five gaps and each capsule's padding.
+            let available = (width - 28 - 2 * 44 - 5 * 5) / 4 - 6
+            for type in [DynamicTypeSize.large, .accessibility3] {
+                for (symbol, count) in [("bubble.left", 16), ("arrow.2.squarepath", 129),
+                                        ("heart", 495), ("bookmark", 40), ("heart.fill", 999_900)] {
+                    let label = InlineActionLabel(system: symbol, count: count).dynamicTypeSize(type)
+                    let renderer = ImageRenderer(content: label)
+                    renderer.proposedSize = ProposedViewSize(width: available, height: nil)
+                    var size = CGSize.zero
+                    renderer.render { measured, _ in size = measured }
+                    #expect(size.height >= 17 && size.height <= 22)
+                    #expect(size.width > 20 && size.width <= available + 1)
+                }
+            }
+        }
+    }
+
     @MainActor @Test func emptyReplyDrawsItsQuoteInRegularAndTextOnlyThreads() throws {
         let suite = "quote-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
