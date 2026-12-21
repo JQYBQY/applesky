@@ -42,6 +42,7 @@ private struct ResolvedProfilePostRow: View {
             row
             if notification == nil {
                 PostActionCluster(post: post, onReply: toggleReply, compact: true)
+                    .padding(.trailing, -10)
             }
             if notification == nil, replying {
                 QuickReplyBar(post: post) {

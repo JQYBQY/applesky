@@ -140,6 +140,29 @@ import Testing
         #expect(index.earlier(than: later).first?.earlier.uri == b.uri)
     }
 
+    @Test func multilineCaptionsNormalizeOnlyWhitespace() {
+        for gap in ["  ", "\t", "\r\n", "\u{b}", "\u{c}", "\u{2003}"] {
+            let caption = gap + phrase.replacingOccurrences(of: " ", with: gap) + gap + "#tag" + gap
+            #expect(MatchKey.keys(post("a", 1, text: caption)) == [.text(phrase + " #tag")])
+            let short = String(repeating: "x", count: 31) + gap + "@somebody" + gap + "https://host.test"
+            #expect(MatchKey.keys(post("b", 1, text: short)).isEmpty)
+        }
+    }
+
+    @Test func repeatedMountsAndEvictionsKeepCorrectMatches() {
+        let index = PostMatchIndex(limit: 3)
+        for i in 0..<20 {
+            let row = post(String(i), 1, text: phrase)
+            index.remember(row)
+            index.remember(row)
+        }
+        #expect(index.recent.map(\.cid) == ["19", "18", "17"])
+        var revised = post("17", 1, text: "short")
+        revised.cid = "updated"
+        index.remember(revised)
+        #expect(index.earlier(than: post("end", 2, text: phrase)).first?.earlier.cid == "18")
+    }
+
     @Test func changingAccountDropsHistory() {
         let store = InteractionStore()
         store.matches.remember(post("a", 1, text: phrase))

@@ -964,6 +964,7 @@ struct MainPostView: View {
 
             if let focusReply {
                 PostActionCluster(post: post, onReply: focusReply, replyControls: replyControls)
+                    .padding(.trailing, -8)
                     .transition(.identity)
             }
         }
@@ -1184,6 +1185,7 @@ struct CompactPostRow: View {
                 PostMoreMenu(post: post, comment: true) { actions }
                     .foregroundStyle(.secondary)
             }
+            .padding(.trailing, -8)
         }
         .padding(.top, 8)
         .padding(.bottom, 4)

@@ -121,16 +121,27 @@ struct PostActionCluster: View {
 
     private func actionRow(_ state: InteractionStore.ActionState) -> some View {
         HStack(spacing: 0) {
-            HStack(spacing: pills ? 5 : 0) {
-                likeItem(state)
-                repostMenu(state)
-                replyItem
-                shareItem
-            }
-            Spacer(minLength: pills ? 5 : 0)
+            Spacer(minLength: 0).frame(maxWidth: 8).layoutPriority(gapPriority)
+            likeItem(state)
+            actionGap
+            repostMenu(state)
+            actionGap
+            replyItem
+            actionGap
+            shareItem
+            Spacer(minLength: pills ? 4 : 0).layoutPriority(gapPriority)
             bookmarkItem
             if showsMore { moreItem }
         }
+    }
+
+    // The browser uses ViewThatFits to drop a count when space runs out.
+    // Let it choose that variant before assigning extra space to the gaps.
+    private var gapPriority: Double { browserDock ? -1 : 0 }
+
+    // Give the first four actions breathing room, yielding to counts on narrow screens.
+    private var actionGap: some View {
+        Spacer(minLength: pills ? 4 : 0).frame(maxWidth: pills ? 12 : 16).layoutPriority(gapPriority)
     }
 
     // MARK: Controls
@@ -250,7 +261,7 @@ struct PostActionCluster: View {
         } else if pills {
             InlineActionLabel(system: system, count: count)
                 .shadow(color: .black.opacity(0.55), radius: 2)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 3)
                 .frame(minWidth: 44)
                 .frame(height: ReelControlLayout.actionHeight)
                 .background(.white.opacity(0.16), in: Capsule())

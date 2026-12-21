@@ -337,7 +337,7 @@ private struct BrowserDrawer: View {
         VStack(spacing: 0) {
             if let post = request.post {
                 PostActionCluster(post: post, onReply: expand, browserDock: true)
-                    .padding(.horizontal, 8)
+                    .padding(.leading, 8)
                     .padding(.bottom, 4)
             } else {
                 Button(action: { minimized.toggle() }) {

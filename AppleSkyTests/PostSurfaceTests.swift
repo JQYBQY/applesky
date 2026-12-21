@@ -46,7 +46,7 @@ struct PostSurfaceTests {
         let author = ProfileViewBasic(did: "did:plc:test", handle: "author.test")
         let session = SessionStore()
         let router = Router()
-        for count in [0, 999_900] {
+        for count in [0, 129, 9_999, 999_900] {
             let post = PostView(uri: "at://did:plc:test/app.bsky.feed.post/a", cid: "a", author: author,
                                 replyCount: count, repostCount: count, likeCount: count, bookmarkCount: count)
             let rows = [
@@ -76,6 +76,30 @@ struct PostSurfaceTests {
                 }
             }
         }
+    }
+
+    @MainActor @Test func timelineActionsUseAvailableSpaceBeforeBookmark() throws {
+        let author = ProfileViewBasic(did: "did:plc:test", handle: "author.test")
+        let post = PostView(uri: "at://did:plc:test/app.bsky.feed.post/a", cid: "a", author: author)
+        let row = PostActionCluster(post: post, onReply: {}, timeline: true)
+            .frame(width: 368).environment(SessionStore()).environment(Router())
+        let image = try #require(ImageRenderer(content: row).cgImage)
+        var pixels = [UInt8](repeating: 0, count: 4 * image.width * image.height)
+        pixels.withUnsafeMutableBytes { bytes in
+            let ctx = CGContext(data: bytes.baseAddress, width: image.width, height: image.height,
+                                bitsPerComponent: 8, bytesPerRow: 4 * image.width, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            ctx?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        func painted(_ x: Int) -> Bool {
+            stride(from: x * 4 + 3, to: pixels.count, by: image.width * 4).contains { pixels[$0] > 32 }
+        }
+        // With a 390pt screen, 16pt leading and 6pt trailing margins, the
+        // heart, reply and bookmark centers should be around 30, 150 and 302.
+        #expect((19...24).contains(where: painted))
+        #expect((144...156).contains(where: painted))
+        #expect((296...308).contains(where: painted))
+        #expect(!(236...270).contains(where: painted))
     }
 
     @MainActor @Test func gridRendersBothSidesAfterFullWidthLayouts() throws {

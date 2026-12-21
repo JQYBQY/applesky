@@ -167,12 +167,22 @@ final class InteractionStore {
         return post.viewer?.like
     }
 
-    func likeCount(for post: PostView) -> Int {
-        let change = self[post.uri]
-        let pending = pendingLikes[post.uri]?.adding
-        return Self.count(post.likeCount, viewer: post.viewer?.like, pending: pending,
-                          value: change?.likeUri ?? confirmed[post.uri]?.like)
+    struct LikeState {
+        let liked: Bool
+        let likes: Int
     }
+
+    // Grid cards only show likes. A pending repost should not redraw their media.
+    func likeState(for post: PostView) -> LikeState {
+        let key = post.uri
+        let value = overrides[key]?.likeUri ?? confirmed[key]?.like
+        let pending = pendingLikes[key]?.adding
+        let viewer = post.viewer?.like
+        return LikeState(liked: pending == nil && (value ?? viewer) != nil,
+                         likes: Self.count(post.likeCount, viewer: viewer, pending: pending, value: value))
+    }
+
+    func likeCount(for post: PostView) -> Int { likeState(for: post).likes }
 
     func repostUri(for post: PostView) -> String? {
         if pendingReposts[post.uri] != nil { return nil }

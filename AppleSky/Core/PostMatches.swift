@@ -29,10 +29,11 @@ enum MatchKey: Hashable {
         return keys
     }
 
-    /// Single-spaced ASCII needs no normalization. Count only prose, keeping
-    /// the complete caption (including tags and URLs) for the actual match.
-    /// Fall back to Character for Unicode and irregular whitespace.
-    private static func plainCaptionQualifies(_ text: String) -> Bool? {
+    /// Count prose in ASCII captions without splitting every line into words.
+    /// Only normalize whitespace if this caption will actually enter the index.
+    /// Return false for Unicode so Character determines its word boundaries.
+    private static func appendPlainCaption(_ text: String, to keys: inout [Self]) -> Bool {
+        var normalize = false
         var letters = 0
         var wordLetters = 0
         var space = true
@@ -42,8 +43,8 @@ enum MatchKey: Hashable {
         for byte in text.utf8 {
             switch byte {
             case 65...90, 97...122: wordLetters += 1
-            case 32:
-                if space { return nil }
+            case 9...13, 32:
+                if space || byte != 32 { normalize = true }
                 if !excluded { letters += wordLetters }
                 wordLetters = 0
                 excluded = false
@@ -51,15 +52,29 @@ enum MatchKey: Hashable {
                 if space { excluded = true }
             case UInt8(ascii: "/"):
                 if beforePrevious == UInt8(ascii: ":") && previous == UInt8(ascii: "/") { excluded = true }
-            case 0...31, 127...255: return nil
+            case 0...8, 14...31, 127...255: return false
             default: break
             }
-            space = byte == 32
+            space = byte == 32 || (9...13).contains(byte)
             beforePrevious = previous
             previous = byte
         }
         if !excluded { letters += wordLetters }
-        return space ? nil : letters >= 32
+        guard letters >= 32 else { return true }
+        if normalize || space {
+            var bytes = [UInt8]()
+            bytes.reserveCapacity(text.utf8.count)
+            for byte in text.utf8 {
+                if byte == 32 || (9...13).contains(byte) {
+                    if !bytes.isEmpty && bytes.last != 32 { bytes.append(32) }
+                } else { bytes.append(byte) }
+            }
+            if bytes.last == 32 { bytes.removeLast() }
+            keys.append(.text(String(decoding: bytes, as: UTF8.self)))
+        } else {
+            keys.append(.text(text))
+        }
+        return true
     }
 
     static func keys(_ post: PostView) -> [Self] {
@@ -67,10 +82,7 @@ enum MatchKey: Hashable {
         // A shorter string cannot contain 32 letters, even in UTF-8.
         let text = post.text
         guard text.utf8.count >= 32 else { return keys }
-        if let qualifies = plainCaptionQualifies(text) {
-            if qualifies { keys.append(.text(text)) }
-            return keys
-        }
+        if appendPlainCaption(text, to: &keys) { return keys }
         let words = text.split(whereSeparator: \.isWhitespace)
         var letters = 0
         prose: for word in words where !word.hasPrefix("#") && !word.hasPrefix("@") && !(word.utf8.contains(UInt8(ascii: ":")) && word.contains("://")) {
@@ -159,7 +171,8 @@ final class PostMatchIndex {
     // observes one bucket, without registering every matching URI separately.
     private let byKey = PostLookup<MatchKey, [String: Entry]>()
     private let entries = PostLookup<String, Entry>()
-    private var order: [String] = []
+    // Sliding the head is constant time. Periodically release the old prefix.
+    private var order: ArraySlice<String> = []
 
     init(limit: Int = 500) { self.limit = max(1, limit) }
 
@@ -184,18 +197,23 @@ final class PostMatchIndex {
             exclude(author: post.author.did)
             return
         }
+        // Page reconciliation usually indexed this exact immutable snapshot
+        // before SwiftUI mounted the card. No observed lookup is needed to write.
+        let old = entries.storage[post.uri]
+        if let old, old.post.sharesStorage(with: post), !InteractionStore.shared.isHidden(post.uri) { return }
         if !eligible(post) {
             remove(post.uri)
             return
         }
-        let old = entries[post.uri]
         let unchanged = old?.post.cid == post.cid && old?.post.author.handle == post.author.handle
         if unchanged && old?.post.indexedAt == post.indexedAt { return }
-        guard let date = post.indexedAt.flatMap(parseISODate) else { remove(post.uri); return }
+        let keys = unchanged ? old?.keys ?? [] : MatchKey.keys(post)
+        guard !keys.isEmpty, let date = post.indexedAt.flatMap(parseISODate) else {
+            if old != nil { remove(post.uri) }
+            return
+        }
         if unchanged && old?.time == date { return }
-        remove(post.uri)
-        let keys = MatchKey.keys(post)
-        guard !keys.isEmpty else { return }
+        if old != nil { remove(post.uri) }
         let entry = Entry(post: post, time: date, keys: keys)
         entries[post.uri] = entry
         order.append(post.uri)
@@ -209,10 +227,12 @@ final class PostMatchIndex {
     }
 
     func remove(_ uri: String) {
-        guard let old = entries[uri] else { return }
+        guard let old = entries.storage[uri] else { return }
         entries[uri] = nil
-        if order.first == uri { order.removeFirst() }
-        else { order.removeAll { $0 == uri } }
+        if order.first == uri {
+            order.removeFirst()
+            if order.startIndex >= limit { order = ArraySlice(Array(order)) }
+        } else { order.removeAll { $0 == uri } }
         for key in old.keys {
             byKey.update(key) { members in
                 members?[uri] = nil
@@ -224,10 +244,11 @@ final class PostMatchIndex {
     func earlier(than post: PostView, firstOnly: Bool = false) -> [EarlierMatch] {
         guard eligible(post) else { return [] }
         let cached = entries[post.uri].flatMap { $0.post.cid == post.cid && $0.post.indexedAt == post.indexedAt ? $0 : nil }
-        guard let date = cached?.time ?? post.indexedAt.flatMap(parseISODate) else { return [] }
+        let keys = cached?.keys ?? MatchKey.keys(post)
+        guard !keys.isEmpty, let date = cached?.time ?? post.indexedAt.flatMap(parseISODate) else { return [] }
         var seen = Set<String>()
         var results: [EarlierMatch] = []
-        for key in cached?.keys ?? MatchKey.keys(post) {
+        for key in keys {
             guard let candidates = byKey[key] else { continue }
             var earliest: Entry?
             for (uri, candidate) in candidates where uri != post.uri && candidate.time < date {

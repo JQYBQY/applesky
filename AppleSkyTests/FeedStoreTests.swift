@@ -784,6 +784,8 @@ struct InteractionStoreTests {
         let post = makePost(uri: "double")
         await store.changeReaction(.like, post: post, addOnly: true) { _ in
             #expect(store.actionState(for: post).likes == 1)
+            #expect(store.likeState(for: post).liked == (store.likeUri(for: post) != nil))
+            #expect(store.likeState(for: post).likes == 1)
             await store.changeReaction(.like, post: post, addOnly: true) { _ in
                 Issue.record("A pending like should not start a second write")
                 return nil
@@ -860,6 +862,7 @@ struct InteractionStoreTests {
         for card in [home, detail] {
             let state = store.actionState(for: card)
             #expect(state.liked && state.likes == 11)
+            #expect(store.likeState(for: card).liked)
             #expect(state.reposted && state.reposts == 5)
             #expect(store.likeUri(for: card) == "like")
             #expect(store.likeCount(for: card) == 11)
@@ -874,6 +877,7 @@ struct InteractionStoreTests {
         #expect(store.repostCount(for: detail) == 4)
         let removed = store.actionState(for: detail)
         #expect(!removed.liked && removed.likes == 10)
+        #expect(!store.likeState(for: detail).liked)
         #expect(!removed.reposted && removed.reposts == 4)
         store.reset()
         #expect(store.likeUri(for: detail) == "like")

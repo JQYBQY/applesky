@@ -424,7 +424,7 @@ private struct ForumMessage: View {
             }
             PostActionCluster(post: post, onReply: { router.compose(replyingTo: post, forum: true) },
                               compact: true, comment: true, replyDisabled: repliesClosed)
-                .padding(.horizontal, 6)
+                .padding(.leading, 6)
                 .padding(.bottom, 4)
         }
         .background(Color(uiColor: .secondarySystemGroupedBackground))

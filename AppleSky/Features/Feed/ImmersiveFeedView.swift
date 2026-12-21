@@ -623,7 +623,9 @@ private struct ImmersivePostPage: View {
                         }
                         authorRow
                         caption(hasMedia: media != nil, video: hasVideoControls)
-                        actionBar.padding(.top, hasVideoControls ? ReelControlLayout.trackSpace : 0)
+                        actionBar
+                            .padding(.top, hasVideoControls ? ReelControlLayout.trackSpace : 0)
+                            .padding(.trailing, -8)
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, overlayBottom)

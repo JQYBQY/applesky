@@ -176,8 +176,6 @@ private struct RenderedPostCard: View {
     private var isNsfw: Bool { ContentLabels.isNsfw(post) }
     private var blurred: Bool { settings.nsfw == .blurred && isNsfw && !revealed }
     private var quoted: EmbedRecordView? { post.embed?.quotedRecord }
-    /// Liked posts wear a pink outline instead of carrying a heart button.
-    private var isLiked: Bool { interactions.likeUri(for: post) != nil }
     @Environment(\.colorScheme) private var scheme
     /// Never apply opacity to an entire card, including its media and controls.
     private var cardFill: PostSurface {
@@ -217,7 +215,7 @@ private struct RenderedPostCard: View {
     @Environment(\.hasReplyBelow) private var hasReplyBelow
 
     /// What VoiceOver reads for the whole card, in the order a sighted reader takes it in.
-    private var accessibilitySummary: String {
+    private func accessibilitySummary(_ state: InteractionStore.LikeState, thread: FeedThreadContext?) -> String {
         let post = self.post
         var parts: [String] = []
         if item.reason?.isRepost == true, let by = item.reason?.by { parts.append("Reposted by \(by.name)") }
@@ -228,11 +226,11 @@ private struct RenderedPostCard: View {
         if let source = PostMedia.source(post.embed) {
             parts.append(source.accessibilityDescription)
         }
-        let likes = interactions.likeCount(for: post)
+        let likes = state.likes
         if likes > 0 { parts.append("\(likes) likes") }
         if let replies = post.replyCount, replies > 0 { parts.append("\(replies) replies") }
         if let feedSource { parts.append("From \(feedSource.label)") }
-        if isLiked { parts.append("Liked") }
+        if state.liked { parts.append("Liked") }
         if isRead { parts.append("Read") }
         return parts.joined(separator: ". ")
     }
@@ -273,19 +271,23 @@ private struct RenderedPostCard: View {
                 } else if usesListLayout {
                     listRow
                 } else {
+                    // One reaction snapshot for the border, animation and VoiceOver.
+                    let state = interactions.likeState(for: post)
+                    let thread = self.thread
+                    let label = cardLabel(isLiked: state.liked, thread: thread)
                     Group {
                         if let cardNamespace {
-                            cardLabel.matchedTransitionSource(id: zoomFrame.cardID, in: cardNamespace) { source in
+                            label.matchedTransitionSource(id: zoomFrame.cardID, in: cardNamespace) { source in
                                 source.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
-                        } else { cardLabel }
+                        } else { label }
                     }
                         .contentShape(Rectangle())
                         .feedPostTap(post, enabled: !blurred, open: openPost)
                         .accessibilityIdentifier("feed-card")
                         .accessibilityElement(children: .contain)
                         .accessibilityAction(named: "Open post", openPost)
-                        .accessibilityLabel(accessibilitySummary)
+                        .accessibilityLabel(accessibilitySummary(state, thread: thread))
                         .accessibilityHint("Opens the post")
                         .accessibilityAddTraits(.isButton)
                         .contextMenu { PostContextMenu(post: post, grid: true) }
@@ -336,7 +338,7 @@ private struct RenderedPostCard: View {
     }
 
     /// Masonry card: picture first, rounded chrome, author tucked under the media.
-    private var cardLabel: some View {
+    private func cardLabel(isLiked: Bool, thread: FeedThreadContext?) -> some View {
         let media = self.media
         return VStack(alignment: .leading, spacing: 6) {
             if let media {
@@ -542,7 +544,7 @@ private struct RenderedPostCard: View {
 
     private var artActions: some View {
         PostActionCluster(post: post, onReply: openComments, artFeed: true)
-            .padding(.horizontal, 8)
+            .padding(.leading, 8)
     }
 
     private func artCaption(hasMedia: Bool) -> some View {
@@ -595,6 +597,7 @@ private struct RenderedPostCard: View {
             listContext.padding(.leading, PostCardView.listAvatar + PostCardView.listAvatarGap)
             listContent
             PostActionCluster(post: post, onReply: openComments, timeline: true)
+                .padding(.trailing, -10)
                 .padding(.top, -4)
         }
         .padding(.horizontal, PostCardView.listHPad)
