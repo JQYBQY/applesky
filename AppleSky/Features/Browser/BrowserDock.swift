@@ -149,41 +149,37 @@ final class BrowserThreadScroll {
     var offset: CGFloat = 0
 }
 
-/// Only one layer moves per gesture. Keep the origin fixed until the slide finishes,
-/// even if the finger reverses or UIKit interrupts the gesture.
+/// Every drawer height moves the entire browser, leaving the thread layout intact
+/// if the finger reverses or UIKit interrupts the gesture.
 @MainActor @Observable
 final class BrowserBackSwipe {
-    enum Layer { case thread, browser }
-    private(set) var layer: Layer?
     private(set) var offset: CGFloat = 0
     private(set) var settling = false
 
     func update(distance: CGFloat, velocity: CGFloat, state: UIGestureRecognizer.State,
-                width: CGFloat, expanded: Bool, reduceMotion: Bool,
-                finish: @escaping (Layer) -> Void) {
+                width: CGFloat, reduceMotion: Bool, finish: @escaping () -> Void) {
         guard !settling else { return }
         switch state {
         case .began, .changed:
-            if layer == nil { layer = expanded ? .thread : .browser }
             offset = max(0, min(distance, width))
         case .ended, .cancelled, .failed:
-            guard let origin = layer else { return }
             let commit = PostReturnMotion.commits(distance: distance, velocity: velocity, width: width, state: state)
             settling = true
-            withAnimation(reduceMotion ? nil : .easeOut(duration: commit ? 0.2 : 0.16),
-                          completionCriteria: .removed) {
-                offset = commit ? width : 0
-            } completion: {
-                // No second (vertical) modal transition after the horizontal slide.
+            let complete = {
+                guard commit else { self.settling = false; return }
+                // Never follow the horizontal slide with UIKit's vertical dismissal.
                 var transaction = Transaction(animation: nil)
                 transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    if commit { finish(origin) }
-                    if commit && origin == .browser { return }
-                    self.offset = 0
-                    self.layer = nil
-                    self.settling = false
-                }
+                withTransaction(transaction, finish)
+            }
+            let destination: CGFloat = commit ? width : 0
+            if reduceMotion {
+                offset = destination
+                complete()
+            } else {
+                withAnimation(.easeOut(duration: commit ? 0.2 : 0.16), completionCriteria: .removed) {
+                    offset = destination
+                } completion: { complete() }
             }
         default: break
         }
@@ -193,10 +189,9 @@ final class BrowserBackSwipe {
 /// Keep drag updates local to the transform, away from WebKit and the thread's layout.
 struct BrowserSlide: ViewModifier {
     let swipe: BrowserBackSwipe
-    let layer: BrowserBackSwipe.Layer
 
     func body(content: Content) -> some View {
-        content.offset(x: swipe.layer == layer ? swipe.offset : 0)
+        content.offset(x: swipe.offset)
     }
 }
 

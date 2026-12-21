@@ -934,7 +934,7 @@ final class OnePostImages {
 }
 
 extension EnvironmentValues {
-    @Entry var reelTransform = VideoZoom()
+    @Entry var reelTransform = MediaZoom()
 }
 
 /// The image or video scales independently of the overlays.
@@ -957,9 +957,8 @@ private struct ReelZoomGesture: ViewModifier {
     let bottomInset: CGFloat
     let sheet: ReelSheetPosition
     let initial: CGFloat
-    @State private var zoom = VideoZoom()
+    @State private var zoom = MediaZoom()
     @State private var pinching = false
-    @GestureState private var translation: CGSize = .zero
 
     func body(content: Content) -> some View {
         let h = compact ? ReelLayout.mediaHeight(sheetTop: sheet.top, topInset: topInset,
@@ -968,22 +967,17 @@ private struct ReelZoomGesture: ViewModifier {
         let viewport = CGSize(width: size.width, height: max(0, h - controls))
         let index = (media?.items.count ?? 0) > 1 ? OnePostImages.shared.position(for: uri) : 0
         let aspect = media.flatMap { $0.items.indices.contains(index) ? $0.items[index].aspect : nil } ?? 1
-        let visible = zoom.panned(by: pinching ? .zero : translation, in: viewport, aspect: aspect)
+        let visible = zoom.panned(by: .zero, in: viewport, aspect: aspect)
         let enabled = active && media != nil && viewport.height > 0
-        let engaged = enabled && (pinching || zoom.scale > 1)
+        let engaged = enabled && (zoom.ownsDrag(pinching: pinching))
         content
             .environment(\.reelTransform, visible)
-            .gesture(VideoPinch(zoom: $zoom, pinching: $pinching, size: viewport,
-                                aspect: aspect, topInset: compact ? topInset : 0, enabled: enabled))
-            .simultaneousGesture(DragGesture(minimumDistance: 6)
-                .updating($translation) { value, delta, _ in delta = value.translation }
-                .onEnded { value in
-                    if !pinching { zoom = zoom.panned(by: value.translation, in: viewport, aspect: aspect) }
-                }, isEnabled: engaged && !pinching)
+            .modifier(MediaZoomGestures(zoom: $zoom, pinching: $pinching, size: viewport, aspect: aspect,
+                                        topInset: compact ? topInset : 0, enabled: enabled))
             .overlay(alignment: .top) {
                 if engaged && !pinching {
                     Button {
-                        withAnimation(.snappy(duration: 0.2)) { zoom = VideoZoom() }
+                        withAnimation(.snappy(duration: 0.2)) { zoom = MediaZoom() }
                     } label: {
                         Text(String(format: "%.1f×", Double(zoom.scale)))
                             .font(.caption.bold().monospacedDigit()).foregroundStyle(.white)
@@ -1014,7 +1008,7 @@ private struct ReelZoomGesture: ViewModifier {
     }
 
     private func reset() {
-        zoom = VideoZoom()
+        zoom = MediaZoom()
         pinching = false
         setZoomed(false)
     }

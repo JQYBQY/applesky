@@ -182,7 +182,7 @@ struct InAppBrowser: View {
                 set: { minimized = $0; manuallyMinimized = $0 }
             ), model: model, back: back)
         }
-        .modifier(BrowserSlide(swipe: back, layer: .browser))
+        .modifier(BrowserSlide(swipe: back))
         .allowsHitTesting(!back.settling)
         .presentationBackground(.clear)
         .interactiveDismissDisabled()
@@ -250,14 +250,6 @@ private struct BrowserDrawer: View {
                 .accessibilityIdentifier("browser-dock")
             }
             .fixedSize(horizontal: false, vertical: true)
-            .modifier(BrowserSlide(swipe: back, layer: .thread))
-            .background(alignment: .bottom) {
-                if back.layer == .thread {
-                    restingDock
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .clipped()
             .background(alignment: .bottom) {
@@ -373,23 +365,6 @@ private struct BrowserDrawer: View {
         settle(minimized ? .minimize : .preview)
     }
 
-    /// Reveal the original page and its collapsed dock under the live thread.
-    /// Keep the thread mounted at its scroll position until the swipe commits.
-    private var restingDock: some View {
-        BrowserBottomBar {
-            controls
-        } content: {
-            VStack(spacing: 0) {
-                grabber
-                if !minimized, let post = request.post {
-                    BrowserPostPreview(post: post, expand: expand)
-                }
-                actionRow.environment(actions)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
     private func pan(_ event: BrowserDrawerPan.Event, width: CGFloat) {
         switch event {
         case .moved(let distance):
@@ -402,16 +377,7 @@ private struct BrowserDrawer: View {
         case .back(let distance, let velocity, let state):
             if state == .began { showingOptions = false }
             back.update(distance: distance, velocity: velocity, state: state, width: width,
-                        expanded: showingThread, reduceMotion: reduceMotion) { origin in
-                switch origin {
-                case .browser:
-                    dismiss()
-                case .thread:
-                    showingThread = false
-                    mounted = false
-                    scroll.offset = 0
-                }
-            }
+                        reduceMotion: reduceMotion) { dismiss() }
         }
     }
 

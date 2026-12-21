@@ -374,23 +374,55 @@ struct VideoGestureTests {
         let size = CGSize(width: 400, height: 800)
         let start = CGPoint(x: 120, y: 300)
         let moved = CGPoint(x: 140, y: 330)
-        let zoom = VideoZoom().pinched(by: 2, from: start, to: moved, in: size, aspect: 0.5)
+        let zoom = MediaZoom().pinched(by: 2, from: start, to: moved, in: size, aspect: 0.5)
         #expect(zoom.scale == 2)
         #expect(zoom.offset == CGSize(width: 100, height: 130))
         let limit = zoom.panned(by: CGSize(width: 1000, height: -1000), in: size, aspect: 0.5)
         #expect(limit.offset == CGSize(width: 200, height: -400))
         #expect(zoom.pinched(by: 10, from: start, to: moved, in: size, aspect: 0.5).scale == 4)
-        #expect(limit.pinched(by: 0.3, from: start, to: moved, in: size, aspect: 0.5) == VideoZoom())
+        #expect(limit.pinched(by: 0.3, from: start, to: moved, in: size, aspect: 0.5) == MediaZoom())
+    }
+
+    @Test func zoomKeepsLongDragsUntilResetEvenAtThePictureEdge() {
+        let size = CGSize(width: 390, height: 844)
+        var zoom = MediaZoom()
+        #expect(!zoom.ownsDrag(pinching: false))
+        #expect(zoom.ownsDrag(pinching: true))
+        let center = CGPoint(x: 195, y: 422)
+        zoom = zoom.pinched(by: 3, from: center, to: center, in: size, aspect: 1)
+        let flick = CGSize(width: -900, height: 600)
+        zoom = zoom.panned(by: flick, in: size, aspect: 1)
+        #expect(zoom.offset == CGSize(width: -390, height: 163))
+        #expect(zoom.ownsDrag(pinching: false))
+        #expect(!MediaSwipe.photoCanDrag(flick, count: 1, zoomed: zoom.ownsDrag(pinching: false)))
+        let back = zoom.panned(by: CGSize(width: 30, height: -40), in: size, aspect: 1)
+        #expect(back.offset == CGSize(width: -360, height: 123))
+        let reset = back.pinched(by: 0.2, from: center, to: center, in: size, aspect: 1)
+        #expect(!reset.ownsDrag(pinching: false))
+        #expect(reset.offset == .zero)
+        #expect(MediaSwipe.photoCanDrag(flick, count: 1, zoomed: reset.ownsDrag(pinching: false)))
+    }
+
+    @Test func liftedFeedPicturesCanReachCroppedEdgesWithoutGettingLost() {
+        let window = CGRect(x: 0, y: 0, width: 400, height: 800)
+        let frame = CGRect(x: -900, y: 900, width: 600, height: 600)
+        let wide = CGSize(width: 800, height: 400)
+        let fill = FeedZoom.constrained(frame, in: window, image: wide, fit: false)
+        #expect(fill == CGRect(x: -500, y: 200, width: 600, height: 600))
+        let fit = FeedZoom.constrained(frame, in: window, image: wide, fit: true)
+        #expect(fit == CGRect(x: -200, y: 350, width: 600, height: 600))
+        let thumb = CGRect(x: 780, y: -80, width: 200, height: 160)
+        #expect(FeedZoom.constrained(thumb, in: window, image: nil, fit: false).origin == CGPoint(x: 200, y: 0))
     }
 
     @Test func videoPanCannotPullLetterboxingIntoView() {
         let drag = CGSize(width: 999, height: 999)
         let portrait = CGSize(width: 400, height: 800)
         let landscape = CGSize(width: 800, height: 400)
-        let zoom = VideoZoom(scale: 2)
+        let zoom = MediaZoom(scale: 2)
         #expect(zoom.panned(by: drag, in: portrait, aspect: 2).offset == CGSize(width: 200, height: 0))
         #expect(zoom.panned(by: drag, in: landscape, aspect: 0.5).offset == CGSize(width: 0, height: 200))
-        #expect(VideoZoom().panned(by: drag, in: portrait, aspect: 0.5) == VideoZoom())
+        #expect(MediaZoom().panned(by: drag, in: portrait, aspect: 0.5) == MediaZoom())
     }
 
     @Test func reelAutoplayIsIndependentOfFullscreenPreference() {

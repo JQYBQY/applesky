@@ -789,7 +789,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 15))
     }
 
-    func testRightSwipeFromLinkDrawerCanCancelAndReturnOneLayerAtATime() {
+    func testRightSwipeCanCancelAndExitBrowserDirectlyFromExpandedComments() {
         app.terminate()
         app.launchArguments = ["--uitest-reset", "--uitest-browser"]
         app.launch()
@@ -810,9 +810,7 @@ final class SmokeTests: XCTestCase {
         swipe(0.18)
         XCTAssertGreaterThan(dock.frame.height, app.frame.height * 0.7)
         swipe(0.55)
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        XCTAssertEqual(dock.frame.minY, home.minY, accuracy: 2)
-        swipe(0.55)
+        XCTAssertFalse(close.exists)
         XCTAssertTrue(dock.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["View settings"].waitForExistence(timeout: 15))
     }
@@ -909,6 +907,11 @@ final class SmokeTests: XCTestCase {
         app.pinch(withScale: 1.7, velocity: 1.5)
         let reset = app.buttons["Reset video zoom"].firstMatch
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
+        for delta in [CGVector(dx: 125, dy: 0), CGVector(dx: 0, dy: -180), CGVector(dx: 0, dy: 180)] {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(delta))
+            XCTAssertTrue(reset.isHittable, "Panning zoomed video must keep the same reel open")
+        }
         reset.tap()
         XCTAssertTrue(reset.waitForNonExistence(timeout: 3))
     }

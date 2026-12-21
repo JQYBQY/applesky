@@ -418,7 +418,7 @@ struct MediaLightbox: View {
                 }
             }
             .contentShape(Rectangle())
-            .simultaneousGesture(dismissDrag(motion), isEnabled: !media.isVideo)
+            .simultaneousGesture(dismissDrag(motion), isEnabled: !media.isVideo && !zoomed)
             .onChange(of: dragging) { if !dragging { motion.cancel() } }
             .onChange(of: zoomed) { if zoomed { motion.cancel() } }
             .onChange(of: selection.index) {
@@ -448,7 +448,7 @@ struct MediaLightbox: View {
     }
 
     private func photo(_ item: PostMedia.Item, size: CGSize) -> some View {
-        ZoomableImage(url: item.fullURL ?? item.thumbURL, containerSize: size, gif: item.isGIF,
+        ZoomableImage(url: item.fullURL ?? item.thumbURL, containerSize: size, aspect: item.aspect, gif: item.isGIF,
                       onZoomChange: { zooming in
                           zoomed = zooming
                           if !zooming { withAnimation(.snappy(duration: 0.2)) { showChrome = true } }
@@ -588,21 +588,16 @@ struct MediaLightbox: View {
 struct ZoomableImage: View {
     let url: URL?
     let containerSize: CGSize
+    let aspect: CGFloat
     var gif = false
     var onZoomChange: (Bool) -> Void = { _ in }
     var onTap: () -> Void = {}
 
-    @State private var zoom: CGFloat = 1
-    @State private var steadyZoom: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var steadyOffset: CGSize = .zero
-    /// True while a pinch is in progress, so a one-finger drag doesn't also pan.
+    @State private var zoom = MediaZoom()
     @State private var pinching = false
 
-    private var isZoomed: Bool { zoom > 1.01 }
-
     var body: some View {
-        let image = Group {
+        Group {
             if gif, let url {
                 AnimatedGIF(url: url, width: max(containerSize.width, containerSize.height), inScroll: false)
             } else {
@@ -611,87 +606,24 @@ struct ZoomableImage: View {
             }
         }
             .frame(width: containerSize.width, height: containerSize.height)
-            .scaleEffect(zoom)
-            .offset(offset)
-            .contentShape(Rectangle())
-            .gesture(magnifyGesture)
-            .onTapGesture(count: 2, perform: toggleZoom)
-            .onTapGesture(count: 1, perform: onTap)
-            .onChange(of: isZoomed) { _, zoomed in onZoomChange(zoomed) }
-            // Reset when the pager moves to another page (parent bumps identity via index).
-            .onChange(of: url?.absoluteString) {
-                zoom = 1
-                steadyZoom = 1
-                offset = .zero
-                steadyOffset = .zero
-            }
-
-        // Pan only while zoomed — otherwise the drag steals horizontal swipes from the pager.
-        if isZoomed {
-            image.simultaneousGesture(panGesture)
-        } else {
-            image
-        }
-    }
-
-    private var magnifyGesture: some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                pinching = true
-                zoom = min(4, max(1, steadyZoom * value.magnification))
-                offset = clamped(steadyOffset, zoom: zoom)
-            }
-            .onEnded { _ in
-                pinching = false
-                if zoom < 1.05 {
-                    withAnimation(.snappy(duration: 0.2)) {
-                        zoom = 1
-                        offset = .zero
-                    }
-                    steadyZoom = 1
-                    steadyOffset = .zero
-                } else {
-                    steadyZoom = zoom
-                    steadyOffset = offset
+            .scaleEffect(zoom.scale)
+            .offset(zoom.offset)
+            .frame(width: containerSize.width, height: containerSize.height)
+            .modifier(MediaZoomGestures(zoom: $zoom, pinching: $pinching, size: containerSize, aspect: aspect))
+            .onTapGesture(count: 2) {
+                withAnimation(.snappy(duration: 0.22)) {
+                    zoom = zoom.scale > 1 ? MediaZoom() : MediaZoom(scale: 2.5)
                 }
             }
+            .onTapGesture(count: 1, perform: onTap)
+            .onChange(of: zoom.ownsDrag(pinching: pinching)) { _, active in onZoomChange(active) }
+            .onChange(of: url) { reset() }
+            .onChange(of: containerSize) { reset() }
     }
 
-    private var panGesture: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                guard isZoomed, !pinching else { return }
-                offset = clamped(CGSize(width: steadyOffset.width + value.translation.width,
-                                        height: steadyOffset.height + value.translation.height),
-                                 zoom: zoom)
-            }
-            .onEnded { _ in
-                guard isZoomed else { return }
-                steadyOffset = offset
-            }
-    }
-
-    private func toggleZoom() {
-        withAnimation(.snappy(duration: 0.22)) {
-            if isZoomed {
-                zoom = 1
-                offset = .zero
-            } else {
-                zoom = 2.5
-                offset = .zero
-            }
-            steadyZoom = zoom
-            steadyOffset = offset
-        }
-    }
-
-    /// Keeps the zoomed picture from being panned so far that empty black fills the screen.
-    private func clamped(_ proposed: CGSize, zoom: CGFloat) -> CGSize {
-        guard zoom > 1 else { return .zero }
-        let maxX = (containerSize.width * (zoom - 1)) / 2
-        let maxY = (containerSize.height * (zoom - 1)) / 2
-        return CGSize(width: min(maxX, max(proposed.width, -maxX)),
-                      height: min(maxY, max(proposed.height, -maxY)))
+    private func reset() {
+        zoom = MediaZoom()
+        pinching = false
     }
 }
 

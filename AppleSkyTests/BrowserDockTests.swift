@@ -25,52 +25,32 @@ struct BrowserDockTests {
         #expect(BrowserDock.restingHeight(controls: 44, actions: 60, preview: 0, minimized: false) == 128)
     }
 
-    @MainActor @Test func rightSwipeTracksAndCanReverseBeforeRelease() async {
-        for expanded in [false, true] {
-            for end: UIGestureRecognizer.State in [.ended, .cancelled, .failed] {
-                let swipe = BrowserBackSwipe()
-                var exits: [BrowserBackSwipe.Layer] = []
-                func drag(_ x: CGFloat, _ state: UIGestureRecognizer.State, velocity: CGFloat = 0) {
-                    swipe.update(distance: x, velocity: velocity, state: state, width: 390,
-                                 expanded: expanded, reduceMotion: true) { exits.append($0) }
-                }
-                drag(12, .began)
-                for x: CGFloat in [45, 82, 241, 420, 130, -10, 190] {
-                    drag(x, .changed)
-                    #expect(swipe.offset == min(390, max(0, x)))
-                    #expect(swipe.layer == (expanded ? .thread : .browser))
-                    #expect(exits.isEmpty)
-                }
-                drag(156, end, velocity: end == .ended ? -550 : 900)
-                for _ in 0..<100 where swipe.settling { await Task.yield() }
-                #expect(exits.isEmpty)
-                #expect(swipe.offset == 0)
-                #expect(swipe.layer == nil)
+    @MainActor @Test func rightSwipeTracksAndCanReverseBeforeRelease() {
+        for end: UIGestureRecognizer.State in [.ended, .cancelled, .failed] {
+            let swipe = BrowserBackSwipe()
+            var exits = 0
+            func drag(_ x: CGFloat, _ state: UIGestureRecognizer.State, velocity: CGFloat = 0) {
+                swipe.update(distance: x, velocity: velocity, state: state, width: 390,
+                             reduceMotion: true) { exits += 1 }
             }
+            drag(12, .began)
+            for x: CGFloat in [45, 82, 241, 420, 130, -10, 190] {
+                drag(x, .changed)
+                #expect(swipe.offset == min(390, max(0, x)))
+                #expect(exits == 0)
+            }
+            drag(156, end, velocity: end == .ended ? -550 : 900)
+            #expect(exits == 0)
+            #expect(swipe.offset == 0)
+            #expect(!swipe.settling)
+            drag(20, .began)
+            drag(60, .ended)
+            #expect(exits == 0)
+            drag(22, .began)
+            drag(170, .ended)
+            #expect(exits == 1)
+            #expect(swipe.offset == 390)
         }
-    }
-
-    @MainActor @Test func rightSwipeOnlyExitsTheLayerItStartedOn() async {
-        let swipe = BrowserBackSwipe()
-        var exits: [BrowserBackSwipe.Layer] = []
-        func drag(_ x: CGFloat, _ state: UIGestureRecognizer.State, expanded: Bool) {
-            swipe.update(distance: x, velocity: 0, state: state, width: 390,
-                         expanded: expanded, reduceMotion: true) { exits.append($0) }
-        }
-        drag(20, .began, expanded: true)
-        drag(60, .ended, expanded: true)
-        for _ in 0..<100 where swipe.settling { await Task.yield() }
-        #expect(exits.isEmpty)
-        drag(22, .began, expanded: true)
-        drag(170, .ended, expanded: true)
-        for _ in 0..<100 where swipe.settling { await Task.yield() }
-        #expect(exits == [.thread])
-        #expect(swipe.offset == 0)
-        drag(14, .began, expanded: false)
-        drag(220, .ended, expanded: false)
-        for _ in 0..<100 where exits.count < 2 { await Task.yield() }
-        #expect(exits == [.thread, .browser])
-        #expect(swipe.offset == 390)
     }
 
     @Test func drawerTracksTheEntirePullAndKeepsItsBottomAnchored() {

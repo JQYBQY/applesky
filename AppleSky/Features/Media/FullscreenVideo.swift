@@ -151,7 +151,8 @@ struct FullscreenVideoTouches: View {
                         case nil:
                             motion.cancel()
                         }
-                    }
+                    },
+                isEnabled: !video.zoomed
             )
             .onChange(of: dragging) {
                 if !dragging {

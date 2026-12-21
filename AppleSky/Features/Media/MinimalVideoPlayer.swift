@@ -1329,14 +1329,13 @@ private struct ZoomableVideoPicture<Picture: View, Touches: View>: View {
     @ViewBuilder let picture: () -> Picture
     @ViewBuilder let touches: () -> Touches
 
-    @State private var zoom = VideoZoom()
+    @State private var zoom = MediaZoom()
     @State private var pinching = false
-    @GestureState private var translation: CGSize = .zero
 
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
-            let visible = zoom.panned(by: pinching ? .zero : translation, in: size, aspect: aspect)
+            let visible = zoom.panned(by: .zero, in: size, aspect: aspect)
             picture()
                 .frame(width: size.width, height: size.height)
                 .scaleEffect(visible.scale)
@@ -1348,15 +1347,18 @@ private struct ZoomableVideoPicture<Picture: View, Touches: View>: View {
                 .background(motion == nil ? Color.black : Color.clear)
                 .overlay {
                     touches()
-                        .gesture(VideoPinch(zoom: $zoom, pinching: $pinching,
-                                            size: size, aspect: aspect))
-                        .simultaneousGesture(pan(in: size), isEnabled: zoom.scale > 1 && !pinching)
+                        .modifier(MediaZoomGestures(zoom: $zoom, pinching: $pinching, size: size, aspect: aspect))
+                        .overlay {
+                            if motion == nil && (zoom.ownsDrag(pinching: pinching)) {
+                                Color.clear.swipeToPopExempt().allowsHitTesting(false)
+                            }
+                        }
                 }
                 .modifier(VideoSpeedZones(video: video))
                 .overlay(alignment: .top) {
                     if zoom.scale > 1 && !pinching {
                         Button {
-                            withAnimation(.snappy(duration: 0.2)) { zoom = VideoZoom() }
+                            withAnimation(.snappy(duration: 0.2)) { zoom = MediaZoom() }
                         } label: {
                             Text(String(format: "%.1f×", Double(zoom.scale)))
                                 .font(.caption.bold().monospacedDigit())
@@ -1371,81 +1373,19 @@ private struct ZoomableVideoPicture<Picture: View, Touches: View>: View {
                         .padding(.top, max(8, topInset))
                     }
                 }
-                .onChange(of: size) { zoom = VideoZoom() }
+                .onChange(of: size) { zoom = MediaZoom() }
         }
-        .onChange(of: pinching || zoom.scale > 1) { _, active in
+        .onChange(of: zoom.ownsDrag(pinching: pinching)) { _, active in
             video.zoomed = active
             if active { motion?.cancel() }
         }
         .onDisappear {
-            zoom = VideoZoom()
+            zoom = MediaZoom()
             pinching = false
             video.zoomed = false
         }
     }
 
-    private func pan(in size: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 6)
-            .updating($translation) { value, delta, _ in delta = value.translation }
-            .onEnded { value in
-                guard !pinching else { return }
-                zoom = zoom.panned(by: value.translation, in: size, aspect: aspect)
-            }
-    }
-}
-
-/// Keep the point between both fingers under the pinch, including two-finger translation.
-struct VideoPinch: UIGestureRecognizerRepresentable {
-    @Binding var zoom: VideoZoom
-    @Binding var pinching: Bool
-    let size: CGSize
-    let aspect: CGFloat
-    var topInset: CGFloat = 0
-    var enabled = true
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            otherGestureRecognizer is UIPanGestureRecognizer
-        }
-
-        var initial = VideoZoom()
-        var anchor: CGPoint = .zero
-    }
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
-
-    func makeUIGestureRecognizer(context: Context) -> UIPinchGestureRecognizer {
-        let pinch = UIPinchGestureRecognizer()
-        pinch.delegate = context.coordinator
-        pinch.isEnabled = enabled
-        return pinch
-    }
-
-    func updateUIGestureRecognizer(_ pinch: UIPinchGestureRecognizer, context: Context) {
-        if pinch.isEnabled != enabled { pinch.isEnabled = enabled }
-    }
-
-    func handleUIGestureRecognizerAction(_ pinch: UIPinchGestureRecognizer, context: Context) {
-        let state = context.coordinator
-        var point = context.converter.localLocation
-        point.y -= topInset
-        switch pinch.state {
-        case .began:
-            pinching = true
-            state.initial = zoom
-            state.anchor = point
-            fallthrough
-        case .changed:
-            guard pinch.numberOfTouches == 2 else { return }
-            zoom = state.initial.pinched(by: pinch.scale, from: state.anchor,
-                                         to: point, in: size, aspect: aspect)
-        case .ended, .cancelled, .failed:
-            pinching = false
-            if zoom.scale < 1.05 { zoom = VideoZoom() }
-        default: break
-        }
-    }
 }
 
 /// Only a stationary press on a side of the picture can claim a speed drag.

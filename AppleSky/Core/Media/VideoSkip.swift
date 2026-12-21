@@ -78,9 +78,11 @@ enum ReelLayout {
 }
 
 /// Offset is measured from the center of the viewport, in screen points.
-struct VideoZoom: Equatable {
+struct MediaZoom: Equatable {
     var scale: CGFloat = 1
     var offset: CGSize = .zero
+
+    func ownsDrag(pinching: Bool) -> Bool { pinching || scale > 1 }
 
     func pinched(by factor: CGFloat, from start: CGPoint, to point: CGPoint,
                  in size: CGSize, aspect: CGFloat) -> Self {
@@ -93,7 +95,7 @@ struct VideoZoom: Equatable {
 
     func panned(by delta: CGSize, in size: CGSize, aspect: CGFloat) -> Self {
         guard scale > 1, aspect > 0, size.width > 0, size.height > 0 else { return Self() }
-        // Limit panning to the fitted video, excluding letterboxing.
+        // Limit panning to the fitted media, excluding letterboxing.
         let width = min(size.width, size.height * aspect)
         let x = max(0, (width * scale - size.width) / 2)
         let y = max(0, (width / aspect * scale - size.height) / 2)
