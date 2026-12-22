@@ -362,8 +362,8 @@ struct ImmersiveFeedPane: View {
         VStack(alignment: .trailing, spacing: 6) {
             if let post = current {
                 WatchButton(post: interactions.currentVersion(of: post), overMedia: true,
-                            floating: true, labeled: true, beforeLogin: close)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                            floating: true, beforeLogin: close)
+                    .glassEffect(.regular.interactive(), in: .circle)
                     .accessibilityIdentifier("flow-watch")
             }
             if !settings.textOnly, let media = PostMedia.source(current?.embed), media.count > 1 {

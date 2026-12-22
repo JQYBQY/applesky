@@ -251,7 +251,7 @@ struct PostDetailScreen: View {
                     PostAuthorTitle(author: post.author)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    WatchButton(post: post, floating: true, labeled: true)
+                    WatchButton(post: post, floating: true)
                         .accessibilityIdentifier("post-watch")
                 }
                 .sharedBackgroundVisibility(.hidden)

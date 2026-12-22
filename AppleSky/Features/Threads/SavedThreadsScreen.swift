@@ -157,7 +157,7 @@ struct SavedThreadRow<Options: View>: View {
                             .buttonStyle(.borderless)
                     }
                 }
-                .font(.subheadline.weight(.medium)).padding(.leading, 16).padding(.trailing, 88).frame(minHeight: 44)
+                .font(.subheadline.weight(.medium)).padding(.leading, 16).padding(.trailing, 56).frame(minHeight: 44)
             }
             VStack(alignment: .leading, spacing: 14) {
                 if !preview.title.isEmpty || pinned || unread {
@@ -177,7 +177,7 @@ struct SavedThreadRow<Options: View>: View {
                                 .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .padding(.leading, 16).padding(.trailing, hasContext ? 16 : 88)
+                    .padding(.leading, 16).padding(.trailing, hasContext ? 16 : 56)
                 }
                 if !preview.excerpt.isEmpty {
                     Text(verbatim: preview.excerpt)
@@ -250,8 +250,8 @@ struct SavedThreadRow<Options: View>: View {
             Rectangle().fill(Color(white: scheme == .dark ? 0.105 : 0.94)).frame(height: 8)
         }
         .overlay(alignment: .topTrailing) {
-            WatchButton(post: post, labeled: true)
-                .background { if mediaFirst { Capsule().fill(.regularMaterial) } }
+            WatchButton(post: post)
+                .background { if mediaFirst { Circle().fill(.regularMaterial) } }
                 .padding(.trailing, 6).padding(.top, mediaFirst ? 6 : 2)
         }
         .onChange(of: settings.nsfw) { revealedCID = nil }
@@ -393,14 +393,13 @@ private struct ForumMedia: View {
 /// Private, account-local membership. Saving to a board is deliberately independent.
 struct WatchButton: View {
     nonisolated static func symbol(watched: Bool) -> String {
-        watched ? "checkmark.bubble.fill" : "plus.bubble"
+        watched ? "bell.fill" : "bell"
     }
 
     let post: PostView
     var overMedia = false
     var timeline = false
     var floating = false
-    var labeled = false
     var beforeLogin: () -> Void = {}
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -415,26 +414,12 @@ struct WatchButton: View {
             watch.setWatched(!watch.contains(root), for: watch.ticket(root),
                              baseline: ForumActivity(reply: root, at: Date()))
         } label: {
-            if labeled {
-                HStack(spacing: 3) {
-                    if watched && !floating { Image(systemName: "checkmark").font(.caption2.bold()) }
-                    Text(watched ? "Watching" : "Watch")
-                        .font((floating ? Font.caption2 : .caption).weight(.semibold))
-                        .lineLimit(1).minimumScaleFactor(0.75)
-                }
-                .foregroundStyle(watched || overMedia ? Color.white : Color.accentColor)
-                .frame(width: floating ? 60 : 76, height: floating ? 26 : 28)
-                .background(watched ? Color.accentColor : (overMedia ? Color.clear : Color.accentColor.opacity(0.13)), in: Capsule())
-                .padding(.leading, floating ? 5 : 0)
-                .padding(.trailing, overMedia ? 5 : 0)
-                .frame(height: 44).contentShape(Rectangle())
-            } else {
-                Image(systemName: Self.symbol(watched: watched))
-                    .font(.system(size: floating ? 20 : 17, weight: .medium))
-                    .foregroundStyle(overMedia ? Color.white : (watched ? Color.accentColor : (floating ? .primary : .secondary)))
-                    .frame(width: timeline ? 36 : 44, height: timeline ? 30 : 44).contentShape(Rectangle())
-                    .padding(.vertical, timeline ? -3 : 0)
-            }
+            Image(systemName: Self.symbol(watched: watched))
+                .font(.system(size: floating ? 20 : 17, weight: .medium))
+                .foregroundStyle(overMedia ? Color.white : (watched ? Color.accentColor : (floating ? .primary : .secondary)))
+                .frame(width: timeline ? 36 : 44, height: timeline ? 30 : 44)
+                .contentShape(Rectangle())
+                .padding(.vertical, timeline ? -3 : 0)
         }
         .buttonStyle(.plain)
         .help(watched ? "Unwatch thread" : "Watch thread in Forum")
@@ -746,7 +731,7 @@ private struct ForumPane: View {
                     }
                 } else if watch.isEmpty && !watch.storageError && !loading && !failed {
                     ContentUnavailableView("No watched threads", systemImage: WatchButton.symbol(watched: false),
-                        description: Text("Tap Watch on a Forum post or the plus bubble on other posts. New replies move conversations to the top."))
+                        description: Text("Tap the bell on a post to watch its thread. New replies move conversations to the top."))
                 } else if rows.isEmpty && !loading && !failed && (unavailable.isEmpty || filter != .all || !query.isEmpty) && !watch.storageError {
                     Text(filter == .unread && query.isEmpty ? "You’re caught up" : "No matching threads").foregroundStyle(.secondary)
                 }
