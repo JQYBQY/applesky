@@ -51,6 +51,8 @@ struct QuotedPostCard: View {
     /// Smaller type and pictures, for cards in the masonry grid.
     var compact = false
     var showFullText = false
+    /// In the grid, a double tap likes the post containing this quote.
+    var likeTarget: PostView? = nil
 
     @Environment(Router.self) private var router
     @Environment(SessionStore.self) private var session
@@ -94,14 +96,23 @@ struct QuotedPostCard: View {
             if r.isNotFound || r.isBlocked || r.isDetached {
                 placeholder(r.isBlocked ? "Blocked post" : r.isDetached ? "Removed by its author" : "Post not found")
             } else if let content {
-                card(content)
-                    .postZoomSource(zoomFrame)
-                    .onTapGesture { openQuote(content) }
+                quoteTaps(card(content).postZoomSource(zoomFrame), uri: content.uri) {
+                    openQuote(content)
+                }
             } else if r.uri != nil {
                 placeholder("Loading quoted post…")
             }
         }
         .task(id: r.uri) { await hydrateIfNeeded() }
+    }
+
+    @ViewBuilder
+    private func quoteTaps<Preview: View>(_ preview: Preview, uri: String, open: @escaping () -> Void) -> some View {
+        if let likeTarget {
+            preview.feedPostTap(likeTarget, enabled: true, openingURI: uri, open: open)
+        } else {
+            preview.onTapGesture(perform: open)
+        }
     }
 
     private func openQuote(_ c: Content) {
@@ -144,7 +155,8 @@ struct QuotedPostCard: View {
                 mediaPreview(first, count: media.count, blurred: blurred)
             }
             if depth < Self.maxDepth, let nested = c.nested {
-                QuotedPostCard(record: nested, depth: depth + 1, compact: compact, showFullText: showFullText)
+                QuotedPostCard(record: nested, depth: depth + 1, compact: compact,
+                               showFullText: showFullText, likeTarget: likeTarget)
             }
         }
         .padding(compact ? 8 : 10)
@@ -186,7 +198,7 @@ struct QuotedPostCard: View {
             }
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             // Steal the tap from the card while blurred so it unblurs instead of opening.
-            .modifier(QuoteMediaRevealGesture(enabled: blurred) { revealed = true })
+            .modifier(QuoteMediaRevealGesture(enabled: blurred, likeTarget: likeTarget) { revealed = true })
             .accessibilityLabel(item.isVideo ? "Video" : (item.alt ?? "Image"))
             .accessibilityHint(blurred ? "Double tap to reveal" : "")
     }
@@ -231,10 +243,13 @@ struct QuotedPostCard: View {
 /// available, so this keeps the gesture off the view once it's revealed.
 private struct QuoteMediaRevealGesture: ViewModifier {
     let enabled: Bool
+    let likeTarget: PostView?
     let onReveal: () -> Void
 
     func body(content: Content) -> some View {
-        if enabled {
+        if enabled, let likeTarget {
+            content.feedPostTap(likeTarget, enabled: true, open: onReveal)
+        } else if enabled {
             content.highPriorityGesture(TapGesture().onEnded(onReveal))
         } else {
             content

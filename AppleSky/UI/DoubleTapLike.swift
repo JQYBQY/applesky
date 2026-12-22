@@ -11,6 +11,7 @@ private struct DoubleTapLike: ViewModifier {
     /// Off over a video: a pending double tap holds back the first tap, and playback
     /// controls have to answer the instant you touch them.
     let enabled: Bool
+    var openingURI: String? = nil
     var open: (() -> Void)? = nil
 
     @Environment(SessionStore.self) private var session
@@ -23,7 +24,7 @@ private struct DoubleTapLike: ViewModifier {
     func body(content: Content) -> some View {
         Group {
             if let open, let post {
-                content.modifier(FeedPostTap(post: post, enabled: enabled, open: open, like: like))
+                content.modifier(FeedPostTap(post: post, enabled: enabled, openingURI: openingURI ?? post.uri, open: open, like: like))
             } else {
                 content.highPriorityGesture(
                     SpatialTapGesture(count: 2).onEnded { like($0.location) },
@@ -96,6 +97,7 @@ final class FeedTapDecision {
 private struct FeedPostTap: ViewModifier {
     let post: PostView
     let enabled: Bool
+    let openingURI: String
     let open: () -> Void
     let like: (CGPoint) -> Void
     @State private var decision = FeedTapDecision()
@@ -107,11 +109,12 @@ private struct FeedPostTap: ViewModifier {
             .onTapGesture { point in
                 guard enabled, !UIAccessibility.isVoiceOverRunning else { open(); return }
                 decision.tap(at: point, open: { open() }, like: { like(point) }, anticipate: {
-                    PostSeed.shared.anticipate(post.uri)
+                    PostSeed.shared.anticipate(openingURI)
                 })
             }
             .onDisappear { decision.cancel() }
             .onChange(of: post.uri) { decision.cancel() }
+            .onChange(of: openingURI) { decision.cancel() }
             .onChange(of: session.generation) { decision.cancel() }
             .onChange(of: phase) { if phase != .active { decision.cancel() } }
             .accessibilityAddTraits(.isButton)
@@ -129,8 +132,9 @@ extension View {
         }
     }
 
-    func feedPostTap(_ post: PostView, enabled: Bool, open: @escaping () -> Void) -> some View {
-        modifier(DoubleTapLike(post: post, heartSize: 76, enabled: enabled, open: open))
+    func feedPostTap(_ post: PostView, enabled: Bool, openingURI: String? = nil,
+                     open: @escaping () -> Void) -> some View {
+        modifier(DoubleTapLike(post: post, heartSize: 76, enabled: enabled, openingURI: openingURI, open: open))
     }
 
     /// Adds double-tap-to-like to a post's card, page, or row. A nil post (a video whose

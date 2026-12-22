@@ -369,7 +369,7 @@ private struct RenderedPostCard: View {
                 }
                 // The post it quotes, and the one that quotes, nested inside.
                 if let quoted {
-                    QuotedPostCard(record: quoted, compact: true)
+                    QuotedPostCard(record: quoted, compact: true, likeTarget: blurred ? nil : post)
                         .padding(.horizontal, 8)
                         .padding(.top, media == nil && thread == nil && post.text.isEmpty ? 8 : 0)
                 }
