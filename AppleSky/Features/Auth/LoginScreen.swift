@@ -122,14 +122,19 @@ struct LoginScreen: View {
                                 error = nil
                             }
                         if needsCode {
-                            SecureField("Email verification code", text: $verificationCode)
+                            TextField("Email verification code", text: $verificationCode)
                                 .textContentType(.oneTimeCode)
                                 .textInputAutocapitalization(.characters)
                                 .autocorrectionDisabled()
+                                .keyboardType(.asciiCapable)
                                 .privacySensitive()
                                 .focused($focus, equals: .code)
                                 .submitLabel(.go)
                                 .disabled(busy)
+                                .onAppear {
+                                    // Request focus after the conditional code field is mounted.
+                                    focus = .code
+                                }
                                 .onSubmit { submit() }
                         }
                     }
@@ -277,9 +282,10 @@ struct LoginScreen: View {
             } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
             } catch let failure as HostedEmailLogin.Failure {
                 if failure == .verificationRequired || failure == .invalidCode {
-                    needsCode = true
                     verificationCode = ""
-                    focus = .code
+                    // The field takes focus on appearance for the first challenge.
+                    if needsCode { focus = .code }
+                    needsCode = true
                 } else if failure == .expiredCode || failure == .rejected {
                     needsCode = false
                     verificationCode = ""
