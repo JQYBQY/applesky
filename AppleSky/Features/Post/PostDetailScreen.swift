@@ -252,6 +252,7 @@ struct PostDetailScreen: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     WatchButton(post: post, floating: true)
+                        .glassEffect(.regular.interactive(), in: .circle)
                         .accessibilityIdentifier("post-watch")
                 }
                 .sharedBackgroundVisibility(.hidden)
