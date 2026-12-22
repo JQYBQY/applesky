@@ -58,6 +58,7 @@ private final class HistoryFiles: @unchecked Sendable {
     // Access only on writer.
     private var generation: UUID?
     private var changes: [String: Visit] = [:]
+    private var records: [String: Visit] = [:]
 
     init(_ archive: URL) {
         self.archive = archive
@@ -66,23 +67,31 @@ private final class HistoryFiles: @unchecked Sendable {
 
     func load() -> [String: Visit] {
         Self.writer.sync {
-            guard let base = PrivateFiles.read(Snapshot.self, at: archive) else {
+            if let base = PrivateFiles.read(Snapshot.self, at: archive) {
+                generation = base.generation
+                records = base.visits
+                if let delta = PrivateFiles.read(Snapshot.self, at: recent), delta.generation == base.generation {
+                    changes = delta.visits
+                    records.merge(changes) { _, latest in latest }
+                }
+            } else {
                 // Original installations use a plain dictionary until the next write.
-                return PrivateFiles.read([String: Visit].self, at: archive) ?? [:]
+                records = PrivateFiles.read([String: Visit].self, at: archive) ?? [:]
             }
-            generation = base.generation
-            guard let delta = PrivateFiles.read(Snapshot.self, at: recent),
-                  delta.generation == base.generation else { return base.visits }
-            changes = delta.visits
-            return base.visits.merging(changes) { _, latest in latest }
+            return records
         }
     }
 
-    func save(_ records: [String: Visit], changed: Set<String>?) {
+    func save(_ visits: [String: Visit], replacing: Bool) {
         Self.writer.async { [self] in
+            if replacing {
+                records = visits
+            } else {
+                records.merge(visits) { _, latest in latest }
+            }
             do {
-                if let generation, let changed, changed.count <= 64 {
-                    for key in changed { changes[key] = records[key] }
+                if let generation, !replacing, visits.count <= 64 {
+                    changes.merge(visits) { _, latest in latest }
                     if changes.count <= 64 {
                         try PrivateFiles.write(Snapshot(generation: generation, visits: changes), at: recent)
                         return
@@ -207,7 +216,16 @@ private final class HistoryFiles: @unchecked Sendable {
         save?.cancel()
         save = nil
         guard replaceArchive || !changed.isEmpty else { return }
-        files?.save(records, changed: replaceArchive ? nil : changed)
+        // Queue a small standalone delta. Holding the whole dictionary on the
+        // writer would force the next scrolled post or video checkpoint to copy it.
+        if replaceArchive {
+            files?.save(records, replacing: true)
+        } else {
+            var delta: [String: Visit] = [:]
+            delta.reserveCapacity(changed.count)
+            for id in changed { delta[id] = records[id] }
+            files?.save(delta, replacing: false)
+        }
         changed = []
         replaceArchive = false
     }

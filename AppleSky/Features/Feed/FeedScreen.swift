@@ -14,6 +14,8 @@ struct FeedScreen: View {
     @Binding var showingFeeds: Bool
     var openPane: ((HomePane) -> Void)? = nil
 
+    @Environment(\.messageUnreadCount) private var unreadMessages
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
@@ -197,18 +199,25 @@ struct FeedScreen: View {
 
                 Spacer(minLength: 0)
 
-                notificationsButton
+                messagesButton
             }
         }
     }
 
-    private var notificationsButton: some View {
-        let unread = session.notificationReads.badge
+    private var messagesButton: some View {
+        let unread = unreadMessages
         return Button {
-            router.push(.notifications)
+            if sizeClass == .regular {
+                router.sidebar = .messages
+            } else {
+                router.push(.messages)
+            }
         } label: {
-            Image(systemName: "bell")
-                .font(.title3)
+            Image("SharePlane")
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 22, height: 22)
                 .frame(width: controlHeight, height: controlHeight)
                 .contentShape(Circle())
                 .overlay(alignment: .topTrailing) {
@@ -225,7 +234,7 @@ struct FeedScreen: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
-        .accessibilityLabel("Notifications")
+        .accessibilityLabel("Messages")
         .accessibilityValue(unread > 0 ? "\(unread) unread" : "")
     }
 }

@@ -811,10 +811,10 @@ struct ProfileScreen: View {
     /// A Flow post lives at the Home root rather than on its own pushed route.
     private var returnPost: String? {
         let path: [Destination] = switch router.tab {
-        case .home, .compose: router.homePath
+        case .home, .compose, .messages: router.homePath
         case .profile: router.profilePath
         case .search: router.searchPath
-        case .messages: router.messagesPath
+        case .notifications: router.notificationsPath
         }
         guard case let .profile(current, entry)? = path.last, current == actor,
               entry === arrival, entry == nil || opening != nil else { return nil }

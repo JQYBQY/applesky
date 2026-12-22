@@ -6,6 +6,7 @@ struct NotificationsScreen: View {
     @State private var motion = NotificationTabMotion()
     @State private var pageID: NotificationPage?
     var pushed = false
+    var active = true
 
     private var selection: Binding<NotificationPage> {
         Binding(get: { NotificationPage.restored(router.notificationFilter) },
@@ -86,7 +87,7 @@ struct NotificationsScreen: View {
     private func notificationPage(_ page: NotificationPage, stream: NotificationStream,
                                   selected: NotificationPage) -> some View {
         ZStack {
-            NotificationList(stream: stream, active: page == selected, cache: router.notificationCache)
+            NotificationList(stream: stream, active: active && page == selected, cache: router.notificationCache)
         }
         .containerRelativeFrame(.horizontal)
         .frame(maxHeight: .infinity)

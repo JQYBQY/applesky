@@ -82,55 +82,53 @@ struct NavigationResumeTests {
         let author = ProfileViewBasic(did: "did:plc:artist", handle: "artist.example")
         let source = PostView(uri: uri, cid: "cid", author: author, record: PostRecord(text: "Do not persist this text"))
         router.browserRequest = BrowserRequest(url: URL(string: "https://private.example/?sensitive")!, post: source)
-        router.tab = .messages
-        router.messagesPath = [.linkPosts(url: "https://private.example/"), .post(uri: uri)]
+        router.tab = .home
+        router.homePath = [.linkPosts(url: "https://private.example/"), .post(uri: uri)]
         let saved = router.location(wide: false)
         #expect(saved.screens == [.post(uri)])
         let json = String(decoding: try JSONEncoder().encode(saved), as: UTF8.self)
         #expect(!json.contains("private.example") && !json.contains("persist this text"))
-        router.messagesPath = []
+        router.homePath = []
         #expect(router.location(wide: false).screens == [.post(uri)])
     }
 
-    @Test func messageTabKeepsItsConversationWhenAnAlertOpens() throws {
-        let router = Router()
-        router.tab = .messages
+    @Test func oldMessagesTabRestoresItsConversationAndAlertsKeepTheHomeStack() throws {
         let chat = Destination.convo(id: "abc", title: "Private title")
-        router.push(chat)
-        #expect(!router.currentPathIsEmpty)
-        let saved = router.location(wide: false)
-        #expect(saved.tab == .messages && saved.screens == [.convo("abc")])
+        let old = NavigationResume(viewer: nil, tab: .messages, sidebar: .home, pane: .feed,
+                                   feedItem: nil, flowItem: nil, path: [chat], browserPost: nil)
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
-        saved.save(to: url)
-        let restored = Router()
-        restored.restore(for: nil, from: url)
-        #expect(restored.tab == .messages)
-        #expect(restored.messagesPath == [.convo(id: "abc", title: "Messages")])
+        old.save(to: url)
+
+        let router = Router()
+        router.restore(for: nil, from: url)
+        #expect(router.tab == .home)
+        let messages: [Destination] = [.messages, .convo(id: "abc", title: "Messages")]
+        #expect(router.homePath == messages)
+
         router.notificationFilter = "mentions"
         router.openNotificationAlert(wide: false)
-        #expect(router.tab == .home && router.homePath == [.notifications])
-        #expect(router.notificationFilter == nil && router.messagesPath == [chat])
+        #expect(router.tab == .notifications && router.notificationsPath.isEmpty)
+        #expect(router.notificationFilter == nil && router.homePath == messages)
         router.push(.post(uri: uri))
+        #expect(router.location(wide: false).screens == [.post(uri)])
         router.openNotificationAlert(wide: false)
-        #expect(router.homePath == [.notifications] && router.notificationVisit == 2)
+        #expect(router.notificationsPath.isEmpty && router.notificationVisit == 2)
         router.openNotificationAlert(wide: true)
         #expect(router.sidebar == .notifications && router.homePath.isEmpty)
     }
 
-    @Test func previousNotificationTabRestoresBehindTheHomeBell() throws {
+    @Test func homeBellSnapshotRestoresInNotificationsTab() throws {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         var snapshot = NavigationResume(viewer: viewer, tab: .home, sidebar: .home, pane: .feed,
-                                        feedItem: nil, flowItem: nil, path: [.post(uri: uri)], browserPost: nil)
+                                        feedItem: nil, flowItem: nil, path: [.notifications, .post(uri: uri)], browserPost: nil)
         snapshot.notificationFilter = "mentions"
-        var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any])
-        legacy["tab"] = "notifications"
-        try JSONSerialization.data(withJSONObject: legacy).write(to: url)
+        snapshot.save(to: url)
         let router = Router()
         router.restore(for: viewer, from: url)
-        #expect(router.tab == .home && router.homePath == [.notifications, .post(uri: uri)])
-        #expect(router.messagesPath.isEmpty && router.notificationFilter == "mentions")
+        #expect(router.tab == .notifications && router.notificationsPath == [.post(uri: uri)])
+        #expect(router.homePath.isEmpty && router.notificationFilter == "mentions")
         #expect(NavigationResume.load(viewer: nil, from: url) == nil)
     }
 

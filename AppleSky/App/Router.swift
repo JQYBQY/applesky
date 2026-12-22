@@ -64,7 +64,7 @@ final class Router {
 
     var homePath: [Destination] = []
     var searchPath: [Destination] = []
-    var messagesPath: [Destination] = []
+    var notificationsPath: [Destination] = []
     var profilePath: [Destination] = []
 
     private(set) var viewer: String?
@@ -81,12 +81,11 @@ final class Router {
             sidebar = .notifications
             homePath.removeAll()
         } else {
-            tab = .home
-            if let existing = homePath.firstIndex(of: .notifications) {
-                homePath = Array(homePath[...existing])
-            } else {
-                push(.notifications)
-            }
+            tab = .notifications
+            notificationsPath.removeAll()
+            showingQuickSettings = false
+            browserRequest = nil
+            postInfoRequest = nil
         }
     }
 
@@ -107,20 +106,20 @@ final class Router {
         pendingFlowItem = state.flowItem
         let path = state.screens.map { $0.destination(viewer: did) }
         switch tab {
-        case .home, .compose: homePath = path
+        case .home, .compose, .messages: homePath = path
         case .search: searchPath = path
         case .profile: profilePath = path
-        case .messages: messagesPath = path
+        case .notifications: notificationsPath = path
         }
     }
 
     func location(wide: Bool) -> NavigationResume {
         let selected = wide ? AppTab.home : tab
         let path = switch selected {
-        case .home, .compose: homePath
+        case .home, .compose, .messages: homePath
         case .search: searchPath
         case .profile: profilePath
-        case .messages: messagesPath
+        case .notifications: notificationsPath
         }
         var result = NavigationResume(viewer: viewer, tab: selected, sidebar: sidebar ?? .home,
                                       pane: homePane, feedItem: feedItem, flowItem: flowItem,
@@ -130,7 +129,7 @@ final class Router {
             ((wide ? sidebar == .profile : selected == .profile) && profileSection.actor == viewer) {
             result.profileSection = profileSection
         }
-        if (wide && sidebar == .notifications) || result.screens.contains(.notifications) {
+        if (wide ? sidebar == .notifications : selected == .notifications) || result.screens.contains(.notifications) {
             result.notificationFilter = notificationFilter
         }
         return result
@@ -153,7 +152,7 @@ final class Router {
         sidebar = .home
         homePath = []
         searchPath = []
-        messagesPath = []
+        notificationsPath = []
         profilePath = []
         browserRequest = nil
         homePane = .feed
@@ -195,9 +194,9 @@ final class Router {
     var currentPathIsEmpty: Bool {
         switch tab {
         // `compose` is never actually selected; it shares Home's stack for completeness.
-        case .home, .compose: homePath.isEmpty
+        case .home, .compose, .messages: homePath.isEmpty
         case .search: searchPath.isEmpty
-        case .messages: messagesPath.isEmpty
+        case .notifications: notificationsPath.isEmpty
         case .profile: profilePath.isEmpty
         }
     }
@@ -228,9 +227,9 @@ final class Router {
         browserRequest = nil
         postInfoRequest = nil
         switch tab {
-        case .home, .compose: homePath.append(d)
+        case .home, .compose, .messages: homePath.append(d)
         case .search: searchPath.append(d)
-        case .messages: messagesPath.append(d)
+        case .notifications: notificationsPath.append(d)
         case .profile: profilePath.append(d)
         }
     }

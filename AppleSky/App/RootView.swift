@@ -1,9 +1,9 @@
 import SwiftUI
 import Translation
 
-/// Root tabs along an Instagram-style bottom bar: Home, Search, New post, Messages and
+/// Root tabs along an Instagram-style bottom bar: Home, Search, New post, Notifications and
 /// your Profile. It's the system tab bar, so every screen — pushed ones included — insets its
-/// content above it for free. The Notifications bell lives on Home.
+/// content above it for free. The Messages button lives on Home.
 struct RootView: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
@@ -24,6 +24,7 @@ struct RootView: View {
         }
         .environment(\.openURL, OpenURLAction { url in router.handle(url: url) })
         .modifier(PostPresentations())
+        .environment(\.messageUnreadCount, messageBadge?.viewer == session.activeDid ? (messageBadge?.count ?? 0) : 0)
         // Checkpoint navigation while visible as an update can replace the running process.
         // Background refreshes must never overwrite the last foreground location.
         .onChange(of: router.location(wide: horizontalSizeClass == .regular)) { _, location in
@@ -164,14 +165,12 @@ struct RootView: View {
                 // Never shown: choosing this tab opens the composer instead (`tabSelection`).
                 Color.clear
             }
-            Tab(value: AppTab.messages) {
-                stack($router.messagesPath, rootItem: .messages) {
-                    ChatListScreen().id(session.activeDid)
+            Tab("Notifications", systemImage: "bell", value: AppTab.notifications) {
+                stack($router.notificationsPath, rootItem: .notifications) {
+                    NotificationsScreen(active: router.tab == .notifications).id(router.notificationVisit)
                 }
-            } label: {
-                Label("Messages", image: "SharePlane")
             }
-            .badge(messageBadge?.viewer == session.activeDid ? (messageBadge?.count ?? 0) : 0)
+            .badge(session.notificationReads.badge)
             Tab(value: AppTab.profile) {
                 stack($router.profilePath, rootItem: .profile) {
                     profileRoot
@@ -207,7 +206,7 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await refreshBadges() } }
         }
-        .onChange(of: router.homePath.contains(.notifications)) { _, showing in
+        .onChange(of: router.tab == .notifications) { _, showing in
             if !showing { Task { await refreshUnread() } }
         }
         .onChange(of: session.messageReadRevision) {
@@ -366,9 +365,13 @@ private struct AccountSwitchFeedback: View {
         .environment(Router())
 }
 
+extension EnvironmentValues {
+    @Entry var messageUnreadCount = 0
+}
+
 extension SidebarItem {
     static let primary: [SidebarItem] = [.home, .search, .savedThreads]
-    static let secondary: [SidebarItem] = [.notifications, .messages, .profile, .boards, .lists, .settings]
+    static let secondary: [SidebarItem] = [.messages, .notifications, .profile, .boards, .lists, .settings]
 
     var title: String {
         switch self {

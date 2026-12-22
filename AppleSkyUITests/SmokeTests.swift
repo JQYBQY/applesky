@@ -17,16 +17,16 @@ final class SmokeTests: XCTestCase {
         app.launch()
     }
 
-    /// The bottom bar: Home, Search, New post, Messages and Profile. Boards stays behind
+    /// The bottom bar: Home, Search, New post, Notifications and Profile. Boards stays behind
     /// the account button.
     func testTabsExistAndSwitch() {
-        for tab in ["Home", "Search", "Messages", "Profile"] {
+        for tab in ["Home", "Search", "Notifications", "Profile"] {
             let button = app.tabBars.firstMatch.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 10), "\(tab) tab missing")
             button.tap()
         }
         XCTAssertTrue(app.buttons["New post"].firstMatch.exists, "New post missing from the bottom bar")
-        XCTAssertFalse(app.tabBars.firstMatch.buttons["Notifications"].exists)
+        XCTAssertFalse(app.tabBars.firstMatch.buttons["Messages"].exists)
         XCTAssertFalse(app.buttons["Boards"].exists, "Boards should not be a tab")
     }
 
@@ -128,22 +128,16 @@ final class SmokeTests: XCTestCase {
         }
     }
 
-    func testGridMenuLetsFirstDragMoveFeed() throws {
+    func testGridMenuOpensMoreActions() throws {
         let buttons = app.buttons.matching(identifier: "grid-more")
         XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 30))
         let visible = app.frame.insetBy(dx: 0, dy: 120)
         let button = try XCTUnwrap(buttons.allElementsBoundByIndex.first { visible.contains($0.frame) && $0.isHittable })
-        let initial = button.frame
         button.tap()
-        let menu = app.buttons["More actions"].firstMatch
-        XCTAssertTrue(menu.waitForExistence(timeout: 3))
-        XCTAssertTrue(button.isHittable)
-        let x: CGFloat = initial.midX < app.frame.midX ? 0.91 : 0.09
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.7))
-        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -120)),
-                    withVelocity: .slow, thenHoldForDuration: 0.2)
-        XCTAssertTrue(menu.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(!button.exists || button.frame.minY < initial.minY - 40)
+        let actions = app.buttons["More actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.tap()
+        XCTAssertTrue(app.buttons["Open in Bluesky"].firstMatch.waitForExistence(timeout: 5))
     }
 
     func testGridImageOpensPost() throws {
@@ -192,18 +186,18 @@ final class SmokeTests: XCTestCase {
                        "- should lower it back to off")
     }
 
-    /// Home's header is Settings, the feed switcher and Notifications; the account panel lives behind
+    /// Home's header is Settings, the feed switcher and Messages; the account panel lives behind
     /// the Profile avatar button.
-    func testHomeHeaderHasSettingsAndNotifications() {
+    func testHomeHeaderHasSettingsAndMessages() {
         app.buttons["Home"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 15),
                       "Settings should be the top-left button on Home")
-        XCTAssertTrue(app.buttons["Notifications"].firstMatch.exists,
-                      "Notifications should be the top-right button on Home")
+        XCTAssertTrue(app.buttons["Messages"].firstMatch.exists,
+                      "Messages should be the top-right button on Home")
         XCTAssertLessThan(app.buttons["Settings"].firstMatch.frame.midX, app.frame.width * 0.35,
                           "Settings belongs on the leading side")
-        XCTAssertGreaterThan(app.buttons["Notifications"].firstMatch.frame.midX, app.frame.width * 0.65,
-                             "Notifications belongs on the trailing side")
+        XCTAssertGreaterThan(app.buttons["Messages"].firstMatch.frame.midX, app.frame.width * 0.65,
+                             "Messages belongs on the trailing side")
     }
 
     func testHomePostsStartBelowFloatingButtonsAndReturnThere() {
@@ -214,9 +208,9 @@ final class SmokeTests: XCTestCase {
         }
         let settings = app.buttons["Settings"].firstMatch
         let feed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Feed:'")).firstMatch
-        let notifications = app.buttons["Notifications"].firstMatch
+        let messages = app.buttons["Messages"].firstMatch
         let first = cards.firstMatch.frame
-        let buttons = [settings, feed, notifications]
+        let buttons = [settings, feed, messages]
         let frames = buttons.map { $0.frame }
         let bottom = frames.map(\.maxY).max() ?? 0
         XCTAssertGreaterThanOrEqual(first.minY, bottom, "The first post must clear the controls")
@@ -241,7 +235,7 @@ final class SmokeTests: XCTestCase {
 
     func testNotificationsHasNoAccountButton() {
         app.tabBars.firstMatch.buttons["Home"].tap()
-        let bell = app.buttons["Notifications"].firstMatch
+        let bell = app.tabBars.firstMatch.buttons["Notifications"]
         XCTAssertTrue(bell.waitForExistence(timeout: 10))
         bell.tap()
         XCTAssertTrue(app.buttons["Sign in"].firstMatch.waitForExistence(timeout: 5))

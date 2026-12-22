@@ -256,7 +256,9 @@ struct MediaPreloader: DynamicProperty {
                  enabled: Bool = true) -> Trigger? {
         guard enabled, active, phase == .active, !settings.textOnly, width > 0,
               NetworkMonitor.shared.canPreloadImages else { return nil }
-        return Trigger(index: index, count: count, width: width, layout: layout,
+        // Appending far below this row cannot change its six-row window.
+        // Avoid re-triggering every mounted cell when another page arrives.
+        return Trigger(index: index, count: min(count, index + 7), width: width, layout: layout,
                        sensitive: settings.nsfw == .nsfw, wifi: NetworkMonitor.shared.canPreloadVideo)
     }
 

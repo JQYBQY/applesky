@@ -2,9 +2,9 @@ import Foundation
 
 /// The bottom bar, left to right. `compose` is a button that lives in the bar: tapping it
 /// opens the composer over whatever tab you're on, and it never becomes the selected tab.
-/// Notifications open from the bell on Home.
+/// The old Messages tab value is retained for decoding saved navigation.
 enum AppTab: String, Codable {
-    case home, search, compose, messages, profile
+    case home, search, compose, notifications, profile, messages
 }
 
 /// Physical page order. Preserve old raw values in navigation snapshots.
@@ -108,8 +108,8 @@ enum SavedScreen: Codable, Equatable {
 
 struct NavigationResume: Codable, Equatable {
     let viewer: String?
-    let tab: AppTab
-    let sidebar: SidebarItem
+    private(set) var tab: AppTab
+    private(set) var sidebar: SidebarItem
     let pane: HomePane
     let feedItem: String?
     let flowItem: String?
@@ -143,20 +143,16 @@ struct NavigationResume: Codable, Equatable {
 
     static func load(viewer: String?, from url: URL = file) -> Self? {
         guard let data = try? Data(contentsOf: url) else { return nil }
-        let decoder = JSONDecoder()
-        if let saved = try? decoder.decode(Self.self, from: data) {
-            guard saved.viewer == viewer, saved.tab != .compose, saved.screens.count <= 12 else { return nil }
-            return saved
+        guard var saved = try? JSONDecoder().decode(Self.self, from: data),
+              saved.viewer == viewer, saved.tab != .compose, saved.screens.count <= 12 else { return nil }
+        if saved.tab == .messages {
+            saved.tab = .home
+            saved.sidebar = .home
+            saved.screens = [.messages] + saved.screens.suffix(11)
+        } else if saved.tab == .home, saved.sidebar == .home, saved.screens.first == .notifications {
+            saved.tab = .notifications
+            saved.screens.removeFirst()
         }
-        // Older versions saved Notifications as a tab. Keep its filter and
-        // drill-down screens, with the bell's destination at the bottom.
-        guard var old = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              old["tab"] as? String == "notifications" else { return nil }
-        old["tab"] = AppTab.home.rawValue
-        guard let migrated = try? JSONSerialization.data(withJSONObject: old),
-              var saved = try? decoder.decode(Self.self, from: migrated),
-              saved.viewer == viewer, saved.screens.count <= 12 else { return nil }
-        saved.screens = [.notifications] + saved.screens.suffix(11)
         return saved
     }
 

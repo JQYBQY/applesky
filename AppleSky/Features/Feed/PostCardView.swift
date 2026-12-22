@@ -843,7 +843,7 @@ private struct GridMenuButton: View {
     let post: PostView
 
     var body: some View {
-        ScrollingMenu(width: 232) {
+        Menu {
             GridPostActions(post: post)
         } label: {
             Image(systemName: "ellipsis")
@@ -851,6 +851,8 @@ private struct GridMenuButton: View {
                 .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .foregroundStyle(Color.accentColor)
         .accessibilityLabel("More")
         .accessibilityIdentifier("grid-more")
