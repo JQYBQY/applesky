@@ -48,7 +48,7 @@ struct NotificationPaging {
         let needsMore: Bool
 
         init(offset: CGFloat, remaining: CGFloat, content: CGFloat, available: CGFloat) {
-            position = NotificationPaging.position(offset: offset, remaining: remaining)
+            position = NotificationPaging.position(offset: offset, remaining: remaining, lead: max(200, available * 1.5))
             needsMore = available > 0 && content > 0 && content <= available + 1
         }
     }
@@ -66,8 +66,8 @@ struct NotificationPaging {
     mutating func beginScroll() { armed = true }
     mutating func endScroll() { armed = false }
 
-    static func position(offset: CGFloat, remaining: CGFloat) -> Int {
-        guard offset > 0, remaining < 200 else { return 0 }
+    static func position(offset: CGFloat, remaining: CGFloat, lead: CGFloat = 200) -> Int {
+        guard offset > 0, remaining < lead else { return 0 }
         return Int(offset / 8)
     }
 

@@ -1359,11 +1359,15 @@ struct QuotesScreen: View {
                     }
             }
             if cursor != nil {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .onAppear { Task { await load() } }
+                if let error {
+                    Button(error) { Task { await load() } }
+                        .frame(maxWidth: .infinity)
+                } else if loading {
+                    ProgressView().frame(maxWidth: .infinity)
+                }
             }
         }
+        .preloadPostPage(cursor: error == nil ? cursor : nil) { await load() }
         .listStyle(.plain)
         .postListCanvas()
         .navigationTitle("Quotes")
@@ -1403,7 +1407,7 @@ struct QuotesScreen: View {
                 try await BskyAPI.quotes(t, uri: uri, cursor: cursor)
             }
             posts += index.newPosts(page.posts, reset: cursor == nil)
-            cursor = page.posts.isEmpty ? nil : page.cursor
+            cursor = page.posts.isEmpty || page.cursor == cursor ? nil : page.cursor
             error = nil
         } catch {
             self.error = friendlyError(error)

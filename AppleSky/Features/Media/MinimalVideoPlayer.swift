@@ -75,17 +75,25 @@ final class VideoPlayback {
     private(set) var muted: Bool
     private let preference: VideoMute
     private let activateAudio: () throws -> Void
+    private let deactivateAudio: () -> Void
     @ObservationIgnored private var volumeObserver: NSKeyValueObservation?
     @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
     @ObservationIgnored private var resumeAfterInterruption = false
 
     init(preference: VideoMute = .shared, activateAudio: @escaping () throws -> Void = {
         let session = AVAudioSession.sharedInstance()
-        if session.category != .playback || session.mode != .moviePlayback {
+        do {
             try session.setCategory(.playback, mode: .moviePlayback)
+            try session.setActive(true)
+        } catch {
+            VideoPlaybackManager.mixWithOtherAudio()
+            throw error
         }
-        try session.setActive(true)
+    }, deactivateAudio: @escaping () -> Void = {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        VideoPlaybackManager.mixWithOtherAudio()
     }) {
+        self.deactivateAudio = deactivateAudio
         self.preference = preference
         self.muted = preference.muted
         self.activateAudio = activateAudio
@@ -158,6 +166,9 @@ final class VideoPlayback {
         let existing = player.currentItem
         let matches = (existing?.asset as? AVURLAsset)?.url == url && existing?.status != .failed
         if !matches || configuredItem !== existing {
+            player.pause()
+            VideoPlaybackManager.shared.releaseAudio(for: player)
+            playing = false
             detachFrameOutput()
             captionsTask?.cancel()
             let item = (matches ? existing : nil) ?? VideoPlaybackManager.shared.makeItem(for: url)
@@ -176,7 +187,7 @@ final class VideoPlayback {
             if existing !== item { player.replaceCurrentItem(with: item) }
             configuredItem = item
             muted = preference.muted
-            player.isMuted = muted
+            player.isMuted = true
             player.actionAtItemEnd = .none
             player.preventsDisplaySleepDuringVideoPlayback = true
 
@@ -293,6 +304,7 @@ final class VideoPlayback {
                     } else {
                         let advance = self.playing && self.endBehavior == .advance
                         self.player.pause()
+                        VideoPlaybackManager.shared.releaseAudio(for: self.player)
                         self.playing = false
                         self.replayFromStart()
                         if advance { self.completions += 1 }
@@ -345,6 +357,7 @@ final class VideoPlayback {
             guard playing, !scrubbing else { return }
             resumeAfterInterruption = true
             player.pause()
+            VideoPlaybackManager.shared.releaseAudio(for: player)
             playing = false
         case .ended:
             guard resumeAfterInterruption else { return }
@@ -386,6 +399,7 @@ final class VideoPlayback {
     func pause() {
         resumeAfterInterruption = false
         player.pause()
+        VideoPlaybackManager.shared.releaseAudio(for: player)
         playing = false
         pausedByUser = true
     }
@@ -399,6 +413,7 @@ final class VideoPlayback {
         resumeAfterScrub = playing
         scrubbing = true
         player.pause()
+        VideoPlaybackManager.shared.releaseAudio(for: player)
     }
 
     /// Moves the playhead while the finger is down. Sloppy tolerances on purpose — an exact
@@ -458,7 +473,7 @@ final class VideoPlayback {
 
     func setSpeed(_ value: Float) {
         speed = value
-        if playing { backingPlayer?.rate = value }
+        if playing, !scrubbing { backingPlayer?.rate = value }
     }
 
     /// Never change device volume or unmute a background preview.
@@ -482,14 +497,17 @@ final class VideoPlayback {
     private func applySound(_ requestedMute: Bool) {
         muted = requestedMute
         guard let player = backingPlayer else { return }
-        if !requestedMute, playing, VideoPlaybackManager.shared.isCurrent(player) {
-            do {
-                try activateAudio()
-            } catch {
-                // A call or another session can deny activation. Keep the speaker
-                // tappable for retry without changing the saved sound preference.
-                muted = true
-            }
+        let manager = VideoPlaybackManager.shared
+        guard !requestedMute, playing, !scrubbing, manager.isCurrent(player) else {
+            player.isMuted = true
+            manager.releaseAudio(for: player)
+            return
+        }
+        do {
+            try manager.acquireAudio(for: player, activate: activateAudio, deactivate: deactivateAudio)
+        } catch {
+            // Keep the speaker tappable without changing the saved preference.
+            muted = true
         }
         player.isMuted = muted
     }
@@ -533,6 +551,7 @@ final class VideoPlayback {
     func suspendReel() {
         guard let backingPlayer else { return }
         backingPlayer.pause()
+        VideoPlaybackManager.shared.releaseAudio(for: backingPlayer)
         playing = false
         resumeAfterScrub = false
         endScrub()

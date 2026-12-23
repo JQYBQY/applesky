@@ -105,7 +105,7 @@ struct MasonryColumns<Item: TimelineEntry, Cell: View>: View where Item.ID: Equa
     static var spacing: CGFloat { 4 }
     /// How many posts from the end of the list still count as "near the bottom" — page
     /// then, not when the sentinel finally appears, so the next screenful is already loaded.
-    private var prefetchLead: Int { 16 }
+    private var prefetchLead: Int { 22 }
 
     /// Column width for a masonry laid out in `containerWidth`, gutters removed.
     static func columnWidth(containerWidth: CGFloat, columns: Int) -> CGFloat {
@@ -249,5 +249,36 @@ struct MasonryGrid<Item: TimelineEntry, Cell: View>: View {
             // timeline offset that can be beyond one entire Grid column.
             .id(mode)
         }
+    }
+}
+
+
+/// Fetch a cursor page while there is still room to scroll. A changed cursor
+/// allows a short page to fill the lookahead without another gesture.
+private struct PostPageLookahead: ViewModifier {
+    let cursor: String?
+    let fetch: () async -> Void
+    @State private var nearEnd = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                let viewport = geometry.visibleRect
+                return viewport.height > 0 && geometry.contentSize.height - viewport.maxY <= viewport.height * 1.5
+            } action: { _, close in
+                nearEnd = close
+            }
+            .task(id: nearEnd ? cursor : nil) {
+                guard nearEnd, cursor != nil else { return }
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                guard !Task.isCancelled else { return }
+                await fetch()
+            }
+    }
+}
+
+extension View {
+    func preloadPostPage(cursor: String?, fetch: @escaping () async -> Void) -> some View {
+        modifier(PostPageLookahead(cursor: cursor, fetch: fetch))
     }
 }

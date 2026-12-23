@@ -135,7 +135,7 @@ struct FeedStoreTests {
         }
         #expect(urls.misses == 11)
         let forward = window(2, false, .cards)
-        #expect(forward.pictures.map(\.url.lastPathComponent) == ["3","4","5","6","7","8"])
+        #expect(forward.pictures.map(\.url.lastPathComponent) == ["3","4","5","6","7","8","9","10","11"])
         #expect(forward.pictures.allSatisfy { $0.width == 304 })
         #expect(window(2, true, .cards).pictures.map(\.url.lastPathComponent) == ["1","0"])
         #expect(window(11, false, .cards).pictures.isEmpty)
@@ -143,7 +143,7 @@ struct FeedStoreTests {
         let photosAhead = window(4, false, .photos)
         #expect(photosAhead.pictures.filter { $0.width == 608 }.map(\.url.path) == ["/full/5"])
         let cellular = window(4, false, .photos, wifi: false)
-        #expect(cellular.pictures.count == 3)
+        #expect(cellular.pictures.count == 5)
         #expect(cellular.pictures.allSatisfy { $0.width == 304 })
     }
 

@@ -197,7 +197,7 @@ enum ProfilePaging {
 
     /// Page according to the actual vertical viewport, even in a short section.
     static func nearEnd(bottom: CGFloat, height: CGFloat, viewport: CGFloat) -> Bool {
-        viewport > 0 && height.isFinite && height > 0 && height - bottom <= viewport * 1.25
+        viewport > 0 && height.isFinite && height > 0 && height - bottom <= viewport * 2
     }
 }
 

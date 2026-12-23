@@ -34,6 +34,14 @@ final class PreviewURLs {
 struct MediaWindow {
     enum Layout: Equatable {
         case cards, photos, profile, forum, reels
+
+        func lead(wifi: Bool) -> Int {
+            switch self {
+            case .reels: wifi ? 2 : 3
+            case .forum: wifi ? 8 : 4
+            case .cards, .photos, .profile: wifi ? 10 : 5
+            }
+        }
     }
 
     struct Picture: Hashable {
@@ -62,18 +70,27 @@ struct MediaWindow {
                      post: (Int) -> PostView) -> Self {
         var result = Self()
         guard width > 0, (0..<count).contains(index) else { return result }
-        let limit = wifi ? (layout == .reels ? 2 : 6) : 3
-        let budget = wifi ? 10 : 4
+        let limit = layout.lead(wifi: wifi)
+        let budget = wifi ? 10 : 5
         for step in 1...limit {
             let i = backward ? index - step : index + step
             guard i >= 0, i < count, result.pictures.count < budget else { break }
             let row = post(i)
-            guard let source = PostMedia.source(row.embed), eligible(row, allowSensitive: allowSensitive) else { continue }
+            guard eligible(row, allowSensitive: allowSensitive) else { continue }
+            guard let source = PostMedia.source(row.embed) else {
+                if let quote = row.embed?.quotedRecord, !quote.isDetached, !quote.isBlocked, !quote.isNotFound,
+                   allowSensitive || !ContentLabels.isNsfw(quote),
+                   let preview = quote.previewMedia?.preview(at: 0, parse: parse) {
+                    // Quoted cards use their own decode width independent of the feed column.
+                    result.pictures.append(Picture(url: preview, width: layout == .cards ? 240 : 420))
+                }
+                continue
+            }
             if case let .video(playlist, _, _, aspect) = source {
                 if let poster = source.preview(at: 0, parse: parse) {
                     result.pictures.append(Picture(url: poster, width: layout == .reels ? 600 : width))
                 }
-                if wifi, layout != .profile, layout != .reels, step <= 3, result.clip == nil,
+                if wifi, layout != .profile, layout != .reels, step <= 4, result.clip == nil,
                    let url = parse(playlist), url.scheme?.lowercased() == "https", url.host != nil {
                     result.clip = Clip(url: url, width: width, aspect: aspect)
                 }
@@ -89,7 +106,7 @@ struct MediaWindow {
                 result.pictures.append(Picture(url: url, width: previewWidth))
             }
             // Only the nearest carousel's first slide gets a full decode.
-            if carousel, wifi, step == 1, width <= 500, let first = source.first, !first.isGIF,
+            if carousel, wifi, step == 1, result.pictures.count < budget, width <= 500, let first = source.first, !first.isGIF,
                let full = first.fullURL, full != first.thumbURL || layout == .reels {
                 result.pictures.append(Picture(url: full, width: width * 2))
             }
@@ -256,10 +273,10 @@ struct MediaPreloader: DynamicProperty {
                  enabled: Bool = true) -> Trigger? {
         guard enabled, active, phase == .active, !settings.textOnly, width > 0,
               NetworkMonitor.shared.canPreloadImages else { return nil }
-        // Appending far below this row cannot change its six-row window.
-        // Avoid re-triggering every mounted cell when another page arrives.
-        return Trigger(index: index, count: min(count, index + 7), width: width, layout: layout,
-                       sensitive: settings.nsfw == .nsfw, wifi: NetworkMonitor.shared.canPreloadVideo)
+        let wifi = NetworkMonitor.shared.canPreloadVideo
+        // Appending beyond the lookahead shouldn't retrigger mounted cells.
+        return Trigger(index: index, count: min(count, index + layout.lead(wifi: wifi) + 1),
+                       width: width, layout: layout, sensitive: settings.nsfw == .nsfw, wifi: wifi)
     }
 
     func update(_ trigger: Trigger?, lane: Int = 0, post: @escaping (Int) -> PostView) {

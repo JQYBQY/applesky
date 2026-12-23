@@ -15,6 +15,8 @@ struct FullscreenVideo: View {
 
     @Environment(\.profileVideos) private var profileVideos
     @Environment(AppSettings.self) private var settings
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var resumeAfterBackground = false
     @State private var automaticRequest = false
     @State private var owned: VideoPlayback?
     @State private var advanced: PostView?
@@ -42,6 +44,16 @@ struct FullscreenVideo: View {
         .environment(\.colorScheme, .dark)
         .onAppear {
             if original == nil, owned == nil { play(url) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard let player = owned ?? original else { return }
+            if phase == .active {
+                if resumeAfterBackground { player.play() }
+                resumeAfterBackground = false
+            } else if player.playing {
+                resumeAfterBackground = true
+                player.pause()
+            }
         }
         .onChange(of: VideoMute.shared.muted) { _, muted in owned?.setMuted(muted) }
         .onChange(of: settings.videoAutoscroll) { _, enabled in

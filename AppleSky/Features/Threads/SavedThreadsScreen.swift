@@ -430,7 +430,7 @@ struct WatchButton: View {
 
 enum ForumPaging {
     static func nearEnd(top: CGFloat, bottom: CGFloat, height: CGFloat) -> Bool {
-        top > 0 && height > 0 && height - bottom <= 420
+        top > 0 && height > 0 && height - bottom <= max(420, (bottom - top) * 1.5)
     }
 }
 

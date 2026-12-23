@@ -69,12 +69,15 @@ struct LinkPostsScreen: View {
                 }
             }
             if cursor != nil {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden)
-                    .onAppear { Task { await loadMore() } }
+                if let error {
+                    Button(error) { Task { await loadMore() } }
+                        .frame(maxWidth: .infinity)
+                } else if loading {
+                    ProgressView().frame(maxWidth: .infinity)
+                }
             }
         }
+        .preloadPostPage(cursor: error == nil ? cursor : nil) { await loadMore() }
         .listStyle(.plain)
         .postListCanvas()
         .navigationTitle("Link discussion")
@@ -275,7 +278,7 @@ struct LinkPostsScreen: View {
             }
             let fresh = index.newPosts(page.posts, reset: cursor == nil)
             posts += fresh
-            cursor = page.posts.isEmpty ? nil : page.cursor
+            cursor = page.posts.isEmpty || page.cursor == cursor ? nil : page.cursor
             error = nil
         } catch {
             self.error = friendlyError(error)

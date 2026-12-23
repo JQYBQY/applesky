@@ -6,7 +6,10 @@ import AVKit
 /// Feed cells may play together; a focused player (post detail / Flow) still takes the stage.
 @MainActor
 final class VideoPlaybackManager {
-    static let shared = VideoPlaybackManager()
+    static let shared: VideoPlaybackManager = {
+        mixWithOtherAudio()
+        return VideoPlaybackManager()
+    }()
 
     // Feed cells know their URL. Skip AVFoundation queries for unrelated
     // streams when preloading or opening a post.
@@ -18,6 +21,29 @@ final class VideoPlaybackManager {
     private var feedPlayers: [Preview] = []
     /// Full-screen / detail player — while set, feed cells stay paused.
     private weak var exclusive: AVPlayer?
+    private weak var audioOwner: AVPlayer?
+    private var deactivateAudio: (() -> Void)?
+
+    static func mixWithOtherAudio() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+    }
+
+    func acquireAudio(for player: AVPlayer, activate: () throws -> Void,
+                      deactivate: @escaping () -> Void) throws {
+        guard exclusive === player, audioOwner !== player else { return }
+        try activate()
+        audioOwner = player
+        deactivateAudio = deactivate
+    }
+
+    func releaseAudio(for player: AVPlayer) {
+        guard audioOwner === player else { return }
+        audioOwner = nil
+        let release = deactivateAudio
+        deactivateAudio = nil
+        release?()
+    }
 
     func isCurrent(_ player: AVPlayer) -> Bool { exclusive === player }
 
@@ -40,7 +66,11 @@ final class VideoPlaybackManager {
     /// Focused player (post detail, Flow, lightbox). Pauses every feed cell.
     func makeCurrent(_ player: AVPlayer) {
         guard exclusive !== player else { return }
-        if let exclusive { exclusive.pause() }
+        if let exclusive {
+            exclusive.pause()
+            exclusive.isMuted = true
+            releaseAudio(for: exclusive)
+        }
         else { for entry in feedPlayers where !entry.parked && entry.player !== player { entry.player?.pause() } }
         exclusive = player
     }
@@ -72,6 +102,7 @@ final class VideoPlaybackManager {
 
     func deactivate(_ player: AVPlayer) {
         player.pause()
+        releaseAudio(for: player)
         forgetPreview(player)
         if exclusive === player {
             exclusive = nil

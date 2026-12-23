@@ -355,8 +355,8 @@ struct VideoGestureTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preference = VideoMute(defaults: defaults)
         preference.muted = true
-        let first = VideoPlayback(preference: preference) {}
-        let second = VideoPlayback(preference: preference) {}
+        let first = VideoPlayback(preference: preference, activateAudio: {})
+        let second = VideoPlayback(preference: preference, activateAudio: {})
         defer { first.teardown(); second.teardown() }
         first.play()
         first.pause()
@@ -450,7 +450,7 @@ struct VideoGestureTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preference = VideoMute(defaults: defaults)
         var activations = 0
-        let video = VideoPlayback(preference: preference) { activations += 1 }
+        let video = VideoPlayback(preference: preference, activateAudio: { activations += 1 })
         defer { video.teardown() }
         #expect(!preference.muted)
         video.play()
@@ -462,7 +462,7 @@ struct VideoGestureTests {
         #expect(video.player.isMuted && activations == 1)
         video.toggleMuted()
         #expect(!video.player.isMuted && activations == 2)
-        let restored = VideoPlayback(preference: VideoMute(defaults: defaults)) { activations += 1 }
+        let restored = VideoPlayback(preference: VideoMute(defaults: defaults), activateAudio: { activations += 1 })
         defer { restored.teardown() }
         restored.play()
         #expect(!restored.player.isMuted && activations == 3)
@@ -471,16 +471,42 @@ struct VideoGestureTests {
         #expect(activations == 3)
     }
 
+    @MainActor @Test func audiblePlaybackReleasesAudioOnMutePauseAndExit() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preference = VideoMute(defaults: defaults)
+        var events: [String] = []
+        let video = VideoPlayback(preference: preference, activateAudio: { events.append("activate") },
+                                  deactivateAudio: { events.append("release") })
+        defer { video.teardown() }
+
+        preference.muted = true
+        video.play()
+        #expect(events.isEmpty)
+        video.toggleMuted()
+        video.play()
+        #expect(events == ["activate"])
+        video.toggleMuted()
+        #expect(events == ["activate", "release"] && video.player.isMuted)
+        video.toggleMuted()
+        video.pause()
+        #expect(events == ["activate", "release", "activate", "release"])
+        video.play()
+        video.teardown()
+        #expect(events == ["activate", "release", "activate", "release", "activate", "release"])
+    }
+
     @MainActor @Test func activationFailureCanBeRetriedAndResumeRespectsPause() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preference = VideoMute(defaults: defaults)
         var attempts = 0
-        let video = VideoPlayback(preference: preference) {
+        let video = VideoPlayback(preference: preference, activateAudio: {
             attempts += 1
             if attempts == 1 { throw CocoaError(.featureUnsupported) }
-        }
+        })
         defer { video.teardown() }
         video.setMuted(true)
         video.setMuted(false)

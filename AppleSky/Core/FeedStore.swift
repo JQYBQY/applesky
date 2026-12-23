@@ -82,7 +82,7 @@ final class FeedStore {
     /// A source is topped up once its buffer drops below this.
     private static let lowWater = 8
     /// Bound speculative work to the next screen or two of previews.
-    private static let mediaPrefetchCount = 8
+    private static let mediaPrefetchCount = 10
     /// Consecutive failures before a source drops out of the mix until the next page. One
     /// blip shouldn't cost you a feed — and a page later, it gets another go.
     private static let failureLimit = 2
@@ -361,7 +361,7 @@ final class FeedStore {
               !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
               ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
         // Bound the speculative bitmap budget on wide layouts.
-        let count = min(Self.mediaPrefetchCount, max(1, Int(8 * pow(220 / max(previewWidth, 220), 2))))
+        let count = min(Self.mediaPrefetchCount, max(1, Int(10 * pow(220 / max(previewWidth, 220), 2))))
         for item in posts.prefix(count) {
             guard let preview = PostMedia.source(item.post.embed)?.previewURL,
                   MediaWindow.eligible(item.post, allowSensitive: settings.nsfw == .nsfw) else { continue }

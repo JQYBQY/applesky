@@ -190,7 +190,7 @@ struct ImmersiveFeedPane: View {
                 session.viewedSubscription(left.post.uri)
             }
             guard let new, let idx = store.positions.byID[new] else { return }
-            if idx >= items.count - 10 { Task { await store.loadMore() } }
+            if idx >= items.count - 15 { Task { await store.loadMore() } }
         }
     }
 

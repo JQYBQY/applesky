@@ -76,8 +76,8 @@ struct InteractionRegressionTests {
 
     @Test func forumPagesOnlyAfterScrollingNearEnd() {
         #expect(!ForumPaging.nearEnd(top: 0, bottom: 800, height: 800))
-        #expect(!ForumPaging.nearEnd(top: 100, bottom: 900, height: 1500))
-        #expect(ForumPaging.nearEnd(top: 280, bottom: 1080, height: 1500))
+        #expect(!ForumPaging.nearEnd(top: 100, bottom: 900, height: 2400))
+        #expect(ForumPaging.nearEnd(top: 280, bottom: 1080, height: 2100))
     }
 
     @Test func transitionPreviewIsWeakAndURLSpecific() throws {
