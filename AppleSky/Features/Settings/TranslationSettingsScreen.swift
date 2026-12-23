@@ -81,8 +81,17 @@ struct TranslationSettingsScreen: View {
                     SecureField("DeepL API key", text: $keyField)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .disabled(checking).onSubmit(save)
-                    Button(checking ? "Checking…" : "Save & check key", action: save)
-                        .disabled(checking || newKey.isEmpty)
+                    Button(action: save) {
+                        Label(checking ? "Checking…" : "Save & check key", systemImage: "checkmark.shield")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 4)
+                            .frame(minHeight: 36)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .disabled(checking || newKey.isEmpty)
                     if editing {
                         Button("Cancel") { editing = false; keyField = ""; failure = nil }
                             .disabled(checking)

@@ -217,6 +217,7 @@ struct PostDetailScreen: View {
     @State private var showingHidden = false
     @State private var parentLimit = ThreadContextWindow.batch
     @State private var readingPosition = ScrollPosition(id: "main", anchor: .top)
+    @State private var initialReplyPositionResolved = false
     @State private var threadSort: ThreadSort = .hotness
     @State private var showingGate = false
     /// Comment subtrees the reader has collapsed, by post URI.
@@ -387,9 +388,9 @@ struct PostDetailScreen: View {
                 fetched = try await session.withAuthRetry { [uri] t in try await BskyAPI.thread(t, uri: uri, depth: ThreadReplyLayout.requestDepth) }
             }
             guard !Task.isCancelled, session.generation == generation else { return }
-            // Insert the context and resolve the initial anchor in the same layout pass.
-            // Subsequent refreshes must preserve the reader's current scroll position.
-            if thread == nil, !commentsOnly, fetched.parent != nil, !readingPosition.isPositionedByUser {
+            // Embedded drawers keep their existing scroll and drag behavior.
+            if thread == nil, browserScroll != nil, !commentsOnly, fetched.parent != nil,
+               !readingPosition.isPositionedByUser {
                 readingPosition.scrollTo(id: "main", anchor: .top)
             }
             revision &+= 1
@@ -493,6 +494,7 @@ struct PostDetailScreen: View {
         let parents = context.posts
         let topIds = layout?.topIDs ?? []
         let focused = focusedPost
+        let positionReplyOnOpen = isStandalone && !parents.isEmpty && focused?.uri == uri
         return ScrollViewReader { proxy in
             GeometryReader { viewport in
                 ScrollView {
@@ -546,6 +548,18 @@ struct PostDetailScreen: View {
                             }
                         }
                         .frame(minHeight: parents.isEmpty ? nil : viewport.size.height, alignment: .top)
+                        .onGeometryChange(for: CGFloat?.self) { [threadContent] geometry in
+                            guard positionReplyOnOpen else { return nil }
+                            return geometry.frame(in: .named(threadContent)).minY
+                        } action: { origin in
+                            guard let origin, origin.isFinite, origin > 0, !initialReplyPositionResolved else { return }
+                            initialReplyPositionResolved = true
+                            // A seeded post can already be at the "main" ID before the parents
+                            // arrive. Use its actual position once they enter the layout.
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) { readingPosition.scrollTo(y: origin) }
+                        }
                         .id("main")
                     }
                     .scrollTargetLayout()
@@ -563,7 +577,10 @@ struct PostDetailScreen: View {
                     browserScroll?.offset = offset
                 }
                 .onScrollPhaseChange { _, phase in
-                    if phase == .interacting { jumps.resumeManualScroll() }
+                    if phase == .interacting {
+                        initialReplyPositionResolved = true
+                        jumps.resumeManualScroll()
+                    }
                 }
                 .scrollDismissesKeyboard(.immediately)
                 .modifier(OptionalRefreshable(enabled: !commentsOnly && browserScroll == nil) { await load() })
@@ -589,6 +606,7 @@ struct PostDetailScreen: View {
                 .onChange(of: uri) { _, _ in
                     jumps.reset()
                     parentLimit = ThreadContextWindow.batch
+                    initialReplyPositionResolved = false
                     readingPosition = ScrollPosition(id: "main", anchor: .top)
                 }
                 .onChange(of: threadSort) { jumps.resumeManualScroll() }
