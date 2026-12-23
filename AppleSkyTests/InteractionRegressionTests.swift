@@ -167,6 +167,22 @@ struct InteractionRegressionTests {
         #expect(try key(original) == first)
     }
 
+    @Test func lateTranslationKeepsTheVisibleTextAndFooterStable() {
+        let cache = TranslationResults()
+        let trigger = TranslationStore.Trigger(id: "uri|first", generation: ObjectIdentifier(cache))
+        let edited = TranslationStore.Trigger(id: "uri|edited", generation: ObjectIdentifier(cache))
+        var presentation = TranslationPresentation()
+        presentation.capture(cache[trigger.id], for: trigger)
+        let translated = TranslationState.translated(.init(text: "Hello", source: "fr", engine: .apple))
+        cache.set(trigger.id, translated)
+        #expect(presentation.state(for: trigger) == .notNeeded)
+        #expect(presentation.state(for: edited) == nil)
+        presentation.reset()
+        #expect(presentation.state(for: trigger) == nil)
+        presentation.capture(cache[trigger.id], for: trigger)
+        #expect(presentation.state(for: trigger) == translated)
+    }
+
     @Test func unchangedTextDoesNotInvalidateTheCard() {
         let cache = TranslationResults(limit: 2)
         let changed = Mutex(false)
@@ -577,6 +593,24 @@ struct ForumAndPagingRegressionTests {
         topic.record?.text = "Heading\nCaption"
         #expect(ForumPreview(topic).title == "Heading")
         #expect(ForumPreview(topic).excerpt == "Caption")
+    }
+
+    @Test func forumMembershipIgnoresHomeMediaMode() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let visibility = ForumVisibility([])
+        let discussion = post("text-discussion")
+        var photos = post("media-discussion")
+        photos.embed = EmbedView(images: [EmbedImageView(thumb: "https://example.org/a")])
+
+        for mode in [MediaMode.all, .media, .text] {
+            settings.mediaMode = mode
+            #expect(visibility.allows(discussion, settings: settings))
+            #expect(visibility.allows(photos, settings: settings))
+            #expect(ForumPreview(photos, textOnly: settings.textOnly).items.isEmpty == (mode == .text))
+        }
     }
 
     @Test func forumAlbumsLeaveRoomForTheNextPhotoAndBoundRowHeight() {

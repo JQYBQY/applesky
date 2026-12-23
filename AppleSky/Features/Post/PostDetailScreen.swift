@@ -679,7 +679,7 @@ struct PostDetailScreen: View {
 
     @ViewBuilder
     private func replies(_ layout: ThreadReplyLayout, jump: ((Double) -> Void)?) -> some View {
-        ForEach(layout.rows) { row in
+        ForEach(layout.rows.enumerated(), id: \.element.id) { index, row in
             // One lazy stack child per reply, regardless of nesting depth.
             VStack(alignment: .leading, spacing: 0) {
                 if let post = row.node.post {
@@ -708,6 +708,12 @@ struct PostDetailScreen: View {
                 }
             }
             .background(row.node.post?.uri == revealReply ? Color.accentColor.opacity(0.10) : .clear, in: .rect(cornerRadius: 12))
+            .onAppear {
+                let upcoming = layout.rows.dropFirst(index + 1).prefix(8).lazy.compactMap {
+                    $0.hiddenByOwner ? nil : $0.node.post
+                }
+                TranslationStore.shared.prefetch(upcoming, allowSensitive: settings.nsfw != .sfw)
+            }
             .id(row.id)
         }
         if !hiddenReplies.isEmpty {

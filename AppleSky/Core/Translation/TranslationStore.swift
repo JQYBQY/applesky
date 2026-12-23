@@ -184,6 +184,19 @@ final class TranslationStore {
 
     // MARK: Translating
 
+    /// Warm the next few posts without competing with an unlimited number
+    /// of offscreen translations during a fast scroll.
+    func prefetch(_ posts: some Sequence<PostView>, allowSensitive: Bool) {
+        guard isEnabled else { return }
+        for post in posts.prefix(8) {
+            guard inFlight.count < 12 else { break }
+            guard MediaWindow.eligible(post, allowSensitive: allowSensitive),
+                  !post.text.isEmpty, !RichText.hasSpoilers(post.text) else { continue }
+            translateIfNeeded(id: TranslationPolicy.version(id: post.uri, cid: post.cid),
+                              text: post.text, langs: post.record?.langs)
+        }
+    }
+
     /// Called as a post comes on screen. Cheap and idempotent: it returns immediately for text
     /// already translated, already in the reader's language, or already being worked on.
     func translateIfNeeded(id: String, text: String, langs: [String]?) {
@@ -361,6 +374,12 @@ enum TranslationPolicy {
             s = regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " ")
         }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Edits keep the URI but must never inherit the previous text's translation.
+    static func version(id: String, cid: String?) -> String {
+        guard let cid, !cid.isEmpty else { return id }
+        return id + "|" + cid
     }
 
     /// Display name for a language code ("ja" → "Japanese").

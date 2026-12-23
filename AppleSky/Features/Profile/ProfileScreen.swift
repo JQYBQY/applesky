@@ -1491,6 +1491,12 @@ private struct ProfileCards<Placeholder: View>: View, Equatable {
                                                              layout: .profile, enabled: !preview), initial: true) { _, trigger in
                                     preload.update(trigger) { visible[$0].item.post }
                                 }
+                                .onAppear {
+                                    if !preview {
+                                        TranslationStore.shared.prefetch(visible.dropFirst(index + 1).lazy.map { $0.item.post },
+                                                                         allowSensitive: settings.nsfw != .sfw)
+                                    }
+                                }
                                 .background(PostSurface.homePreview, ignoresSafeAreaEdges: [])
                                 .padding(.top, index == 0 || row.item.isConnected(to: visible[index - 1].item) ? 0 : 4)
                         }

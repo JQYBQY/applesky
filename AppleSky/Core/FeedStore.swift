@@ -254,6 +254,7 @@ final class FeedStore {
             }
             if !Notebook.shared.data.boards.isEmpty { Notebook.shared.collect(page.map(\.post), for: viewerDid) }
             InteractionStore.shared.reconcile(with: page.lazy.map(\.post))
+            TranslationStore.shared.prefetch(page.lazy.map(\.post), allowSensitive: settings.nsfw != .sfw)
             if !settings.textOnly { prefetchMedia(page) }
         } catch {
             guard gen == generation else { return }
@@ -307,6 +308,7 @@ final class FeedStore {
             } else {
                 emptyRetryCount = 0
                 InteractionStore.shared.reconcile(with: page.lazy.map(\.post))
+                TranslationStore.shared.prefetch(page.lazy.map(\.post), allowSensitive: settings.nsfw != .sfw)
                 if !settings.textOnly { prefetchMedia(page) }
             }
             error = nil

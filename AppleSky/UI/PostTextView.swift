@@ -17,6 +17,23 @@ final class PostTextRenderCache {
     }
 }
 
+/// Hold the text and its footer together for one visit to the row. Explicit
+/// actions, such as downloading a language, can replace this snapshot.
+struct TranslationPresentation {
+    private var shown: (trigger: TranslationStore.Trigger, state: TranslationState)?
+
+    func state(for trigger: TranslationStore.Trigger?) -> TranslationState? {
+        guard let shown, shown.trigger == trigger else { return nil }
+        return shown.state
+    }
+
+    mutating func capture(_ state: TranslationState, for trigger: TranslationStore.Trigger?) {
+        shown = trigger.map { ($0, state) }
+    }
+
+    mutating func reset() { shown = nil }
+}
+
 /// Renders post text with tappable facets and tap-to-reveal ||spoilers||.
 ///
 /// Web links open in the in-app browser with `sourcePost` docked beneath them, so the
@@ -38,14 +55,14 @@ struct PostTextView: View {
     @State private var rendered = PostTextRenderCache()
     @State private var revealed = false
     @State private var prompt = TranslationPrompt()
+    @State private var presentation = TranslationPresentation()
     private var store: TranslationStore { TranslationStore.shared }
 
     // A Bluesky edit keeps the URI but replaces the record. Late results
     // for the previous CID must stay attached to that version only.
     var translationVersion: String? {
         guard let translationID else { return nil }
-        guard let cid = sourcePost?.cid, !cid.isEmpty else { return translationID }
-        return translationID + "|" + cid
+        return TranslationPolicy.version(id: translationID, cid: sourcePost?.cid)
     }
 
     var body: some View {
@@ -79,7 +96,8 @@ struct PostTextView: View {
 
     @ViewBuilder
     private func translatableBody(id: String) -> some View {
-        let state = store.state(for: id)
+        let trigger = store.trigger(for: id)
+        let state = presentation.state(for: trigger) ?? store.state(for: id)
         let translated: TranslatedText? = if case .translated(let result) = state, !store.isShowingOriginal(id) {
             result
         } else { nil }
@@ -90,9 +108,8 @@ struct PostTextView: View {
                   translated: translated != nil)
             translationFooter(id: id, state: state, isTranslated: translated != nil)
         }
-        .onChange(of: store.trigger(for: id), initial: true) {
-            store.translateIfNeeded(id: id, text: text, langs: translationLangs)
-        }
+        .onAppear { prepareTranslation(id: id) }
+        .onChange(of: trigger) { prepareTranslation(id: id) }
         .background {
             if let request = prompt.request, request.postID == id,
                state == .needsDownload(source: request.source) {
@@ -105,13 +122,23 @@ struct PostTextView: View {
                         let result = await TranslationStore.runDownload(.init(session), text: text)
                         guard prompt.finish(request), !Task.isCancelled, let result else { return }
                         store.downloadFinished(request, text: result)
+                        presentation.capture(store.state(for: id), for: store.trigger(for: id))
                     }
                     .id(request.id)
             }
         }
-        .onDisappear { prompt.cancel() }
+        .onDisappear {
+            prompt.cancel()
+            presentation.reset()
+        }
         .onChange(of: id) { prompt.cancel() }
         .onChange(of: text) { prompt.cancel() }
+    }
+
+    private func prepareTranslation(id: String) {
+        let trigger = store.trigger(for: id)
+        presentation.capture(store.state(for: id), for: trigger)
+        store.translateIfNeeded(id: id, text: text, langs: translationLangs)
     }
 
     @ViewBuilder
@@ -119,7 +146,7 @@ struct PostTextView: View {
         switch state {
         case .translated(let t):
             let title = isTranslated
-                ? "Translated from \(TranslationPolicy.name(for: t.source)) · Show original"
+                ? "Show original in \(TranslationPolicy.name(for: t.source))"
                 : "Show translation"
             translationButton(title) { store.toggleOriginal(id) }
 

@@ -144,6 +144,10 @@ struct MasonryColumns<Item: TimelineEntry, Cell: View>: View where Item.ID: Equa
                                 preload.update(trigger, lane: c) { column[$0].feedEntry.post }
                             }
                             .onAppear {
+                                if preloadEnabled {
+                                    TranslationStore.shared.prefetch(column.dropFirst(index + 1).lazy.map { $0.feedEntry.post },
+                                                                     allowSensitive: settings.nsfw != .sfw)
+                                }
                                 // Page well before the last card — waiting for the sentinel
                                 // used to flash empty cells as you hit the end of what loaded.
                                 if let onReachEnd, column.sourceIndex(index) >= items.count - prefetchLead {

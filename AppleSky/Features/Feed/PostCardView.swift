@@ -853,14 +853,6 @@ private struct RenderedPostCard: View {
             if !settings.cardView.isFull { Spacer(minLength: 0) }
             HStack(spacing: 0) {
                 SaveToBoardButton(post: post, compact: true)
-                PostShareButton(post: post) {
-                    Image.actionIcon("SharePlane")
-                        .resizable().scaledToFit().frame(width: 16, height: 16)
-                        .frame(width: 28, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
                 GridMenuButton(post: post)
             }
             .padding(.trailing, 4)

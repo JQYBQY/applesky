@@ -190,6 +190,7 @@ struct ImmersiveFeedPane: View {
                 session.viewedSubscription(left.post.uri)
             }
             guard let new, let idx = store.positions.byID[new] else { return }
+            TranslationStore.shared.prefetch(items.dropFirst(idx + 1).lazy.map(\.post), allowSensitive: settings.nsfw != .sfw)
             if idx >= items.count - 15 { Task { await store.loadMore() } }
         }
     }

@@ -13,6 +13,7 @@ struct SaveToBoardButton: View {
     @State private var showingSheet = false
     @State private var quickSaved = false
 
+    private var bookmarkCount: Int? { compact ? nil : post.bookmarkCount }
     private var isSaved: Bool { boards.membership.contains(post.uri) }
 
     var body: some View {
@@ -21,7 +22,7 @@ struct SaveToBoardButton: View {
             showingSheet = true
         } label: {
             InlineActionLabel(system: isSaved ? "bookmark.fill" : "bookmark",
-                              count: post.bookmarkCount, side: compact ? 12 : 17)
+                              count: bookmarkCount, side: compact ? 12 : 17)
                 .foregroundStyle(isSaved ? Color.accentColor : .secondary)
                 .symbolEffect(.bounce, value: quickSaved)
                 .frame(minWidth: compact ? 24 : 44, minHeight: compact ? 32 : 44)
@@ -46,7 +47,7 @@ struct SaveToBoardButton: View {
             if session.isLoggedIn { await boards.loadIfNeeded(session: session) }
         }
         .accessibilityLabel(isSaved ? "Saved to board" : "Save to board")
-        .accessibilityValue(post.bookmarkCount.map { String($0) } ?? "")
+        .accessibilityValue(bookmarkCount.map { String($0) } ?? "")
     }
 }
 
