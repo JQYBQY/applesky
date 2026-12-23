@@ -48,6 +48,22 @@ struct FeedAuthorLabel: View {
     }
 }
 
+enum FeedCardVisibility: Equatable, Sendable {
+    case offscreen, partial, visible
+
+    init(card: CGSize, viewport: CGRect) {
+        let overlap = CGRect(origin: .zero, size: card).intersection(viewport)
+        if overlap.isEmpty {
+            self = .offscreen
+        } else if overlap.height >= 0.6 * min(card.height, viewport.height),
+                  overlap.width >= 0.6 * min(card.width, viewport.width) {
+            self = .visible
+        } else {
+            self = .partial
+        }
+    }
+}
+
 /// One masonry cell: media first, then (depending on card mode) text and author.
 /// One-column mode puts identity and text above the media in a full-width row.
 struct PostCardView: View {
@@ -245,22 +261,28 @@ private struct RenderedPostCard: View {
 
     private var trackedCard: some View {
         card
-            // Properly on screen: you've looked at it, and one-post mode opens on it.
-            .onScrollVisibilityChange(threshold: 0.6) { isVisible in
-                if isVisible {
+            .onGeometryChange(for: FeedCardVisibility?.self) { geometry in
+                // The viewport is expressed in card coordinates. A tall card
+                // can fill it without showing most of its own content at once.
+                guard let viewport = geometry.bounds(of: .scrollView(axis: .vertical)),
+                      !viewport.isEmpty, geometry.size.height > 0, geometry.size.width > 0 else { return nil }
+                return FeedCardVisibility(card: geometry.size, viewport: viewport)
+            } action: { visibility in
+                let uri = item.post.uri
+                if visibility == .visible {
                     wasOnScreen = true
-                    visible?.uris.insert(item.post.uri)
+                    visible?.uris.insert(uri)
                 } else {
-                    visible?.uris.remove(item.post.uri)
+                    visible?.uris.remove(uri)
+                }
+                // Mark the card when it has passed out of view regardless of
+                // whether its media is blurred, revealed or still loading.
+                if visibility == .offscreen, tracksRead {
+                    readBeforeOpen = nil
+                    if wasOnScreen { markRead() }
                 }
             }
-            // Read only once it has left the screen altogether — a card still peeking over an edge
-            // keeps its colour. Only Home keeps track.
-            .onScrollVisibilityChange(threshold: 0.01) { isVisible in
-                guard !isVisible, tracksRead else { return }
-                readBeforeOpen = nil
-                if wasOnScreen { markRead() }
-            }
+            .onDisappear { visible?.uris.remove(item.post.uri) }
     }
 
     private var card: some View {

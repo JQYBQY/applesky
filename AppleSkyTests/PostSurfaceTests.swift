@@ -3,6 +3,18 @@ import Testing
 @testable import AppleSky
 
 struct PostSurfaceTests {
+    @Test func tallCardsCountAsVisibleWhenTheyFillTheViewport() {
+        let tallCard = CGSize(width: 320, height: 1_600)
+        let viewport = CGRect(x: 0, y: -600, width: 320, height: 700)
+        #expect(FeedCardVisibility(card: tallCard, viewport: viewport) == .partial)
+        #expect(FeedCardVisibility(card: tallCard, viewport: viewport.offsetBy(dx: 0, dy: 800)) == .visible)
+        #expect(FeedCardVisibility(card: tallCard, viewport: viewport.offsetBy(dx: 0, dy: 2_100)) == .partial)
+        #expect(FeedCardVisibility(card: tallCard, viewport: viewport.offsetBy(dx: 0, dy: 2_200)) == .offscreen)
+        let shortCard = CGSize(width: 320, height: 300)
+        #expect(FeedCardVisibility(card: shortCard, viewport: viewport) == .partial)
+        #expect(FeedCardVisibility(card: shortCard, viewport: viewport.offsetBy(dx: 0, dy: 100)) == .visible)
+    }
+
     @Test func compactTotalsMatchOriginalRounding() {
         #expect(compactCount(nil).isEmpty)
         #expect(compactCount(0).isEmpty)
