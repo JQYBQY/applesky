@@ -127,7 +127,7 @@ private struct MenuAnchor<Actions: View>: UIViewRepresentable {
     static func dismantleUIView(_ view: MenuSource, coordinator: ()) { view.removePanel() }
 }
 
-private final class MenuSource: UIView {
+final class MenuSource: UIView {
     private var host: UIHostingController<AnyView>?
     private var panel: UIScrollView?
     private var observer = OutsideMenuGesture()
@@ -161,18 +161,24 @@ private final class MenuSource: UIView {
             }
             return
         }
-        origin = anchor
+        guard let owner = presentationOwner(in: window), let ownerView = owner.viewIfLoaded else { return }
         var safe = window.safeAreaLayoutGuide.layoutFrame
+            .intersection(ownerView.convert(ownerView.bounds, to: window))
+        guard !safe.isEmpty else { return }
         let keyboard = window.keyboardLayoutGuide.layoutFrame
         if keyboard.height > window.safeAreaInsets.bottom, keyboard.minY >= anchor.maxY {
             safe.size.height = min(safe.height, keyboard.minY - safe.minY)
         }
         let placement = MenuPlacement(anchor: anchor, safe: safe, width: width)
         let frame = placement.frame
-        widthForPanel = frame.width
+        guard !frame.isEmpty else { return }
         let host = UIHostingController(rootView: AnyView(content.frame(width: frame.width)))
         host.sizingOptions = [.intrinsicContentSize]
         host.safeAreaRegions = []
+        host.loadViewIfNeeded()
+        guard let rows = host.viewIfLoaded else { return }
+        origin = anchor
+        widthForPanel = frame.width
         self.host = host
         let panel = UIScrollView()
         panel.backgroundColor = .secondarySystemBackground
@@ -184,13 +190,10 @@ private final class MenuSource: UIView {
         panel.contentInsetAdjustmentBehavior = .never
         panel.translatesAutoresizingMaskIntoConstraints = false
         self.panel = panel
-        window.addSubview(panel)
-
-        var parent = next
-        while let current = parent, !(current is UIViewController) { parent = current.next }
-        let owner = parent as? UIViewController
-        owner?.addChild(host)
-        let rows = host.view!
+        // UIKit requires a child controller's view to remain in its parent's
+        // view hierarchy. The window is only the reference for placement.
+        owner.addChild(host)
+        ownerView.addSubview(panel)
         rows.backgroundColor = .clear
         rows.setContentCompressionResistancePriority(.required, for: .vertical)
         rows.translatesAutoresizingMaskIntoConstraints = false
@@ -210,6 +213,20 @@ private final class MenuSource: UIView {
         ])
         host.didMove(toParent: owner)
         observer.attach(to: window, panel: panel, source: self, close: close)
+    }
+
+    private func presentationOwner(in window: UIWindow) -> UIViewController? {
+        var responder = next
+        while let current = responder, !(current is UIViewController) { responder = current.next }
+        guard var owner = responder as? UIViewController,
+              let root = owner.viewIfLoaded, root.window === window, isDescendant(of: root) else { return nil }
+        // Rise above the scroll view and its clipping, while keeping the menu
+        // inside the current presentation (including sheets).
+        while let parent = owner.parent, let root = parent.viewIfLoaded,
+              root.window === window, isDescendant(of: root) {
+            owner = parent
+        }
+        return owner
     }
 
     func removePanel() {

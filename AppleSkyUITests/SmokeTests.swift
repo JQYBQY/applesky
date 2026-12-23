@@ -568,6 +568,26 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["Post tools"].firstMatch.waitForExistence(timeout: 5))
     }
 
+    func testPhotosMoreOpensAndClosesPostActions() {
+        app.buttons["Home"].firstMatch.tap()
+        let eye = app.buttons["View settings"].firstMatch
+        XCTAssertTrue(eye.waitForExistence(timeout: 15))
+        eye.tap()
+        app.buttons["Layout: Photo Feed"].firstMatch.tap()
+        app.buttons["Hide view settings"].firstMatch.tap()
+
+        let more = app.buttons["post-more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        if !more.isHittable { app.swipeUp() }
+        let tools = app.buttons["Post tools"].firstMatch
+        more.tap()
+        XCTAssertTrue(tools.waitForExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(tools.waitForNonExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(tools.waitForExistence(timeout: 5))
+    }
+
     func testTimelineShareShowsCopyAndExportActionsInOneCompactRow() throws {
         app.buttons["Home"].firstMatch.tap()
         let eye = app.buttons["View settings"].firstMatch

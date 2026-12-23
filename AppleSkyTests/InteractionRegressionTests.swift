@@ -1187,6 +1187,35 @@ struct NotificationAndTrendTests {
         #expect(!data.index.contains(event("c")))
     }
 
+    @Test func scrollingMenuAttachesToItsHostingControllersViewHierarchy() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let owner = UIViewController()
+        let page = UIViewController()
+        window.rootViewController = owner
+        owner.loadViewIfNeeded()
+        if owner.view.superview == nil { window.addSubview(owner.view) }
+        owner.view.frame = window.bounds
+        owner.addChild(page)
+        page.view.frame = window.bounds
+        owner.view.addSubview(page.view)
+        page.didMove(toParent: owner)
+        window.layoutIfNeeded()
+        let anchor = MenuSource(frame: CGRect(x: 320, y: 530, width: 44, height: 44))
+        page.view.addSubview(anchor)
+
+        for _ in 0..<2 {
+            anchor.configure(content: AnyView(Text("Post tools")), width: 256, close: {})
+            anchor.layoutSubviews()
+            let menu = try #require(owner.children.first { $0 !== page })
+            let view = try #require(menu.viewIfLoaded)
+            #expect(view.isDescendant(of: owner.view))
+            #expect(view.superview is UIScrollView)
+            anchor.removePanel()
+            #expect(owner.children == [page])
+            #expect(view.superview == nil)
+        }
+    }
+
     @Test func menuLeavesTheTriggerVisibleAndStaysInsideSafeArea() {
         let safe = CGRect(x: 0, y: 54, width: 390, height: 744)
         for x in [10, 165, 335] {
