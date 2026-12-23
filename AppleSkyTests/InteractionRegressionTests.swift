@@ -1187,6 +1187,8 @@ struct NotificationAndTrendTests {
         #expect(!data.index.contains(event("c")))
     }
 
+    #if !targetEnvironment(macCatalyst)
+    // The headless Catalyst runner has no application or window scene.
     @Test func scrollingMenuAttachesToItsHostingControllersViewHierarchy() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         let owner = UIViewController()
@@ -1215,6 +1217,8 @@ struct NotificationAndTrendTests {
             #expect(view.superview == nil)
         }
     }
+
+    #endif
 
     @Test func menuLeavesTheTriggerVisibleAndStaysInsideSafeArea() {
         let safe = CGRect(x: 0, y: 54, width: 390, height: 744)
