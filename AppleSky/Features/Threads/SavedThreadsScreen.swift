@@ -130,6 +130,7 @@ struct SavedThreadRow<Options: View>: View {
     let openAuthor: () -> Void
     let reply: () -> Void
     var communityLabel: String? = nil
+    var shareRequest: ((GridShareRequest) -> Void)? = nil
     @ViewBuilder let options: () -> Options
     @State private var upvoteRequest = 0
     @State private var revealedCID: String?
@@ -237,6 +238,13 @@ struct SavedThreadRow<Options: View>: View {
                 .accessibilityValue("\(thread.replyCount) replies")
                 .accessibilityHint("Reply to the original post")
                 .accessibilityIdentifier("forum-reply")
+                SaveToBoardButton(post: post)
+                PostShareButton(post: post, onRequest: shareRequest) {
+                    InlineActionLabel(system: "SharePlane", count: nil)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .foregroundStyle(.secondary)
                 options()
             }
             .font(.system(size: 17))
@@ -816,6 +824,7 @@ private struct ForumPane: View {
             switch action {
             case .topic(let uri): router.push(.forumTopic(uri: uri))
             case .profile(let did): router.push(.profile(actor: did))
+            case .share(let request): router.gridShareRequest = request
             case .reply(let post): router.compose(replyingTo: post, forum: true)
             case .compose(let group, let text):
                 router.composeRequest = ComposeRequest(initialText: text, watchNewTopic: true, community: group)

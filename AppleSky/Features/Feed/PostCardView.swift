@@ -831,6 +831,14 @@ private struct RenderedPostCard: View {
             if !settings.cardView.isFull { Spacer(minLength: 0) }
             HStack(spacing: 0) {
                 SaveToBoardButton(post: post, compact: true)
+                PostShareButton(post: post) {
+                    Image.actionIcon("SharePlane")
+                        .resizable().scaledToFit().frame(width: 16, height: 16)
+                        .frame(width: 28, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
                 GridMenuButton(post: post)
             }
             .padding(.trailing, 4)
@@ -865,12 +873,7 @@ private struct GridPostActions: View {
     @Environment(Router.self) private var router
 
     var body: some View {
-        if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
-            Button {
-                router.gridShareRequest = GridShareRequest(post: post, url: url,
-                    owner: session.activeDid, version: session.generation)
-            } label: { Label("Share", image: "SharePlane") }
-        }
+        PostShareButton(post: post) { Label("Share", image: "SharePlane") }
         let root = post.forumRoot
         let watched = session.forum?.contains(root) == true
         Button(watched ? "Unwatch thread" : "Watch thread", systemImage: WatchButton.symbol(watched: watched)) {

@@ -150,11 +150,11 @@ struct BrowserDockTests {
     @MainActor @Test func actionRowKeepsLargeCountsOnOneLine() {
         for width: CGFloat in [320, 390, 768] {
             let row = HStack(spacing: 0) {
-                BrowserActionLabel(system: "bubble.left", count: "27")
-                BrowserActionLabel(system: "arrow.2.squarepath", count: "128.5K")
-                BrowserActionLabel(system: "heart", count: "999.9M")
-                BrowserActionLabel(system: "bookmark", count: "")
-                BrowserActionLabel(system: "square.and.arrow.up", count: "")
+                BrowserActionLabel(system: "bubble.left", count: 27)
+                BrowserActionLabel(system: "arrow.2.squarepath", count: 128_500)
+                BrowserActionLabel(system: "heart", count: 999_900_000)
+                BrowserActionLabel(system: "bookmark", count: 28_400)
+                BrowserActionLabel(system: "SharePlane", count: nil)
             }
             .padding(.horizontal, 8)
             .frame(width: width)

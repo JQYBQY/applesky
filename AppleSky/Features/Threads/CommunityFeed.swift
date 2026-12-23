@@ -133,7 +133,8 @@ struct CommunityFeed: View {
                                    perform(.topic(post.uri))
                                },
                                openAuthor: { perform(.profile(post.author.did)) },
-                               reply: { perform(.reply(post)) }, communityLabel: group?.handle) {
+                               reply: { perform(.reply(post)) }, communityLabel: group?.handle,
+                               shareRequest: { perform(.share($0)) }) {
                     PostMoreMenu(post: post) { PostContextMenu(post: post, compact: true) }
                 }
                 .listRowInsets(EdgeInsets()).listRowSeparator(.hidden)

@@ -14,6 +14,29 @@ struct QuotePostButton: View {
     }
 }
 
+struct PostShareButton<Caption: View>: View {
+    let post: PostView
+    var onRequest: ((GridShareRequest) -> Void)? = nil
+    @ViewBuilder let caption: () -> Caption
+
+    @Environment(SessionStore.self) private var session
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        if let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) {
+            Button {
+                let request = GridShareRequest(post: post, url: url,
+                    owner: session.activeDid, version: session.generation)
+                if let onRequest { onRequest(request) }
+                else { router.gridShareRequest = request }
+            } label: {
+                caption()
+            }
+            .accessibilityLabel("Share")
+        }
+    }
+}
+
 struct PostMoreMenu<Actions: View>: View {
     let post: PostView
     var comment = false
@@ -107,19 +130,19 @@ private struct PostActionLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        let bookmark = subviews.count - (showsMore ? 2 : 1)
+        let trailingAction = subviews.count - (showsMore ? 2 : 1)
         let extra = cache.total - 44 * CGFloat(subviews.count)
         let slack = bounds.width - requiredGaps(subviews.count) - cache.total
         let scale = extra > 0 ? min(1, max(0, 1 + slack / extra)) : 1
-        let inset = min(8, max(0, slack / CGFloat(max(1, bookmark))))
-        let gap = (pills ? 4 : 0) + min(pills ? 8 : 16, max(0, slack - inset) / CGFloat(max(1, bookmark - 1)))
+        let inset = min(8, max(0, slack / CGFloat(max(1, trailingAction))))
+        let gap = (pills ? 4 : 0) + min(pills ? 8 : 16, max(0, slack - inset) / CGFloat(max(1, trailingAction - 1)))
         var x = bounds.minX + inset
         for i in subviews.indices {
             let width = 44 + (cache.widths[i] - 44) * scale
-            if i == bookmark { x = bounds.maxX - width - (showsMore ? 44 : 0) }
+            if i == trailingAction { x = bounds.maxX - width - (showsMore ? 44 : 0) }
             subviews[i].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
                               proposal: ProposedViewSize(width: width, height: bounds.height))
-            x += width + (i < bookmark ? gap : 0)
+            x += width + (i < trailingAction ? gap : 0)
         }
     }
 }
@@ -175,8 +198,8 @@ struct PostActionCluster: View {
             likeItem(state)
             repostMenu(state)
             replyItem
-            shareItem
             bookmarkItem
+            shareItem
             if showsMore { moreItem }
         }
     }
@@ -216,7 +239,8 @@ struct PostActionCluster: View {
     private var bookmarkItem: some View {
         let isSaved = boards.membership.contains(post.uri)
         return item(isSaved ? "bookmark.fill" : "bookmark",
-             count: pills ? post.bookmarkCount : nil,
+             count: post.bookmarkCount,
+             showZero: true,
              tint: isSaved ? Color.accentColor : nil,
              label: isSaved ? "Saved to board" : "Save to board") {
             guard signedIn else { return }
@@ -246,20 +270,12 @@ struct PostActionCluster: View {
         .accessibilityValue(String(state.reposts))
     }
 
-    @ViewBuilder
     private var shareItem: some View {
-        if post.uri.hasPrefix("at://") {
-            Button {
-                guard let url = bskyAppUrl(forPost: post.uri, authorHandle: post.author.handle) else { return }
-                router.gridShareRequest = GridShareRequest(post: post, url: url,
-                    owner: session.activeDid, version: session.generation)
-            } label: {
-                itemLabel("SharePlane", count: nil)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(restingStyle)
-            .accessibilityLabel("Share")
+        PostShareButton(post: post) {
+            itemLabel("SharePlane", count: nil)
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(restingStyle)
     }
 
     /// True when the action can go ahead; otherwise the login sheet is on its way.
@@ -280,10 +296,10 @@ struct PostActionCluster: View {
         return AnyShapeStyle(.primary)
     }
 
-    private func item(_ system: String, count: Int? = nil, tint: Color? = nil,
+    private func item(_ system: String, count: Int? = nil, showZero: Bool = false, tint: Color? = nil,
                       label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            itemLabel(system, count: count)
+            itemLabel(system, count: count, showZero: showZero)
         }
         .buttonStyle(.plain)
         .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? restingStyle)
@@ -292,9 +308,10 @@ struct PostActionCluster: View {
     }
 
     @ViewBuilder
-    private func itemLabel(_ system: String, count: Int?) -> some View {
+    private func itemLabel(_ system: String, count: Int?, showZero: Bool = false) -> some View {
+        let visibleCount = count == 0 && !showZero && !pills ? nil : count
         if browserDock {
-            BrowserActionLabel(system: system, count: compactCount(count))
+            BrowserActionLabel(system: system, count: visibleCount)
         } else if pills {
             InlineActionLabel(system: system, count: count, pill: true)
                 .shadow(color: .black.opacity(0.55), radius: 2)
@@ -303,7 +320,7 @@ struct PostActionCluster: View {
                 .reelActionPill()
         } else {
             let side: CGFloat = timeline || comment ? 17 : 19
-            InlineActionLabel(system: system, count: count == 0 ? nil : count, side: side,
+            InlineActionLabel(system: system, count: visibleCount, side: side,
                               matchHeight: artFeed && system == "arrow.2.squarepath")
                 .padding(.horizontal, 2)
                 .frame(minWidth: 44, minHeight: 44)

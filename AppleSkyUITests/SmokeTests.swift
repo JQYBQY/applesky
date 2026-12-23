@@ -716,6 +716,9 @@ final class SmokeTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(dock.buttons[name].firstMatch.frame.height, 44)
         }
 
+        XCTAssertLessThan(dock.buttons["Save to board"].firstMatch.frame.midX,
+                          dock.buttons["Share"].firstMatch.frame.midX)
+
         // Pull all the way from the action row without lifting the bottom
         // edge away from the home indicator or covering the grabber.
         let bottom = dock.frame.maxY
@@ -854,12 +857,11 @@ final class SmokeTests: XCTestCase {
         }
         let reply = app.buttons["Reply"].firstMatch.frame
         let save = app.buttons["Save to board"].firstMatch.frame
-        XCTAssertGreaterThanOrEqual(reply.width + 1, save.width)
-        XCTAssertEqual(reply.width, app.buttons["Like"].firstMatch.frame.width, accuracy: 1)
-        XCTAssertEqual(reply.width, app.buttons["Repost"].firstMatch.frame.width, accuracy: 1)
+        let share = app.buttons["Share"].firstMatch.frame
+        XCTAssertLessThanOrEqual(reply.maxX, save.minX + 1)
+        XCTAssertLessThanOrEqual(save.maxX, share.minX + 1)
         XCTAssertEqual(save.height, 44, accuracy: 1)
         XCTAssertEqual(save.midY, reply.midY, accuracy: 1)
-        XCTAssertEqual(app.buttons["Share"].firstMatch.frame.width, 44, accuracy: 1)
         XCTAssertTrue(app.buttons["Home"].firstMatch.exists, "The tab bar should stay put")
 
         close.tap()

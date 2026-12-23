@@ -57,7 +57,7 @@ struct PostSurfaceTests {
                 PostActionCluster(post: post, onReply: {})
             ]
             for row in rows {
-                let extra: CGFloat = row.showsMore ? 0 : (row.pills ? 49 : 44)
+                let extra: CGFloat = row.showsMore ? 0 : (row.pills ? 53 : 44)
                 let renderer = ImageRenderer(content: row.environment(session).environment(router)
                     .dynamicTypeSize(.accessibility3))
                 if count == 0 {
@@ -78,7 +78,7 @@ struct PostSurfaceTests {
         }
     }
 
-    @MainActor @Test func timelineActionsUseAvailableSpaceBeforeBookmark() throws {
+    @MainActor @Test func timelineActionsUseAvailableSpaceBeforeTrailingShare() throws {
         let author = ProfileViewBasic(did: "did:plc:test", handle: "author.test")
         let post = PostView(uri: "at://did:plc:test/app.bsky.feed.post/a", cid: "a", author: author)
         let row = PostActionCluster(post: post, onReply: {}, timeline: true)
@@ -95,10 +95,10 @@ struct PostSurfaceTests {
             stride(from: x * 4 + 3, to: pixels.count, by: image.width * 4).contains { pixels[$0] > 32 }
         }
         // With a 390pt screen, 16pt leading and 6pt trailing margins, the
-        // heart, reply and bookmark centers should be around 30, 150 and 302.
+        // heart, reply and bookmark centers should be around 30, 150 and 210.
         #expect((19...24).contains(where: painted))
         #expect((144...156).contains(where: painted))
-        #expect((296...308).contains(where: painted))
+        #expect((204...216).contains(where: painted))
         #expect(!(236...270).contains(where: painted))
     }
 
@@ -124,7 +124,7 @@ struct PostSurfaceTests {
         }
         for (likes, reposts, replies) in [(512, 79, 2), (5_400, 1_200, 18), (888, 888, 888)] {
             let post = PostView(uri: "at://did:plc:test/app.bsky.feed.post/a", cid: "a", author: author,
-                                replyCount: replies, repostCount: reposts, likeCount: likes)
+                                replyCount: replies, repostCount: reposts, likeCount: likes, bookmarkCount: reposts)
             for photos in [true, false] {
                 let row = PostActionCluster(post: post, onReply: {}, artFeed: photos)
                     .environment(session).environment(router)

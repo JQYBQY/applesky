@@ -119,27 +119,15 @@ struct BrowserBottomBar<Controls: View, Content: View>: View {
     }
 }
 
-/// Drop only the visual count if the button gets too narrow. The button still
-/// exposes the full count to VoiceOver.
 struct BrowserActionLabel: View {
     let system: String
-    let count: String
+    let count: Int?
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            if !count.isEmpty {
-                HStack(spacing: 5) {
-                    Image.actionIcon(system).rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
-                    Text(count).font(.subheadline.weight(.medium).monospacedDigit())
-                }
-                .fixedSize()
-            }
-            Image.actionIcon(system).rotationEffect(.degrees(system == "ellipsis" ? 90 : 0))
-        }
-        .font(.system(size: 21, weight: .medium))
-        .padding(.horizontal, 3)
-        .frame(minWidth: 44, minHeight: BrowserDock.minimumActionHeight)
-        .contentShape(Rectangle())
+        InlineActionLabel(system: system, count: count, side: 20)
+            .padding(.horizontal, 2)
+            .frame(minWidth: 44, minHeight: BrowserDock.minimumActionHeight)
+            .contentShape(Rectangle())
     }
 }
 

@@ -20,11 +20,11 @@ struct SaveToBoardButton: View {
             guard session.isLoggedIn else { router.showingLogin = true; return }
             showingSheet = true
         } label: {
-            Image(systemName: isSaved ? "bookmark.fill" : "bookmark")
-                .font(compact ? .caption : .body)
+            InlineActionLabel(system: isSaved ? "bookmark.fill" : "bookmark",
+                              count: post.bookmarkCount, side: compact ? 12 : 17)
                 .foregroundStyle(isSaved ? Color.accentColor : .secondary)
                 .symbolEffect(.bounce, value: quickSaved)
-                .frame(minWidth: compact ? 24 : nil, minHeight: compact ? 32 : nil)
+                .frame(minWidth: compact ? 24 : 44, minHeight: compact ? 32 : 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -46,6 +46,7 @@ struct SaveToBoardButton: View {
             if session.isLoggedIn { await boards.loadIfNeeded(session: session) }
         }
         .accessibilityLabel(isSaved ? "Saved to board" : "Save to board")
+        .accessibilityValue(post.bookmarkCount.map { String($0) } ?? "")
     }
 }
 
