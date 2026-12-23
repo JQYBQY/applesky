@@ -143,14 +143,18 @@ struct ProfileBarTitle: View {
 
     var body: some View {
         let progress = motion.title
-        VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: profile.name)
-                .font(.subheadline.bold())
-                .foregroundStyle(.white)
-            if let count = profile.postsCount {
-                Text("\(count == 0 ? "0" : compactCount(count)) \(count == 1 ? "post" : "posts")")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.85))
+        HStack(spacing: 7) {
+            AvatarView(url: profile.avatar, size: width < 96 ? 24 : 30)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: profile.name)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.white)
+                if let count = profile.postsCount {
+                    Text("\(count == 0 ? "0" : compactCount(count)) \(count == 1 ? "post" : "posts")")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
             }
         }
         .lineLimit(1)
