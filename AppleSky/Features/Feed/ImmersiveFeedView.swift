@@ -1237,10 +1237,8 @@ private struct ReelMoreMenu: View {
                 .font(.system(size: 15, weight: .semibold))
                 .rotationEffect(.degrees(90))
                 .foregroundStyle(.white)
-                .frame(width: 44, height: ReelControlLayout.actionHeight)
-                .background(.white.opacity(0.16), in: Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
-                .contentShape(Rectangle())
+                .frame(width: 48)
+                .reelActionPill()
         }
         .accessibilityLabel("More")
         .accessibilityIdentifier("flow-more")

@@ -1102,6 +1102,7 @@ private struct VideoProgressFill: View {
 /// grabbable capsule the moment you touch it, and stays anchored to the video's bottom edge.
 enum ReelControlLayout {
     static let actionHeight: CGFloat = 44
+    static let actionPillHeight: CGFloat = 34
     static let gap: CGFloat = 8
     static let trackSpace: CGFloat = 34
     static var trackOffset: CGFloat { gap + actionHeight + trackSpace / 2 }

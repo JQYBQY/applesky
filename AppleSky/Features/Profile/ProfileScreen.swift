@@ -457,7 +457,7 @@ struct ProfileScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header(p, width: width)
-                    tabBar
+                    tabBar(followsPager: false)
                     feedGrid(width: width, tab: .posts)
                 }
             }
@@ -751,7 +751,7 @@ struct ProfileScreen: View {
                 } header: {
                     ZStack {
                         if active {
-                            tabBar
+                            tabBar(followsPager: true)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stripHeight = $0 }
                         } else {
                             Color.clear.frame(height: stripHeight)
@@ -839,7 +839,7 @@ struct ProfileScreen: View {
 
     // Fixed equal slots keep every label visible, even with the owner's sixth tab.
     @Environment(\.layoutDirection) private var tabDirection
-    private var tabBar: some View {
+    private func tabBar(followsPager: Bool) -> some View {
         let tabs = availableTabs
         let index = tabs.firstIndex(of: tab) ?? 0
         let count = tabs.count
@@ -868,7 +868,7 @@ struct ProfileScreen: View {
         .frame(maxWidth: .infinity)
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .overlay(alignment: .bottom) { Divider() }
-        .fixedProfileChrome()
+        .fixedProfileChrome(inPager: followsPager)
         .background {
             // Read the page origin independently from the fixed labels.
             // Only this layer moves. No drag samples enter profile state.
@@ -880,7 +880,7 @@ struct ProfileScreen: View {
                     .frame(width: strip.size.width / CGFloat(count))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .visualEffect { content, proxy in
-                        let x = proxy.frame(in: .named("profile-pager")).minX
+                        let x = followsPager ? proxy.frame(in: .named("profile-pager")).minX : 0
                         let shift = ProfilePaging.highlightOffset(origin: x, width: proxy.size.width,
                                                                   index: index, count: count, rtl: rtl)
                         return content.offset(x: shift - x)
@@ -888,7 +888,7 @@ struct ProfileScreen: View {
             }
             .allowsHitTesting(false)
         }
-        .background { Color.canvas.fixedProfileChrome() }
+        .background { Color.canvas.fixedProfileChrome(inPager: followsPager) }
         .id("profile-tabs")
     }
 
@@ -1891,9 +1891,9 @@ struct ProfileReturn {
 // Cancel horizontal displacement in the render layer only. The active
 // header and pinned strip stay stationary while both feeds move underneath.
 private extension View {
-    func fixedProfileChrome() -> some View {
+    func fixedProfileChrome(inPager: Bool = true) -> some View {
         visualEffect { content, proxy in
-            content.offset(x: -proxy.frame(in: .named("profile-pager")).minX)
+            content.offset(x: inPager ? -proxy.frame(in: .named("profile-pager")).minX : 0)
         }
     }
 }

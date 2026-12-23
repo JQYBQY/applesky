@@ -134,6 +134,7 @@ extension SessionStore {
 /// Press and hold the Profile tab: every signed-in account with one tap to switch, and a way to
 /// sign in to another.
 struct AccountSwitcherSheet: View {
+    let switchAccount: (String) -> Void
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
@@ -146,9 +147,8 @@ struct AccountSwitcherSheet: View {
                         ForEach(session.accounts) { account in
                             let active = account.did == session.activeDid
                             Button {
-                                if !active { session.switchAccount(to: account.did) }
-                                router.tab = .profile
                                 dismiss()
+                                if !active { switchAccount(account.did) }
                             } label: {
                                 HStack(spacing: 12) {
                                     AvatarView(url: account.avatar, size: 40)

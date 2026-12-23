@@ -405,9 +405,7 @@ struct ForumVotes: View {
     let beforeVote: () -> Void
     let upvoteRequest: Int
     @Environment(SessionStore.self) private var session
-    @AppStorage("forumExplainedPublicLike") private var explainedUp = false
     @AppStorage("forumExplainedCovesDownvote") private var explainedDown = false
-    @State private var confirmUp = false
     @State private var confirmDown = false
     @State private var failed = false
     private var liked: Bool { InteractionStore.shared.likeUri(for: post) != nil }
@@ -420,8 +418,7 @@ struct ForumVotes: View {
 
     private func upvote() {
         guard canVote, !liked else { return }
-        if !explainedUp || down { confirmUp = true }
-        else { vote(.up) }
+        vote(.up)
     }
 
     var body: some View {
@@ -460,12 +457,6 @@ struct ForumVotes: View {
         }
         .disabled(!canVote)
         .onChange(of: upvoteRequest) { upvote() }
-        .alert("Upvote on Bluesky?", isPresented: $confirmUp) {
-            Button("Like and upvote") { explainedUp = true; vote(.up) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(down ? "This removes your downvote and adds a public Bluesky like." : "Forum upvotes are public Bluesky likes.")
-        }
         .alert("Publish this downvote?", isPresented: $confirmDown) {
             Button(liked ? "Unlike and downvote" : "Downvote publicly") { explainedDown = true; vote(.down) }
             Button("Cancel", role: .cancel) {}

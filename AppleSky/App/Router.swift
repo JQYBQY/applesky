@@ -135,8 +135,17 @@ final class Router {
         return result
     }
 
+    @ObservationIgnored private var switchKeepingLocation: String?
+
+    func preserveLocationOnSwitch(to did: String) {
+        switchKeepingLocation = did
+    }
+
     func changeViewer(to did: String?) {
         guard did != viewer else { return }
+        let keepLocation = did != nil && switchKeepingLocation == did
+        switchKeepingLocation = nil
+        let previousViewer = viewer
         NavigationResume.clear()
         notificationCache = NotificationCache()
         viewer = did
@@ -146,20 +155,57 @@ final class Router {
         gridShareRequest = nil
         postEdit = nil
         gridShareDirectory.clear()
-        profileSection = nil
-        pendingProfileSection = nil
-        notificationFilter = nil
-        sidebar = .home
-        homePath = []
-        searchPath = []
-        notificationsPath = []
-        profilePath = []
         browserRequest = nil
-        homePane = .feed
-        feedItem = nil
-        pendingFeedItem = nil
-        flowItem = nil
-        pendingFlowItem = nil
+        postInfoRequest = nil
+        postImageRequest = nil
+        composeRequest = nil
+        showingQuickSettings = false
+
+        if keepLocation {
+            homePath = pathAfterAccountSwitch(homePath)
+            searchPath = pathAfterAccountSwitch(searchPath)
+            notificationsPath = pathAfterAccountSwitch(notificationsPath)
+            profilePath = pathAfterAccountSwitch(profilePath)
+            if let section = profileSection, let did, section.actor == previousViewer,
+               profilePath.isEmpty, tab == .profile || sidebar == .profile {
+                profileSection = .init(actor: did, section: section.section)
+            }
+            pendingProfileSection = profileSection
+            pendingFeedItem = feedItem
+            pendingFlowItem = flowItem
+        } else {
+            profileSection = nil
+            pendingProfileSection = nil
+            notificationFilter = nil
+            sidebar = .home
+            homePath = []
+            searchPath = []
+            notificationsPath = []
+            profilePath = []
+            homePane = .feed
+            feedItem = nil
+            pendingFeedItem = nil
+            flowItem = nil
+            pendingFlowItem = nil
+        }
+    }
+
+    private func pathAfterAccountSwitch(_ path: [Destination]) -> [Destination] {
+        // Reopen stable routes with the new viewer. The old account's chat and
+        // in-progress library actions belong to the old account's stack.
+        path.prefix { route in
+            switch route {
+            case .convo, .library(.smart), .library(.note), .library(.download), .library(.edit): false
+            default: true
+            }
+        }.map { route in
+            switch route {
+            case let .post(uri, _): .post(uri: uri)
+            case let .profile(actor, _): .profile(actor: actor)
+            case let .related(uri, _): .related(uri: uri, account: viewer)
+            default: route
+            }
+        }
     }
 
     /// Sheets presented app-wide.

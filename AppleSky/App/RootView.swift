@@ -22,6 +22,7 @@ struct RootView: View {
         Group {
             if horizontalSizeClass == .regular { splitLayout } else { tabs }
         }
+        .id(router.viewer)
         .environment(\.openURL, OpenURLAction { url in router.handle(url: url) })
         .modifier(PostPresentations())
         .environment(\.messageUnreadCount, messageBadge?.viewer == session.activeDid ? (messageBadge?.count ?? 0) : 0)
@@ -45,7 +46,7 @@ struct RootView: View {
         #endif
         .sheet(isPresented: $router.showingAccountPanel) { AccountPanel() }
         .sheet(isPresented: $router.showingAccountSwitcher) {
-            AccountSwitcherSheet()
+            AccountSwitcherSheet(switchAccount: switchAccount)
                 .presentationDetents([.medium, .large])
         }
         .alert("Private library", isPresented: Binding(get: { Notebook.shared.message != nil || DiscoveryLibrary.shared.error != nil },
@@ -194,7 +195,8 @@ struct RootView: View {
         // A bar that shrinks while you scroll swallows the first tap on it.
         .tabBarMinimizeBehavior(.never)
         // Double tap Profile to jump back to your last account; press and hold for all of them.
-        .background(ProfileTabGestures(onDoubleTap: switchToPreviousAccount,
+        .background(ProfileTabGestures(onTap: { tabSelection.wrappedValue = .profile },
+                                       onDoubleTap: switchToPreviousAccount,
                                        onLongPress: { router.showingAccountSwitcher = true }))
         .task(id: session.active?.avatar) {
             guard let url = session.active?.avatar else { profileTabAvatar = nil; return }
@@ -221,9 +223,14 @@ struct RootView: View {
             router.showingAccountSwitcher = true
             return
         }
-        session.switchAccount(to: previous.did)
-        router.tab = .profile
-        switchedTo = previous.did
+        switchAccount(previous.did)
+    }
+
+    private func switchAccount(_ did: String) {
+        guard did != session.activeDid else { return }
+        router.preserveLocationOnSwitch(to: did)
+        session.switchAccount(to: did)
+        switchedTo = did
     }
 
     /// A small circle of the account's picture, drawn as-is — a tab icon is otherwise tinted

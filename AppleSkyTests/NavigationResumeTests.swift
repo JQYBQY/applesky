@@ -48,6 +48,26 @@ struct NavigationResumeTests {
     private let viewer = "did:plc:viewer"
     private let uri = "at://did:plc:artist/app.bsky.feed.post/reply"
 
+    @Test func accountSwitchKeepsCurrentPublicPageAndDropsOldAccountContext() {
+        let router = Router()
+        let nextViewer = "did:plc:other"
+        router.restore(for: viewer, from: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        router.tab = .search
+        router.homePane = .immersive
+        router.flowItem = uri
+        router.homePath = [.messages, .convo(id: "old-chat", title: "Private chat")]
+        router.searchPath = [.search(query: "printmaking"), .post(uri: uri, videos: ProfileVideoSource { _ in nil }),
+                             .related(uri: uri, account: viewer)]
+        router.preserveLocationOnSwitch(to: nextViewer)
+        router.changeViewer(to: nextViewer)
+        #expect(router.tab == .search)
+        #expect(router.homePane == .immersive)
+        #expect(router.pendingFlowItem == uri)
+        #expect(router.homePath == [.messages])
+        #expect(router.searchPath == [.search(query: "printmaking"), .post(uri: uri),
+                                     .related(uri: uri, account: nextViewer)])
+    }
+
     @Test func relaunchRestoresSelectedStackAndFeedPositionsOnlyForItsViewer() throws {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

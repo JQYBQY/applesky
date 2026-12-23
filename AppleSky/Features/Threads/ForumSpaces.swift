@@ -68,6 +68,7 @@ enum ForumDirectory {
 
 enum CommunityAction {
     case topic(String)
+    case profile(String)
     case reply(PostView)
     case compose(ForumSpace, String)
 }

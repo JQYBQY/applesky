@@ -127,6 +127,7 @@ struct SavedThreadRow<Options: View>: View {
     let browse: (String) -> Void
     let beforeVote: () -> Void
     let openTopic: () -> Void
+    let openAuthor: () -> Void
     let reply: () -> Void
     var communityLabel: String? = nil
     @ViewBuilder let options: () -> Options
@@ -134,7 +135,6 @@ struct SavedThreadRow<Options: View>: View {
     @State private var revealedCID: String?
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
-    @Environment(\.dynamicTypeSize) private var size
     @Environment(\.colorScheme) private var scheme
     private var post: PostView { thread.root }
     private var interactions: InteractionStore { .shared }
@@ -143,10 +143,13 @@ struct SavedThreadRow<Options: View>: View {
     var body: some View {
         let preview = ForumPreview(post, textOnly: settings.textOnly)
         let hasContext = discover && (tag != nil || communityLabel != nil)
-        let mediaFirst = preview.title.isEmpty && !hasContext
         let blurred = !preview.items.isEmpty && settings.nsfw == .blurred
             && ContentLabels.isNsfw(post) && revealedCID != post.cid
         VStack(alignment: .leading, spacing: 0) {
+            authorHeader
+                .padding(.leading, 16)
+                .padding(.trailing, 56)
+                .padding(.vertical, 6)
             if hasContext {
                 HStack(spacing: 10) {
                     if let communityLabel {
@@ -157,7 +160,7 @@ struct SavedThreadRow<Options: View>: View {
                             .buttonStyle(.borderless)
                     }
                 }
-                .font(.subheadline.weight(.medium)).padding(.leading, 16).padding(.trailing, 56).frame(minHeight: 44)
+                .font(.subheadline.weight(.medium)).padding(.horizontal, 16).frame(minHeight: 44)
             }
             VStack(alignment: .leading, spacing: 14) {
                 if !preview.title.isEmpty || pinned || unread {
@@ -177,7 +180,7 @@ struct SavedThreadRow<Options: View>: View {
                                 .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .padding(.leading, 16).padding(.trailing, hasContext ? 16 : 56)
+                    .padding(.horizontal, 16)
                 }
                 if !preview.excerpt.isEmpty {
                     Text(verbatim: preview.excerpt)
@@ -194,65 +197,56 @@ struct SavedThreadRow<Options: View>: View {
                 if let quoted = post.embed?.quotedRecord {
                     QuotedPostCard(record: quoted)
                         .padding(.horizontal, 16)
-                        .padding(.top, mediaFirst && preview.items.isEmpty ? 44 : 0)
                 }
             }
-            .padding(.top, hasContext || (mediaFirst && !pinned && !unread) ? 0 : 16).padding(.bottom, 11)
+            .padding(.bottom, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
             .forumTopicTaps(open: {
                 if blurred { revealedCID = post.cid } else { openTopic() }
             }, upvote: upvote)
             .accessibilityIdentifier("forum-thread")
-            let layout = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                                                  : AnyLayout(HStackLayout(spacing: 0))
-            layout {
-                metadata.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .forumTopicTaps(open: openTopic, upvote: upvote)
-                HStack(spacing: 0) {
-                    if discover {
-                        ForumVotes(post: post, watch: watch, ballot: ballot, beforeVote: beforeVote,
-                                   upvoteRequest: upvoteRequest)
-                    } else {
-                        Button {
-                            Task { await interactions.toggleLike(post: post, session: session) }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: liked ? "heart.fill" : "heart")
-                                ForumCount(count: interactions.likeCount(for: post))
-                            }
-                            .foregroundStyle(liked ? Color.pink : Color.secondary)
-                            .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(liked ? "Unlike" : "Like")
-                    }
-                    Button(action: reply) {
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                if discover {
+                    ForumVotes(post: post, watch: watch, ballot: ballot, beforeVote: beforeVote,
+                               upvoteRequest: upvoteRequest)
+                } else {
+                    Button {
+                        Task { await interactions.toggleLike(post: post, session: session) }
+                    } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: "arrowshape.turn.up.left")
-                            ForumCount(count: thread.replyCount)
+                            Image(systemName: liked ? "heart.fill" : "heart")
+                            ForumCount(count: interactions.likeCount(for: post))
                         }
+                        .foregroundStyle(liked ? Color.pink : Color.secondary)
                         .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
-                    .foregroundStyle(Color.accentColor)
-                    .disabled(post.viewer?.replyDisabled == true)
-                    .accessibilityLabel("Reply")
-                    .accessibilityValue("\(thread.replyCount) replies")
-                    .accessibilityHint("Reply to the original post")
-                    .accessibilityIdentifier("forum-reply")
-                    if size >= .xxLarge { Spacer(minLength: 0) }
-                    options()
+                    .accessibilityLabel(liked ? "Unlike" : "Like")
                 }
-                .font(.system(size: 17))
-                .buttonStyle(.plain)
-                .layoutPriority(1)
+                Button(action: reply) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrowshape.turn.up.left")
+                        ForumCount(count: thread.replyCount)
+                    }
+                    .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .foregroundStyle(Color.accentColor)
+                .disabled(post.viewer?.replyDisabled == true)
+                .accessibilityLabel("Reply")
+                .accessibilityValue("\(thread.replyCount) replies")
+                .accessibilityHint("Reply to the original post")
+                .accessibilityIdentifier("forum-reply")
+                options()
             }
+            .font(.system(size: 17))
+            .buttonStyle(.plain)
             .padding(.leading, 16).padding(.trailing, 9).padding(.bottom, 10)
             Rectangle().fill(Color(white: scheme == .dark ? 0.105 : 0.94)).frame(height: 8)
         }
         .overlay(alignment: .topTrailing) {
             WatchButton(post: post)
-                .background { if mediaFirst { Circle().fill(.regularMaterial) } }
-                .padding(.trailing, 6).padding(.top, mediaFirst ? 6 : 2)
+                .padding(.trailing, 6).padding(.top, 6)
         }
         .onChange(of: settings.nsfw) { revealedCID = nil }
     }
@@ -269,17 +263,39 @@ struct SavedThreadRow<Options: View>: View {
         }
     }
 
-    private var metadata: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: "@" + post.author.handle)
-                .font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.tail)
-            if thread.lastActivity != .distantPast {
-                Label(relativeTime(thread.lastActivity), systemImage: "clock")
-                    .font(.footnote).lineLimit(1).minimumScaleFactor(0.8)
-                    .accessibilityLabel("Last activity \(relativeTime(thread.lastActivity))")
+    private var authorHeader: some View {
+        let author = post.author
+        let handle = "@" + author.handle
+        let timestamp = relativeTime(post.record?.createdAt ?? post.indexedAt)
+        return HStack(alignment: .top, spacing: 8) {
+            Button(action: openAuthor) {
+                HStack(spacing: 8) {
+                    AvatarView(url: author.avatar, size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: author.name).font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        if handle != author.name {
+                            Text(verbatim: handle).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Open profile")
+            if !timestamp.isEmpty {
+                Text(timestamp)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Posted \(timestamp)")
             }
         }
-        .foregroundStyle(.secondary)
     }
 
     @ViewBuilder private var linkPreview: some View {
@@ -799,6 +815,7 @@ private struct ForumPane: View {
             guard session.forum === watch, let action = communityAction else { return }
             switch action {
             case .topic(let uri): router.push(.forumTopic(uri: uri))
+            case .profile(let did): router.push(.profile(actor: did))
             case .reply(let post): router.compose(replyingTo: post, forum: true)
             case .compose(let group, let text):
                 router.composeRequest = ComposeRequest(initialText: text, watchNewTopic: true, community: group)
@@ -844,6 +861,7 @@ private struct ForumPane: View {
                                   watch.select(post, mode: settings.nsfw.rawValue)
                                   router.push(.forumTopic(uri: post.uri))
                               },
+                              openAuthor: { router.push(.profile(actor: post.author.did)) },
                               reply: { router.compose(replyingTo: post, forum: true) }) {
             ScrollingMenu {
                 if embedded {

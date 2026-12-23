@@ -4,9 +4,10 @@ import UIKit
 /// Double tap and press-and-hold on the Profile tab.
 ///
 /// The system tab bar has no per-tab gestures, so this finds the real `UITabBar` once the app is
-/// on screen and adds two recognizers to it. Only Profile touches participate. A short tap goes to the system
-/// when the hold fails. A completed hold belongs exclusively to the account switcher.
+/// on screen and handles only Profile touches. Wait for double tap and hold to
+/// fail before selecting the tab, so switching accounts never first opens Profile.
 struct ProfileTabGestures: UIViewRepresentable {
+    let onTap: () -> Void
     let onDoubleTap: () -> Void
     let onLongPress: () -> Void
 
@@ -18,13 +19,14 @@ struct ProfileTabGestures: UIViewRepresentable {
     }
 
     func updateUIView(_ view: Probe, context: Context) {
+        context.coordinator.onTap = onTap
         context.coordinator.onDoubleTap = onDoubleTap
         context.coordinator.onLongPress = onLongPress
         context.coordinator.install(from: view)
     }
 
     func makeCoordinator() -> ProfileTabGestureCoordinator {
-        ProfileTabGestureCoordinator(onDoubleTap: onDoubleTap, onLongPress: onLongPress)
+        ProfileTabGestureCoordinator(onTap: onTap, onDoubleTap: onDoubleTap, onLongPress: onLongPress)
     }
 
     static func dismantleUIView(_ view: Probe, coordinator: ProfileTabGestureCoordinator) {
@@ -49,13 +51,15 @@ struct ProfileTabGestures: UIViewRepresentable {
 
 @MainActor
 final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate {
+    var onTap: () -> Void
     var onDoubleTap: () -> Void
     var onLongPress: () -> Void
 
     private weak var tabBar: UITabBar?
     private var recognizers: [UIGestureRecognizer] = []
 
-    init(onDoubleTap: @escaping () -> Void, onLongPress: @escaping () -> Void) {
+    init(onTap: @escaping () -> Void, onDoubleTap: @escaping () -> Void, onLongPress: @escaping () -> Void) {
+        self.onTap = onTap
         self.onDoubleTap = onDoubleTap
         self.onLongPress = onLongPress
     }
@@ -68,17 +72,16 @@ final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate 
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(handleHold(_:)))
         hold.minimumPressDuration = 0.45
 
-        doubleTap.cancelsTouchesInView = false
-        doubleTap.delaysTouchesEnded = false
-        // iOS can select on touch-down. Cancelling only on recognition is too late.
-        hold.delaysTouchesBegan = true
-        hold.cancelsTouchesInView = true
+        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        singleTap.require(toFail: doubleTap)
         doubleTap.require(toFail: hold)
-        for recognizer in [doubleTap, hold] as [UIGestureRecognizer] {
+        recognizers = [singleTap, doubleTap, hold]
+        for recognizer in recognizers {
+            recognizer.delaysTouchesBegan = true
+            recognizer.cancelsTouchesInView = true
             recognizer.delegate = self
             bar.addGestureRecognizer(recognizer)
         }
-        recognizers = [doubleTap, hold]
         tabBar = bar
     }
 
@@ -86,6 +89,10 @@ final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate 
         for recognizer in recognizers { recognizer.view?.removeGestureRecognizer(recognizer) }
         recognizers = []
         tabBar = nil
+    }
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        if gesture.state == .ended { onTap() }
     }
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
@@ -112,15 +119,10 @@ final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate 
         return x >= bar.bounds.width * 0.8
     }
 
-    func gestureRecognizer(_ gesture: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        gesture is UITapGestureRecognizer && !(other is UILongPressGestureRecognizer)
-    }
-
-    // The system bar can also select through a recognizer instead of UIControl events.
+    // The system bar can select through a recognizer instead of UIControl events.
     func gestureRecognizer(_ gesture: UIGestureRecognizer,
                            shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        guard let tabBar, gesture is UILongPressGestureRecognizer else { return false }
+        guard let tabBar, !recognizers.contains(other) else { return false }
         return other.view?.isDescendant(of: tabBar) == true
     }
 

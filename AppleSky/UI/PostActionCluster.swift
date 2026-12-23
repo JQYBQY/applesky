@@ -300,10 +300,7 @@ struct PostActionCluster: View {
                 .shadow(color: .black.opacity(0.55), radius: 2)
                 .padding(.horizontal, 3)
                 .frame(minWidth: 44)
-                .frame(height: ReelControlLayout.actionHeight)
-                .background(.white.opacity(0.16), in: Capsule())
-                .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
-                .contentShape(Rectangle())
+                .reelActionPill()
         } else {
             let side: CGFloat = timeline || comment ? 17 : 19
             InlineActionLabel(system: system, count: count == 0 ? nil : count, side: side,
@@ -312,5 +309,15 @@ struct PostActionCluster: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
+    }
+}
+
+extension View {
+    func reelActionPill() -> some View {
+        frame(height: ReelControlLayout.actionPillHeight)
+            .background(.white.opacity(0.16), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
+            .frame(height: ReelControlLayout.actionHeight)
+            .contentShape(Rectangle())
     }
 }

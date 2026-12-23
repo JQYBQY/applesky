@@ -132,6 +132,7 @@ struct CommunityFeed: View {
                                    watch.select(post, mode: settings.nsfw.rawValue)
                                    perform(.topic(post.uri))
                                },
+                               openAuthor: { perform(.profile(post.author.did)) },
                                reply: { perform(.reply(post)) }, communityLabel: group?.handle) {
                     PostMoreMenu(post: post) { PostContextMenu(post: post, compact: true) }
                 }
