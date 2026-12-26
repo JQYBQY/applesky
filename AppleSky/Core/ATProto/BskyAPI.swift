@@ -160,12 +160,6 @@ enum BskyAPI {
         return r.feeds
     }
 
-    static func actorFeeds(_ t: XRPCTransport, actor: String, limit: Int = 50) async throws -> [GeneratorView] {
-        struct R: Decodable { var feeds: [GeneratorView] }
-        let r: R = try await t.get("app.bsky.feed.getActorFeeds", params: ["actor": actor, "limit": String(limit)])
-        return r.feeds
-    }
-
     /// "Show more/less like this" — best-effort, ignored by feeds that don't accept interactions.
     static func sendInteractions(_ t: XRPCTransport, interactions: [[String: String]]) async {
         struct In: Encodable { var interactions: [[String: String]] }

@@ -83,8 +83,6 @@ enum DeepL {
         "uk", "vi", "zh",
     ]
 
-    static func supportsTarget(_ code: String) -> Bool { supported.contains(code) }
-
     private static func targetCode(for code: String) -> String? {
         guard supported.contains(code) else { return nil }
         return regional[code] ?? code.uppercased()
