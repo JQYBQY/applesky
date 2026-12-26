@@ -999,10 +999,14 @@ struct ForumBehaviorTests {
         first.replies = [last]
         let hidden = reply("4", by: b, to: root.uri)
         hidden.replies = [reply("5", by: b, to: "4")]
-        let list = ForumSummary(root: root.uri, replies: [hidden, second, first, second],
-            id: { $0 === hidden ? "" : $0.post?.uri ?? "" },
-            date: { Date(timeIntervalSince1970: Double($0.post?.uri ?? "") ?? 0) },
-            children: { $0.replies ?? [] })
+        func postDate(_ node: ThreadView) -> Date {
+            let seconds = Double(node.post?.uri ?? "") ?? 0
+            return Date(timeIntervalSince1970: seconds)
+        }
+        let list = ForumSummary<ThreadView>(
+            root: root.uri, replies: [hidden, second, first, second],
+            id: { $0 === hidden ? "" : ($0.post?.uri ?? "") },
+            date: postDate, children: { $0.replies ?? [] })
         let topic = ForumTranscript(root: root, summary: list)
         #expect(topic.posts.map(\.uri) == ["topic", "1", "2", "3"])
         #expect(topic.positions["3"] == 3)
