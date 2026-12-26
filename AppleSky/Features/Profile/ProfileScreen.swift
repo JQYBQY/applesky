@@ -377,7 +377,11 @@ struct ProfileScreen: View {
         if loadedScope == scope, let profile { return profile }
         // The post already carries a verified author identity. Mount the pager,
         // including its back and section gestures, before the network responds.
-        return opening?.details ?? opening?.author
+        if let opening { return opening.details ?? opening.author }
+        // The tab already knows the signed-in identity. Show it and the section
+        // strip immediately, while the full header and first feed page load.
+        guard let account = session.active, account.did == actor else { return nil }
+        return ProfileViewDetailed(did: actor, handle: account.handle, avatar: account.avatar)
     }
 
     private func feed(for tab: ProfileTab) -> SectionFeed {
@@ -907,6 +911,7 @@ struct ProfileScreen: View {
                     if isMe {
                         Button("Edit") { showingEdit = true }
                             .buttonStyle(.glass)
+                            .disabled(profile == nil)
                     }
                 }
 

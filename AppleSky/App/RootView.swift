@@ -204,7 +204,7 @@ struct RootView: View {
         // A bar that shrinks while you scroll swallows the first tap on it.
         .tabBarMinimizeBehavior(.never)
         // Double tap Profile to jump back to your last account; press and hold for all of them.
-        .background(ProfileTabGestures(onTap: { tabSelection.wrappedValue = .profile },
+        .background(ProfileTabGestures(router: router,
                                        onDoubleTap: switchToPreviousAccount,
                                        onLongPress: { router.showingAccountSwitcher = true }))
         .task(id: session.active?.avatar) {

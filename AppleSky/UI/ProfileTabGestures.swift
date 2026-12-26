@@ -4,10 +4,10 @@ import UIKit
 /// Double tap and press-and-hold on the Profile tab.
 ///
 /// The system tab bar has no per-tab gestures, so this finds the real `UITabBar` once the app is
-/// on screen and handles only Profile touches. Wait for double tap and hold to
-/// fail before selecting the tab, so switching accounts never first opens Profile.
+/// on screen and handles only Profile touches. UIKit counts consecutive touches
+/// for us, so the first release doesn't have to wait out a double-tap timeout.
 struct ProfileTabGestures: UIViewRepresentable {
-    let onTap: () -> Void
+    let router: Router
     let onDoubleTap: () -> Void
     let onLongPress: () -> Void
 
@@ -19,14 +19,14 @@ struct ProfileTabGestures: UIViewRepresentable {
     }
 
     func updateUIView(_ view: Probe, context: Context) {
-        context.coordinator.onTap = onTap
+        context.coordinator.router = router
         context.coordinator.onDoubleTap = onDoubleTap
         context.coordinator.onLongPress = onLongPress
         context.coordinator.install(from: view)
     }
 
     func makeCoordinator() -> ProfileTabGestureCoordinator {
-        ProfileTabGestureCoordinator(onTap: onTap, onDoubleTap: onDoubleTap, onLongPress: onLongPress)
+        ProfileTabGestureCoordinator(router: router, onDoubleTap: onDoubleTap, onLongPress: onLongPress)
     }
 
     static func dismantleUIView(_ view: Probe, coordinator: ProfileTabGestureCoordinator) {
@@ -51,15 +51,17 @@ struct ProfileTabGestures: UIViewRepresentable {
 
 @MainActor
 final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate {
-    var onTap: () -> Void
+    var router: Router
+    private var tapCount = 0
+    private var origin: (tab: AppTab, section: NavigationResume.ProfileSection?)?
     var onDoubleTap: () -> Void
     var onLongPress: () -> Void
 
     private weak var tabBar: UITabBar?
     private var recognizers: [UIGestureRecognizer] = []
 
-    init(onTap: @escaping () -> Void, onDoubleTap: @escaping () -> Void, onLongPress: @escaping () -> Void) {
-        self.onTap = onTap
+    init(router: Router, onDoubleTap: @escaping () -> Void, onLongPress: @escaping () -> Void) {
+        self.router = router
         self.onDoubleTap = onDoubleTap
         self.onLongPress = onLongPress
     }
@@ -67,15 +69,12 @@ final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate 
     func install(from probe: UIView) {
         guard tabBar == nil, let window = probe.window, let bar = Self.tabBar(in: window) else { return }
 
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(handleHold(_:)))
         hold.minimumPressDuration = 0.45
 
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-        singleTap.require(toFail: doubleTap)
-        doubleTap.require(toFail: hold)
-        recognizers = [singleTap, doubleTap, hold]
+        singleTap.require(toFail: hold)
+        recognizers = [singleTap, hold]
         for recognizer in recognizers {
             recognizer.delaysTouchesBegan = true
             recognizer.cancelsTouchesInView = true
@@ -92,17 +91,28 @@ final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate 
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
-        if gesture.state == .ended { onTap() }
+        if gesture.state == .ended { selectProfile(tapCount: tapCount) }
     }
 
-    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-        guard gesture.state == .ended else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        onDoubleTap()
+    func selectProfile(tapCount: Int) {
+        guard !router.showingAccountSwitcher else { return }
+        if tapCount == 2, let origin, router.tab == .profile {
+            // The first tap may have mounted our own profile and changed the
+            // saved section. Switch accounts using the original page instead.
+            self.origin = nil
+            router.tab = origin.tab
+            router.profileSection = origin.section
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onDoubleTap()
+        } else {
+            origin = (router.tab, router.profileSection)
+            router.tab = .profile
+        }
     }
 
     @objc private func handleHold(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began else { return }
+        origin = nil
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         onLongPress()
     }
@@ -113,10 +123,13 @@ final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate 
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard let bar = tabBar, bar.bounds.width > 0 else { return false }
         let x = touch.location(in: bar).x
-        if bar.effectiveUserInterfaceLayoutDirection == .rightToLeft {
-            return x <= bar.bounds.width * 0.2
+        let rtl = bar.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let isProfile = rtl ? x <= bar.bounds.width * 0.2 : x >= bar.bounds.width * 0.8
+        if gesture is UITapGestureRecognizer {
+            tapCount = touch.tapCount
+            if !isProfile { origin = nil }
         }
-        return x >= bar.bounds.width * 0.8
+        return isProfile
     }
 
     // The system bar can select through a recognizer instead of UIControl events.

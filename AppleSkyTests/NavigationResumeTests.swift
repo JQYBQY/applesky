@@ -5,6 +5,39 @@ import Testing
 
 @MainActor
 struct NavigationResumeTests {
+    @Test func profileSelectsOnFirstReleaseAndDoubleTapKeepsOriginalPage() {
+        for tab in [AppTab.home, .search, .notifications, .profile] {
+            let router = Router()
+            router.tab = tab
+            router.homePane = .immersive
+            router.searchPath = [.profile(actor: "did:plc:artist")]
+            router.profileSection = .init(actor: "did:plc:artist", section: "replies")
+            let original = router.location(wide: false)
+            var switchedFrom: NavigationResume?
+            let gestures = ProfileTabGestureCoordinator(router: router, onDoubleTap: {
+                switchedFrom = router.location(wide: false)
+            }, onLongPress: {})
+            gestures.selectProfile(tapCount: 1)
+            #expect(router.tab == .profile)
+            #expect(switchedFrom == nil)
+            router.profileSection = .init(actor: "did:plc:me", section: "posts")
+            gestures.selectProfile(tapCount: 2)
+            #expect(switchedFrom == original)
+            #expect(router.tab == tab)
+        }
+    }
+
+    @Test func profileIgnoresTrailingTapWhilePickingAnAccount() {
+        let router = Router()
+        router.tab = .search
+        router.showingAccountSwitcher = true
+        let gestures = ProfileTabGestureCoordinator(router: router, onDoubleTap: {
+            Issue.record("Unexpected account switch")
+        }, onLongPress: {})
+        gestures.selectProfile(tapCount: 1)
+        #expect(router.tab == .search)
+    }
+
     @Test func homeReturnsToSavedCardBeforeATopRetap() {
         let router = Router()
         router.feedItem = "card"

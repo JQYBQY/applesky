@@ -35,11 +35,15 @@ final class SmokeTests: XCTestCase {
     }
 
     func testProfileDoubleTapAsGuestOpensAccountPicker() {
-        let profile = app.tabBars.firstMatch.buttons["Profile"]
+        let bar = app.tabBars.firstMatch
+        let profile = bar.buttons["Profile"]
         XCTAssertTrue(profile.waitForExistence(timeout: 10))
+        bar.buttons["Search"].tap()
         profile.doubleTap()
         XCTAssertTrue(app.navigationBars["Accounts"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["Add account"].firstMatch.exists)
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(bar.buttons["Search"].wait(for: \.isSelected, toEqual: true, timeout: 3))
     }
 
     func testProfileHoldKeepsPreviousTab() {
