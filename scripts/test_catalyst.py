@@ -52,7 +52,9 @@ def sources(folder):
 
 
 def main(folder, repeat, test_args):
-    developer = Path(subprocess.check_output(["xcode-select", "-p"], text=True).strip())
+    developer = Path(os.environ.get("DEVELOPER_DIR") or subprocess.check_output(
+        ["xcode-select", "-p"], text=True
+    ).strip())
     platform = developer / "Platforms/MacOSX.platform/Developer"
     sdk = Path(subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip())
     ios = sdk / "System/iOSSupport"
