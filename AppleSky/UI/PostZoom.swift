@@ -218,7 +218,7 @@ private struct PostZoomIfPost: ViewModifier {
         .allowsHitTesting(false)
     }
 
-    private var anchors = PostZoomAnchors.shared
+    private var anchors: PostZoomAnchors { .shared }
 
     func body(content: Content) -> some View {
         if case .post(let uri, _) = destination, let id = anchors.cardSources[uri] {
