@@ -13,8 +13,17 @@ enum BrowserDock {
 
     static let handleHeight: CGFloat = 20
 
-    static func restingHeight(controls: CGFloat, actions: CGFloat, preview: CGFloat, minimized: Bool) -> CGFloat {
-        controls + gap + handleHeight + actions + (minimized ? 0 : preview)
+    /// The web view ends at the solid drawer. Only the floating buttons
+    /// overlap the page, regardless of the preview and action row heights.
+    struct RestingLayout: Equatable {
+        let drawer: CGFloat
+        let overlap: CGFloat
+        var total: CGFloat { drawer + overlap }
+
+        init(controls: CGFloat, actions: CGFloat, preview: CGFloat, minimized: Bool) {
+            drawer = handleHeight + actions + (minimized ? 0 : preview)
+            overlap = controls + gap
+        }
     }
 
     /// Only the visible slice changes size. The thread keeps a full viewport,

@@ -60,10 +60,8 @@ final class WebViewModel {
         }
     }
 
-    // An inset only adds scrollable space. Fixed footers and 100vh sites
-    // need the actual WebKit viewport to stop above the controls.
-    var dockHeight = BrowserDock.restingHeight(controls: 44, actions: BrowserDock.minimumActionHeight + 4,
-                                               preview: 0, minimized: true)
+    var layout = BrowserDock.RestingLayout(controls: 44, actions: BrowserDock.minimumActionHeight + 4,
+                                           preview: 0, minimized: true)
 
     func reload() { webView?.reload() }
     func goBack() { webView?.goBack() }
@@ -72,6 +70,7 @@ final class WebViewModel {
 struct WebView: UIViewRepresentable {
     let url: URL
     let model: WebViewModel
+    let overlap: CGFloat
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -80,6 +79,7 @@ struct WebView: UIViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: .zero, configuration: config)
         web.scrollView.alwaysBounceVertical = true
+        applyControlsInset(to: web)
         web.allowsBackForwardNavigationGestures = true
         web.navigationDelegate = context.coordinator
         context.coordinator.observe(web)
@@ -88,7 +88,21 @@ struct WebView: UIViewRepresentable {
         return web
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        applyControlsInset(to: uiView)
+    }
+
+    private func applyControlsInset(to web: WKWebView) {
+        // Let ordinary content pass behind the buttons. WebKit positions
+        // fixed footers above them, and the last line can scroll clear too.
+        if web.obscuredContentInsets.bottom != overlap {
+            web.obscuredContentInsets.bottom = overlap
+        }
+        if web.scrollView.contentInset.bottom != overlap {
+            web.scrollView.contentInset.bottom = overlap
+            web.scrollView.verticalScrollIndicatorInsets.bottom = overlap
+        }
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
@@ -162,10 +176,10 @@ struct InAppBrowser: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            WebView(url: request.url, model: model)
+            WebView(url: request.url, model: model, overlap: model.layout.overlap)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-                .padding(.bottom, model.dockHeight)
+                .padding(.bottom, model.layout.drawer)
                 .transaction { $0.animation = nil }
 
             if model.isLoading {
@@ -214,16 +228,14 @@ private struct BrowserDrawer: View {
     @State private var mounted = false
     @State private var pull: CGFloat?
     @State private var showingOptions = false
-    @State private var offlineMessage: String?
     @State private var sharePage: URLShareSheet?
     @State private var headerHeight: CGFloat = 0
     @State private var actionHeight: CGFloat = BrowserDock.minimumActionHeight + 4
     @State private var controlsHeight: CGFloat = 44
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var restingHeight: CGFloat {
-        BrowserDock.restingHeight(controls: controlsHeight, actions: actionHeight,
-                                  preview: headerHeight, minimized: minimized)
+    private var restingLayout: BrowserDock.RestingLayout {
+        .init(controls: controlsHeight, actions: actionHeight, preview: headerHeight, minimized: minimized)
     }
 
     var body: some View {
@@ -259,14 +271,11 @@ private struct BrowserDrawer: View {
                 if showingOptions && !showingThread {
                     pageOptions(request.pageURL(model.currentURL))
                         .padding(.horizontal, 12)
-                        .padding(.bottom, restingHeight + 8)
+                        .padding(.bottom, restingLayout.total + 8)
                         .transition(.identity)
                 }
             }
         }
-        .alert("Offline reading", isPresented: Binding(get: { offlineMessage != nil }, set: { if !$0 { offlineMessage = nil } })) {
-            Button("OK") {}
-        } message: { Text(offlineMessage ?? "") }
         .sheet(item: $sharePage) { $0 }
         .onChange(of: actions.homePath.last) { _, destination in
             guard let destination else { return }
@@ -275,7 +284,7 @@ private struct BrowserDrawer: View {
         }
         .onChange(of: minimized) { showingOptions = false }
         .onChange(of: model.currentURL) { showingOptions = false }
-        .onChange(of: restingHeight, initial: true) { _, height in model.dockHeight = height }
+        .onChange(of: restingLayout, initial: true) { _, layout in model.layout = layout }
     }
 
     /// Move the top edge and reveal the fixed-size thread beneath it. Resizing
@@ -406,7 +415,8 @@ private struct BrowserDrawer: View {
 
     private var controls: some View {
         let page = request.pageURL(model.currentURL)
-        return HStack(spacing: 4) {
+        let historyGap: CGFloat = 6
+        return HStack(spacing: 0) {
             Button {
                 dismiss()
             } label: {
@@ -416,6 +426,8 @@ private struct BrowserDrawer: View {
                     .background(.ultraThinMaterial, in: Circle())
             }
             .accessibilityLabel("Close browser")
+
+            Spacer(minLength: 14)
 
             if model.canGoBack {
                 Button {
@@ -427,9 +439,8 @@ private struct BrowserDrawer: View {
                         .background(.ultraThinMaterial, in: Circle())
                 }
                 .accessibilityLabel("Back")
+                .padding(.trailing, historyGap)
             }
-
-            Spacer(minLength: 0)
 
             Button {
                 showingOptions.toggle()
@@ -443,7 +454,7 @@ private struct BrowserDrawer: View {
                         .rotationEffect(.degrees(90))
                         .font(.footnote.weight(.semibold))
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, model.canGoBack ? 12 : 16)
                 .frame(minHeight: 44)
                 .background(.ultraThinMaterial, in: Capsule())
                 .contentShape(Capsule())
@@ -453,11 +464,12 @@ private struct BrowserDrawer: View {
             .accessibilityHint(showingOptions ? "Close page options" : "Show page options")
             .accessibilityValue(page.host() ?? "")
 
-            Spacer(minLength: 0)
-
+            // Mirror Back so the URL and its popup stay centered as history changes.
             if model.canGoBack {
-                Color.clear.frame(width: 38, height: 38).allowsHitTesting(false)
+                Color.clear.frame(width: 38 + historyGap, height: 38).allowsHitTesting(false)
             }
+            Spacer(minLength: 14)
+
             Button {
                 showingOptions = false
                 model.reload()
@@ -480,19 +492,6 @@ private struct BrowserDrawer: View {
         let rows = VStack(spacing: 0) {
             pageAction("Share", icon: "SharePlane") { sharePage = URLShareSheet(url: page) }
             pageAction("Open in browser", icon: "globe") { UIApplication.shared.open(page) }
-            pageAction("Save text offline", icon: "arrow.down.circle") {
-                guard let web = model.webView else { return }
-                let owner = Notebook.shared.owner
-                let title = web.title ?? page.host ?? "Article"
-                Task {
-                    do {
-                        let text = try await web.evaluateJavaScript("document.body.innerText") as? String ?? ""
-                        guard web.url == page, owner == Notebook.shared.owner else { return }
-                        try await LibraryDownloads.article(url: page, title: title, text: text, owner: owner)
-                        offlineMessage = "Saved page text in Private library → Downloads."
-                    } catch { offlineMessage = "Couldn’t save the page text. Try again after the page finishes loading." }
-                }
-            }
             pageAction("Copy link", icon: "doc.on.doc") { UIPasteboard.general.url = page }
         }
         .padding(.vertical, 8)

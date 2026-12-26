@@ -13,16 +13,16 @@ struct BrowserDockTests {
         #expect(request.pageURL(URL(string: "https:/no-host")) == request.url)
     }
 
-    @Test func pageViewportStopsAtControlsForBothRestingPositions() {
-        for available: CGFloat in [320, 748, 980] {
-            for minimized in [true, false] {
-                let height = BrowserDock.restingHeight(controls: 38, actions: 52, preview: 88, minimized: minimized)
-                let pageBottom = available - height
-                let buttonsTop = available - 52 - 20 - (minimized ? 0 : 88) - 4 - 38
-                #expect(pageBottom == buttonsTop)
+    @Test func pageExtendsUnderFloatingButtonsButStopsAtTheDrawer() {
+        for minimized in [true, false] {
+            for controls: CGFloat in [44, 56] {
+                let layout = BrowserDock.RestingLayout(controls: controls, actions: 52, preview: 88, minimized: minimized)
+                let drawerHeight: CGFloat = minimized ? 72 : 160
+                #expect(layout.drawer == drawerHeight)
+                #expect(layout.overlap == controls + 4)
+                #expect(layout.total == drawerHeight + controls + 4)
             }
         }
-        #expect(BrowserDock.restingHeight(controls: 44, actions: 60, preview: 0, minimized: false) == 128)
     }
 
     @MainActor @Test func rightSwipeTracksAndCanReverseBeforeRelease() {

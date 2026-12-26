@@ -722,7 +722,8 @@ final class SmokeTests: XCTestCase {
         let web = app.webViews.firstMatch
         XCTAssertTrue(web.waitForExistence(timeout: 10))
         let previewBottom = web.frame.maxY
-        XCTAssertLessThanOrEqual(previewBottom, app.buttons["Close browser"].firstMatch.frame.minY + 2)
+        XCTAssertGreaterThan(previewBottom, app.buttons["Close browser"].firstMatch.frame.maxY)
+        XCTAssertEqual(previewBottom, app.buttons["browser-grabber"].firstMatch.frame.minY, accuracy: 2)
         let grabber = app.buttons["browser-grabber"]
         XCTAssertTrue(grabber.waitForExistence(timeout: 5))
         let start = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -735,7 +736,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertEqual(dock.frame.minY - controls.frame.maxY, 4, accuracy: 2)
         XCTAssertGreaterThanOrEqual(dock.frame.width, app.frame.width - 2)
         XCTAssertGreaterThan(web.frame.maxY, previewBottom)
-        XCTAssertLessThanOrEqual(web.frame.maxY, controls.frame.minY + 2)
+        XCTAssertEqual(web.frame.maxY, dock.frame.minY, accuracy: 2)
         for name in ["Comments", "Repost", "Like", "Save to board", "Share", "More"] {
             XCTAssertGreaterThanOrEqual(dock.buttons[name].firstMatch.frame.height, 44)
         }
@@ -844,6 +845,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["Open in browser"].firstMatch.waitForExistence(timeout: 5))
         let options = app.otherElements["browser-page-options"].firstMatch
         XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertFalse(options.buttons["Save text offline"].exists)
         XCTAssertTrue(options.buttons["Copy link"].exists)
         XCTAssertTrue(options.buttons["Share"].exists)
         XCTAssertLessThan(options.frame.maxY, control.frame.minY)
