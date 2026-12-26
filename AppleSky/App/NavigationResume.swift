@@ -27,7 +27,7 @@ enum SidebarItem: String, CaseIterable, Codable {
 /// message contents and external browser URLs never enter the navigation file.
 enum SavedScreen: Codable, Equatable {
     case forumTopic(String)
-    case post(String), profile(String), tag(String), search(String), trend(String, String)
+    case post(String), profile(String), tag(String), search(String), trend(String, String?)
     case board(String, String), boards, boardsOf(String), quotes(String)
     case related(String), followers(String), following(String), convo(String)
     case messages, savedThreads, notifications, newPostNotifications, settings, moderationSettings, feedManager

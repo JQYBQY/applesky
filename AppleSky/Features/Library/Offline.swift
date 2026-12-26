@@ -83,7 +83,7 @@ struct OfflineLibrary: View {
                 Button { opened = item } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(item.title).lineLimit(2)
-                        Text("\(item.count) saved · \(item.date.formatted())").font(.caption).foregroundStyle(.secondary)
+                        Text("\(item.count) saved · \(item.date.formatted(date: .numeric, time: .shortened))").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }.onDelete { indices in

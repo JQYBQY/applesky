@@ -1396,11 +1396,20 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("sketch")
-        app.buttons["Search history"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Recently viewed"].waitForExistence(timeout: 5))
-        let history = app.searchFields.firstMatch
+        let filters = app.segmentedControls["Search filter"]
+        let history = filters.buttons["History"]
         XCTAssertTrue(history.waitForExistence(timeout: 5))
-        XCTAssertEqual(history.value as? String, "sketch")
+        history.tap()
+        XCTAssertTrue(history.waitForSelection(timeout: 5))
+        XCTAssertFalse(app.navigationBars["Recently viewed"].exists)
+        XCTAssertEqual(field.value as? String, "sketch")
+        filters.buttons["Latest"].tap()
+        XCTAssertTrue(filters.buttons["Latest"].waitForSelection(timeout: 5))
+        XCTAssertEqual(field.value as? String, "sketch")
+        app.buttons["Clear search"].tap()
+        history.tap()
+        XCTAssertTrue(history.waitForSelection(timeout: 5))
+        XCTAssertTrue(field.isHittable)
     }
 
     func testSearchShowsDiscover() {
@@ -1408,6 +1417,10 @@ final class SmokeTests: XCTestCase {
         let field = app.textFields["search-query"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10), "Search field missing")
         XCTAssertFalse(app.navigationBars["Search"].exists)
+        XCTAssertFalse(app.buttons["Search history"].exists)
+        for shortcut in ["Catch Up", "Follow an idea", "Tune Home", "Explore communities"] {
+            XCTAssertFalse(app.buttons[shortcut].exists)
+        }
         XCTAssertFalse(app.buttons["Account"].firstMatch.exists)
         field.tap()
         field.typeText("sky")

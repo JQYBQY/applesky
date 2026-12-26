@@ -186,10 +186,10 @@ func relativeTime(_ iso: String?) -> String {
     return relativeTime(date)
 }
 
-func relativeTime(_ date: Date) -> String {
-    let s = Int(-date.timeIntervalSinceNow)
+func relativeTime(_ date: Date, now: Date = .now) -> String {
+    let s = Int(now.timeIntervalSince(date))
     switch s {
-    case ..<60: return "\(max(s, 0))s"
+    case ..<60: return "now"
     case ..<3600: return "\(s / 60)m"
     case ..<86400: return "\(s / 3600)h"
     case ..<(86400 * 30): return "\(s / 86400)d"

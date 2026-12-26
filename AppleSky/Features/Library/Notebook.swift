@@ -187,7 +187,7 @@ struct RemindersList: View {
             ForEach(notebook.data.reminders) { reminder in
                 VStack(alignment: .leading) {
                     if let due = reminder.due {
-                        Text(due <= Date() ? "Ready to revisit" : due.formatted()).foregroundStyle(.tint)
+                        Text(due <= Date() ? "Ready to revisit" : due.formatted(date: .numeric, time: .shortened)).foregroundStyle(.tint)
                     } else { Text("Waiting for a reply").foregroundStyle(.secondary) }
                     VisitRow(item: reminder.item)
                 }

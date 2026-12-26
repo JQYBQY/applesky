@@ -290,7 +290,8 @@ struct AppPasswordsScreen: View {
                         Text(password.name)
                         HStack(spacing: 6) {
                             if let createdAt = password.createdAt {
-                                Text("Created \(relativeTime(createdAt)) ago")
+                                let age = relativeTime(createdAt)
+                                Text(age == "now" ? "Created just now" : "Created \(age) ago")
                             }
                             if password.privileged == true {
                                 Label("Can access DMs", systemImage: "bubble.left")

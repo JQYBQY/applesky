@@ -236,7 +236,8 @@ struct NavigationResumeTests {
     }
 
     @Test func trendAndNewPostsRestoreTheirOwnDestinations() {
-        for target in [Destination.newPostNotifications, .trend(title: "Topic", feed: "at://did:plc:a/app.bsky.feed.generator/topic")] {
+        for target in [Destination.newPostNotifications, .trend(title: "Topic", feed: nil),
+                       .trend(title: "Topic", feed: "at://did:plc:a/app.bsky.feed.generator/topic")] {
             #expect(SavedScreen(target)?.destination(viewer: viewer) == target)
         }
     }

@@ -5,6 +5,23 @@ private func visibleResults(_ posts: [FeedViewPost], hidden: Set<String>, safeOn
     return posts.filter { !hidden.contains($0.post.uri) && (!safeOnly || !ContentLabels.isNsfw($0.post)) }
 }
 
+/// History stays local, including while typing and when clearing the field.
+enum SearchFilter: Hashable {
+    case bluesky(PostSearchSort)
+    case history
+
+    struct Request: Equatable {
+        let query: String
+        let sort: PostSearchSort
+    }
+
+    func remoteRequest(for text: String) -> Request? {
+        guard case .bluesky(let sort) = self else { return nil }
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty ? nil : Request(query: query, sort: sort)
+    }
+}
+
 /// Search: typeahead people, post results in a grid, tag search, suggested follows & feeds.
 struct SearchScreen: View {
     @Environment(SessionStore.self) private var session
@@ -28,11 +45,17 @@ struct SearchScreen: View {
     @State private var discoveryViewer: String?
     @State private var searchTask: Task<Void, Never>?
     @State private var interactions = InteractionStore.shared
-    @State private var sort: PostSearchSort = .top
+    @State private var filter = SearchFilter.bluesky(.top)
+    private var remoteRequest: SearchFilter.Request? { filter.remoteRequest(for: query) }
 
     var body: some View {
-        ZStack {
-            if query.trimmingCharacters(in: .whitespaces).isEmpty {
+        VStack(spacing: 0) {
+            if focused || !query.isEmpty || filter == .history {
+                filterPicker
+            }
+            if filter == .history {
+                HistoryResults(query: query).id(ReadingLog.shared.owner)
+            } else if remoteRequest == nil {
                 discover
             } else {
                 results
@@ -40,29 +63,14 @@ struct SearchScreen: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .scrollEdgeEffectHidden(true, for: .top)
-        // Keep a single field mounted while switching between discovery and results.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack(spacing: 8) {
-                searchField
-                Button {
-                    focused = false
-                    router.push(.library(.history(query: query)))
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "clock.arrow.circlepath")
-                        if !focused && query.isEmpty { Text("History").font(.subheadline.weight(.medium)) }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(minWidth: 48, minHeight: 48)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular, in: .capsule)
-                .accessibilityLabel("Search history")
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
+            searchField
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
         }
-        .onChange(of: query) { debounceSearch() }
+        .onChange(of: remoteRequest) { previous, request in
+            startSearch(request, debounce: previous?.query != request?.query)
+        }
         .task(id: session.activeDid) {
             if discoveryViewer == session.activeDid {
                 await loadDiscover()
@@ -71,6 +79,7 @@ struct SearchScreen: View {
             discoveryViewer = session.activeDid
             searchTask?.cancel()
             query = ""
+            filter = .bluesky(.top)
             actors = []
             posts = []
             index = PostPageIndex()
@@ -88,7 +97,7 @@ struct SearchScreen: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField("Search Bluesky", text: $query)
+            TextField(filter == .history ? "Search history" : "Search Bluesky", text: $query)
                 .focused($focused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -150,14 +159,13 @@ struct SearchScreen: View {
                 .padding(.bottom, 6)
             }
 
-            if !posts.isEmpty || searching {
-                sortPicker
-            }
-
             ZStack {
                 let visible = visibleResults(posts, hidden: interactions.hiddenURIs, safeOnly: settings.nsfw == .sfw)
                 MasonryGrid(items: visible,
-                            onReachEnd: { Task { await searchPosts(reset: false) } },
+                            onReachEnd: {
+                                guard let request = remoteRequest, cursor != nil, !searching else { return }
+                                searchTask = Task { await searchPosts(request, reset: false) }
+                            },
                             appendScope: packingScope) { item, width in
                     PostCardView(item: item, width: width)
                 }
@@ -172,14 +180,17 @@ struct SearchScreen: View {
         .background(Color.canvas)
     }
 
-    private var sortPicker: some View {
-        Picker("Sort", selection: $sort) {
-            ForEach(PostSearchSort.allCases, id: \.self) { Text($0.label).tag($0) }
+    private var filterPicker: some View {
+        Picker("Search filter", selection: $filter) {
+            ForEach(PostSearchSort.allCases, id: \.self) { sort in
+                Text(sort.label).tag(SearchFilter.bluesky(sort))
+            }
+            Text("History").tag(SearchFilter.history)
         }
         .pickerStyle(.segmented)
+        .accessibilityIdentifier("Search filter")
         .padding(.horizontal, 12)
-        .padding(.bottom, 6)
-        .onChange(of: sort) { Task { await searchPosts(reset: true) } }
+        .padding(.vertical, 6)
     }
 
     // MARK: Discover (empty query)
@@ -193,11 +204,7 @@ struct SearchScreen: View {
                         Button {
                             // Push a dedicated results screen so back-swipe returns here, the
                             // grid matches Home, and Top / Latest can be swiped between.
-                            if let uri = trend.feedURI {
-                                router.push(.trend(title: trend.displayName, feed: uri))
-                            } else {
-                                router.push(.search(query: trend.displayName))
-                            }
+                            router.push(.trend(title: trend.displayName, feed: trend.feedURI))
                         } label: {
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -295,43 +302,47 @@ struct SearchScreen: View {
 
     // MARK: Data
 
-    private func debounceSearch() {
+    private func startSearch(_ request: SearchFilter.Request?, debounce: Bool) {
         searchTask?.cancel()
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { actors = []; posts = []; index = PostPageIndex(); cursor = nil; return }
+        cursor = nil
+        searching = request != nil
+        if debounce { actors = [] }
+        posts = []
+        index = PostPageIndex()
+        guard let request else { return }
         searchTask = Task {
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
-            async let a: Void = searchActors(q)
-            async let p: Void = searchPosts(reset: true)
+            if debounce {
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            }
+            guard !Task.isCancelled, remoteRequest == request else { return }
+            async let a: Void = searchActors(request)
+            async let p: Void = searchPosts(request, reset: true)
             _ = await (a, p)
         }
     }
 
-    private func searchActors(_ q: String) async {
+    private func searchActors(_ request: SearchFilter.Request) async {
+        guard !Task.isCancelled, remoteRequest == request else { return }
         let found = (try? await session.withAuthRetry { t in
-            try await BskyAPI.searchActorsTypeahead(t, q: q)
+            try await BskyAPI.searchActorsTypeahead(t, q: request.query)
         }) ?? []
-        guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespaces) else { return }
+        guard !Task.isCancelled, remoteRequest == request else { return }
         actors = found
     }
 
-    private func searchPosts(reset: Bool) async {
-        guard reset || (cursor != nil && !searching) else { return }
+    private func searchPosts(_ request: SearchFilter.Request, reset: Bool) async {
+        guard !Task.isCancelled, remoteRequest == request, reset || (cursor != nil && !searching) else { return }
         let viewer = session.activeDid
-        let ordering = sort
-        if reset { cursor = nil }
         searching = true
-        defer { searching = false }
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return }
+        defer {
+            if !Task.isCancelled, remoteRequest == request { searching = false }
+        }
         do {
             let matches = InteractionStore.shared.matches
-            let page = try await session.withAuthRetry { [cursor, sort] t in
-                try await BskyAPI.searchPosts(t, q: q, sort: sort.rawValue, cursor: cursor)
+            let page = try await session.withAuthRetry { [cursor] t in
+                try await BskyAPI.searchPosts(t, q: request.query, sort: request.sort.rawValue, cursor: cursor)
             }
-            guard viewer == session.activeDid, !Task.isCancelled, ordering == sort,
-                  q == query.trimmingCharacters(in: .whitespaces) else { return }
+            guard viewer == session.activeDid, !Task.isCancelled, remoteRequest == request else { return }
             for post in page.posts { matches.remember(post) }
             let mapped = index.newPosts(page.posts, reset: reset).map { FeedViewPost(post: $0) }
             if reset {
@@ -340,8 +351,7 @@ struct SearchScreen: View {
             } else { posts += mapped }
             cursor = page.posts.isEmpty ? nil : page.cursor
         } catch {
-            guard viewer == session.activeDid, !Task.isCancelled, ordering == sort,
-                  q == query.trimmingCharacters(in: .whitespaces) else { return }
+            guard viewer == session.activeDid, !Task.isCancelled, remoteRequest == request else { return }
             if reset { posts = [] }
             cursor = nil
         }
@@ -436,12 +446,20 @@ private struct TrendingPostsSection: View {
 
 // MARK: - Pushed search / trending topic results
 
+extension PostSearchSort {
+    static func landing(offset: CGFloat, width: CGFloat) -> Self? {
+        guard let progress = TwoPageMotion.fraction(offset: offset, width: width) else { return nil }
+        return progress < 0.5 ? .top : .latest
+    }
+}
+
 /// Top and Latest as swipeable panes on the Home masonry — opened from a trending topic or
 /// anywhere that wants a dedicated search page with a back swipe back to Search.
 struct SearchResultsScreen: View {
     let query: String
     /// Optional tag filter (hashtag screens).
     var tag: String? = nil
+    var isTrendingTopic = false
     var trendFeed: String? = nil
 
     @Environment(SessionStore.self) private var session
@@ -453,7 +471,8 @@ struct SearchResultsScreen: View {
     @State private var generation = UUID()
     @State private var loadedKey: [String?] = []
     @State private var interactions = InteractionStore.shared
-    @Namespace private var sortUnderline
+    @State private var pageID: PostSearchSort? = .top
+    @State private var motion = TwoPageMotion()
 
     private struct SortPage {
         var posts: [FeedViewPost] = []
@@ -465,38 +484,58 @@ struct SearchResultsScreen: View {
         var error: String?
     }
 
-    private var current: SortPage { pages[sort] ?? SortPage() }
+    private var title: String { tag.map { "#\($0)" } ?? query }
 
     var body: some View {
         VStack(spacing: 0) {
-            if session.isLoggedIn { SearchActions(query: tag.map { "#" + $0 } ?? query) }
+            if session.isLoggedIn && !isTrendingTopic { SearchActions(query: title) }
             sortBar
-            ZStack {
-                // Keep both panes alive so a swipe back to a loaded sort doesn't flash empty.
-                ForEach(PostSearchSort.allCases, id: \.self) { s in
-                    sortGrid(s)
-                        .environment(\.feedPlaybackActive, playbackActive && s == sort)
-                        .opacity(s == sort ? 1 : 0)
-                        .allowsHitTesting(s == sort)
-                        .accessibilityHidden(s != sort)
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    ForEach(PostSearchSort.allCases, id: \.self) { s in
+                        sortGrid(s)
+                            .containerRelativeFrame(.horizontal)
+                            .frame(maxHeight: .infinity)
+                            .environment(\.feedPlaybackActive, playbackActive && s == sort)
+                            .accessibilityHidden(s != sort)
+                            .id(s)
+                    }
                 }
-                if current.loading && current.posts.isEmpty {
-                    ProgressView()
-                } else if let error = current.error, current.posts.isEmpty {
-                    ErrorRetryView(message: error) { await load(sort, reset: true) }
-                } else if current.loaded && current.posts.isEmpty {
-                    ContentUnavailableView("Nothing found", systemImage: "magnifyingglass",
-                                           description: Text("No posts for “\(query)”."))
-                        .scrollablePlaceholder()
+                .scrollTargetLayout()
+                .background(NoEdgeBounce(reservesBack: true))
+            }
+            .scrollIndicators(.hidden, axes: .horizontal)
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $pageID, anchor: .center)
+            .onScrollGeometryChange(for: CGFloat?.self) { geo in
+                TwoPageMotion.fraction(offset: geo.contentOffset.x + geo.contentInsets.leading,
+                                       width: geo.containerSize.width)
+            } action: { _, progress in
+                motion.progress = progress
+            }
+            .onScrollPhaseChange { _, phase, context in
+                // A drag that returns to its start must not switch the active video or cursor.
+                guard phase == .idle else { return }
+                let geo = context.geometry
+                if let landed = PostSearchSort.landing(offset: geo.contentOffset.x + geo.contentInsets.leading,
+                                                       width: geo.containerSize.width) {
+                    sort = landed
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier("search-sort-pager")
             .background(Color.canvas)
         }
-        .navigationTitle(tag.map { "#\($0)" } ?? query)
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        // Leading edge stays free for the system back swipe to Search.
-        .pagerSwipe(reservingLeadingEdge: true, canStep: canStepSort, onStep: stepSort)
+        .toolbar {
+            if isTrendingTopic && session.isLoggedIn {
+                ToolbarItem(placement: .topBarTrailing) {
+                    FollowSearchButton(query: title)
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("follow-trending-topic")
+                }
+            }
+        }
         .task(id: [query, tag, trendFeed, session.activeDid]) {
             let key = [query, tag, trendFeed, session.activeDid]
             guard loadedKey != key || pages[.top]?.loaded != true else { return }
@@ -505,9 +544,12 @@ struct SearchResultsScreen: View {
             pages = [:]
             trend = TrendFeed.Timeline()
             sort = .top
+            pageID = .top
             await load(.top, reset: true)
             // Warm Latest in the background so the first swipe is instant.
-            if trendFeed == nil, !Task.isCancelled { await load(.latest, reset: true) }
+            if trendFeed == nil, !Task.isCancelled, pages[.latest]?.loaded != true {
+                await load(.latest, reset: true)
+            }
         }
         .onChange(of: sort) { _, new in
             if trendFeed == nil, pages[new]?.loaded != true {
@@ -521,29 +563,26 @@ struct SearchResultsScreen: View {
             ForEach(PostSearchSort.allCases, id: \.self) { s in
                 let selected = s == sort
                 Button {
-                    guard !selected else { return }
-                    sort = s
+                    withAnimation(.snappy(duration: 0.24)) {
+                        pageID = s
+                        sort = s
+                    }
                 } label: {
                     Text(s.label)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(selected ? .primary : .secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .overlay(alignment: .bottom) {
-                            if selected {
-                                Capsule()
-                                    .fill(Color.primary)
-                                    .frame(height: 3)
-                                    .matchedGeometryEffect(id: "search-sort-underline", in: sortUnderline)
-                            }
-                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .animation(.easeOut(duration: 0.22), value: sort)
         .background(Color.canvas)
         .overlay(alignment: .bottom) { Divider() }
+        .overlay(alignment: .bottom) {
+            TwoPageUnderline(motion: motion, secondSelected: sort == .latest)
+        }
     }
 
     @ViewBuilder
@@ -557,33 +596,19 @@ struct SearchResultsScreen: View {
         }
         .refreshable { await load(s, reset: true) }
         .overlay {
-            if visible.isEmpty && !page.posts.isEmpty {
-                if page.loading { ProgressView() }
-                else if page.cursor != nil { Button("Load more") { Task { await load(s, reset: false) } } }
-                else { ContentUnavailableView("No posts", systemImage: "text.alignleft") }
+            if visible.isEmpty {
+                if page.loading || (!page.loaded && page.error == nil) {
+                    ProgressView()
+                } else if let error = page.error, page.posts.isEmpty {
+                    ErrorRetryView(message: error) { await load(s, reset: true) }
+                } else if page.cursor != nil {
+                    Button("Load more") { Task { await load(s, reset: false) } }
+                } else {
+                    ContentUnavailableView("Nothing found", systemImage: "magnifyingglass",
+                                           description: Text("No posts for “\(query)”."))
+                        .scrollablePlaceholder()
+                }
             }
-        }
-    }
-
-    private func canStepSort(_ step: PagerStep) -> Bool {
-        let all = PostSearchSort.allCases
-        guard let index = all.firstIndex(of: sort) else { return false }
-        switch step {
-        case .next: return index + 1 < all.count
-        case .previous: return index > 0
-        }
-    }
-
-    private func stepSort(_ step: PagerStep) {
-        let all = PostSearchSort.allCases
-        guard let index = all.firstIndex(of: sort) else { return }
-        switch step {
-        case .next:
-            guard index + 1 < all.count else { return }
-            sort = all[index + 1]
-        case .previous:
-            guard index > 0 else { return }
-            sort = all[index - 1]
         }
     }
 

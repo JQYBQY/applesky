@@ -161,21 +161,35 @@ extension Router {
     }
 }
 
-struct SearchActions: View {
+struct FollowSearchButton: View {
     let query: String
     @Environment(Router.self) private var router
+    private let library = DiscoveryLibrary.shared
+
+    var body: some View {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let followed = library.prefs.interests.first { $0.queries.contains(q) }
+        Button {
+            if let followed { router.push(.library(.edit(followed))) }
+            else { router.followIdea(q, literal: true) }
+        } label: {
+            Label(followed == nil ? "Follow this search" : "Edit interest", systemImage: "plus")
+        }
+        .disabled(q.isEmpty)
+    }
+}
+
+struct SearchActions: View {
+    let query: String
     @State private var library = DiscoveryLibrary.shared
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let saved = library.prefs.saved.contains(q)
-        let followed = library.prefs.interests.first { $0.queries.contains(q) }
         HStack {
             Button(saved ? "Saved" : "Save search", systemImage: saved ? "bookmark.fill" : "bookmark") { library.toggleSearch(q) }
             Spacer()
-            Button(followed == nil ? "Follow this search" : "Edit interest", systemImage: "plus.circle") {
-                if let followed { router.push(.library(.edit(followed))) }
-                else { router.followIdea(q, literal: true) }
-            }
+            FollowSearchButton(query: q)
+                .symbolVariant(.circle)
         }.font(.subheadline).padding(.horizontal).frame(minHeight: 40).disabled(q.isEmpty)
     }
 }

@@ -8,7 +8,7 @@ enum Destination: Hashable {
     case tag(String)
     /// Post search results (trending topic, typed query) with Top / Latest.
     case search(query: String)
-    case trend(title: String, feed: String)
+    case trend(title: String, feed: String?)
     case board(did: String, rkey: String)
     case boards
     case boardsOf(actor: String)
@@ -201,7 +201,6 @@ final class Router {
         }.map { route in
             switch route {
             case let .profile(actor, _): .profile(actor: actor)
-            case .library(.history): .library(.history(query: ""))
             case let .related(uri, _): .related(uri: uri, account: viewer)
             default: route
             }
@@ -370,7 +369,7 @@ struct DestinationView: View {
         case .profile(let actor, let arrival): ProfileScreen(actor: actor, arrival: arrival)
         case .tag(let tag): TagScreen(tag: tag)
         case .search(let query): SearchResultsScreen(query: query)
-        case .trend(let title, let feed): SearchResultsScreen(query: title, trendFeed: feed)
+        case .trend(let title, let feed): SearchResultsScreen(query: title, isTrendingTopic: true, trendFeed: feed)
         case .board(let did, let rkey): BoardDetailScreen(did: did, rkey: rkey)
         case .boards: BoardsScreen(actor: nil)
         case .boardsOf(let actor): BoardsScreen(actor: actor)

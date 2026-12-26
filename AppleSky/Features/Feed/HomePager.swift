@@ -393,6 +393,12 @@ struct NoEdgeBounce: UIViewRepresentable {
         var enabled = false
         var covered = false
         var reservesBack = false
+        private var reservedTouch = false
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            reservedTouch = reservesBack && SwipeToPopExemptions.shared.contains(touch.location(in: nil))
+            return true
+        }
 
         func attach(to scroll: UIScrollView) {
             self.scroll = scroll
@@ -417,7 +423,7 @@ struct NoEdgeBounce: UIViewRepresentable {
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             // During a post return, win against the horizontal pager for
             // either direction without competing with the return gesture.
-            if covered { return true }
+            if covered || reservedTouch { return true }
             guard let pan, let scroll else { return false }
             let v = pan.velocity(in: scroll)
             if reservesBack {

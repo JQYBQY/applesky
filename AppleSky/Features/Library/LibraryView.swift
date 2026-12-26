@@ -4,7 +4,7 @@ enum LibraryRoute: Hashable {
     case boards, smart(UUID), notes, note(String, String), reminders
     case offline, download(DownloadPlan), presets
     case catchUp
-    case home, history(query: String), drafts, interests, edit(Interest)
+    case home, history, drafts, interests, edit(Interest)
 }
 
 struct LibraryView: View {
@@ -27,7 +27,7 @@ struct LibraryView: View {
         case .home:
             List {
                 Section("On this iPhone") {
-                    Button("Recently viewed", systemImage: "clock.arrow.circlepath") { router.push(.library(.history(query: ""))) }
+                    Button("Recently viewed", systemImage: "clock.arrow.circlepath") { router.push(.library(.history)) }
                     Button("Private notes", systemImage: "note.text") { router.push(.library(.notes)) }
                     Button("Reminders", systemImage: "clock.badge") { router.push(.library(.reminders)) }
                     Button("Smart boards", systemImage: "square.stack.3d.up") { router.push(.library(.boards)) }
@@ -49,13 +49,13 @@ struct LibraryView: View {
                     Button { router.composeRequest = ComposeRequest(draft: draft) } label: {
                         VStack(alignment: .leading) {
                             Text(draft.preview).lineLimit(3)
-                            Text(draft.savedAt, style: .relative).font(.caption).foregroundStyle(.secondary)
+                            Text(relativeTime(draft.savedAt)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
             }.navigationTitle("Drafts")
             .overlay { if DraftStore.shared.drafts.isEmpty { ContentUnavailableView("No drafts", systemImage: "doc") } }
-        case .history(let query): HistoryView(query: query).id(ReadingLog.shared.owner)
+        case .history: HistoryView().id(ReadingLog.shared.owner)
         }
     }
 }
@@ -81,7 +81,7 @@ struct VisitRow: View {
                         if let seconds = item.seconds {
                             Text("Resume at \(seconds / 60):\(String(format: "%02d", seconds % 60))").foregroundStyle(.tint)
                         }
-                        Text(item.date, style: .relative)
+                        Text(relativeTime(item.date))
                     }.font(.caption).foregroundStyle(.secondary)
                 }
             } icon: { Image(systemName: item.symbol).foregroundStyle(.tint) }
@@ -90,18 +90,40 @@ struct VisitRow: View {
 }
 
 private struct HistoryView: View {
-    @State private var log = ReadingLog.shared
-    @State private var query: String
-    @State private var category = HistorySearch.Filter.all
+    @State private var query = ""
     @State private var clearing = false
-    @State private var completed: (request: HistorySearch, rows: [Visit])?
-
-    init(query: String) {
-        _query = State(initialValue: query)
-    }
 
     var body: some View {
-        @Bindable var log = log
+        @Bindable var log = ReadingLog.shared
+        HistoryResults(query: query)
+            .navigationTitle("Recently viewed")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search history")
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .toolbar {
+                ScrollingMenu {
+                    Toggle("Pause history", isOn: $log.paused)
+                    Button("Clear history", role: .destructive) { clearing = true }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("History settings")
+            }
+            .confirmationDialog("Clear history and playback positions for this account?", isPresented: $clearing, titleVisibility: .visible) {
+                Button("Clear history", role: .destructive) { query = ""; log.clear() }
+            } message: { Text("Your saved posts and Hide read posts setting will stay the same.") }
+    }
+}
+
+/// Shared by the private library and the inline History filter in Search.
+struct HistoryResults: View {
+    let query: String
+    @State private var category = HistorySearch.Filter.all
+    @State private var completed: (request: HistorySearch, rows: [Visit])?
+
+    var body: some View {
+        let log = ReadingLog.shared
         let request = HistorySearch(query: query.trimmingCharacters(in: .whitespacesAndNewlines),
                                     filter: category, recent: log.recent)
         let searching = !request.query.isEmpty
@@ -127,11 +149,6 @@ private struct HistoryView: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .navigationTitle("Recently viewed")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search history")
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
         .scrollDismissesKeyboard(.interactively)
         .task(id: request) {
             guard searching || category != .all else {
@@ -141,17 +158,5 @@ private struct HistoryView: View {
             guard let result = try? await request.results(), !Task.isCancelled else { return }
             completed = (request, result)
         }
-        .toolbar {
-            ScrollingMenu {
-                Toggle("Pause history", isOn: $log.paused)
-                Button("Clear history", role: .destructive) { clearing = true }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .accessibilityLabel("History settings")
-        }
-        .confirmationDialog("Clear history and playback positions for this account?", isPresented: $clearing, titleVisibility: .visible) {
-            Button("Clear history", role: .destructive) { query = ""; log.clear() }
-        } message: { Text("Your saved posts and Hide read posts setting will stay the same.") }
     }
 }

@@ -214,7 +214,7 @@ struct EditHistorySheet: View {
                                 Text(version.editedAt == nil ? "Original" : "Edited").font(.caption.bold())
                             }
                             if let date = (version.editedAt ?? version.indexedAt).flatMap(parseISODate) {
-                                Text(date.formatted(date: .abbreviated, time: .standard)).font(.caption).foregroundStyle(.secondary)
+                                Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
                             }
                             if i + 1 < versions.count {
                                 EditComparison(previous: versions[i + 1], current: version)

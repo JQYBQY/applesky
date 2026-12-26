@@ -77,13 +77,37 @@ import Testing
         log.activate(nil, directory: dir.appending(path: "guest"))
     }
 
-    @Test func historySearchResetsWhenSwitchingAccounts() {
-        let router = Router()
-        router.tab = .search
-        router.searchPath = [.library(.history(query: "previous account"))]
-        router.preserveLocationOnSwitch(to: "did:plc:next")
-        router.changeViewer(to: "did:plc:next")
-        #expect(router.searchPath == [.library(.history(query: ""))])
+    @Test func historyFilterNeverBuildsABlueskySearchRequest() {
+        let query = "  fox sketch\n"
+        #expect(SearchFilter.history.remoteRequest(for: query) == nil)
+        #expect(SearchFilter.history.remoteRequest(for: "") == nil)
+        for sort in PostSearchSort.allCases {
+            #expect(SearchFilter.bluesky(sort).remoteRequest(for: " \n ") == nil)
+            let request = SearchFilter.bluesky(sort).remoteRequest(for: query)
+            #expect(request?.query == "fox sketch")
+            #expect(request?.sort == sort)
+        }
+    }
+
+    @Test func topicDragTracksPartialTravelAndCanReturnToEitherPage() {
+        #expect(TwoPageMotion.fraction(offset: 100, width: 400) == 0.25)
+        #expect(TwoPageMotion.fraction(offset: 300, width: 400) == 0.75)
+        #expect(PostSearchSort.landing(offset: 1, width: 400) == .top)
+        #expect(PostSearchSort.landing(offset: 399, width: 400) == .latest)
+        #expect(PostSearchSort.landing(offset: 0, width: 0) == nil)
+        #expect(PostSearchSort.landing(offset: .nan, width: 400) == nil)
+    }
+
+    @Test func relativeTimestampsNeverShowSeconds() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        for seconds in -10...59 {
+            #expect(relativeTime(now.addingTimeInterval(-Double(seconds)), now: now) == "now")
+        }
+        for (seconds, label) in [(60, "1m"), (119, "1m"), (3599, "59m"), (3600, "1h"), (86400, "1d")] {
+            #expect(relativeTime(now.addingTimeInterval(-Double(seconds)), now: now) == label)
+        }
+        #expect(relativeTime(isoNow()) == "now")
+        #expect(relativeTime(nil) == "")
     }
 
     @Test func exclusionsRefreshAfterRuleChanges() {

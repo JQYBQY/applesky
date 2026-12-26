@@ -3,7 +3,7 @@ import SwiftUI
 struct NotificationsScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
-    @State private var motion = NotificationTabMotion()
+    @State private var motion = TwoPageMotion()
     @State private var pageID: NotificationPage?
     var pushed = false
     var active = true
@@ -130,38 +130,14 @@ struct NotificationsScreen: View {
         }
         .frame(maxWidth: 480)
         .overlay(alignment: .bottom) {
-            NotificationUnderline(motion: motion, selection: selection.wrappedValue)
+            TwoPageUnderline(motion: motion, secondSelected: selection.wrappedValue == .mentions, width: 52)
         }
-    }
-}
-
-// Only the underline observes motion. Neither list is rebuilt per drag sample.
-@Observable private final class NotificationTabMotion {
-    var progress: CGFloat?
-}
-
-private struct NotificationUnderline: View {
-    let motion: NotificationTabMotion
-    let selection: NotificationPage
-    @Environment(\.layoutDirection) private var direction
-
-    var body: some View {
-        GeometryReader { strip in
-            let progress = motion.progress ?? (selection == .mentions ? 1 : 0)
-            let shift = (progress - 0.5) * strip.size.width / 2
-            Capsule().fill(.primary).frame(width: 52, height: 3)
-                .frame(maxWidth: .infinity)
-                .offset(x: direction == .rightToLeft ? -shift : shift)
-        }
-        .frame(height: 3)
-        .allowsHitTesting(false)
     }
 }
 
 extension NotificationPage {
     static func progress(offset: CGFloat, width: CGFloat) -> CGFloat? {
-        guard width > 0, width.isFinite, offset.isFinite else { return nil }
-        return min(1, max(0, offset / width))
+        TwoPageMotion.fraction(offset: offset, width: width)
     }
 
     static func landing(offset: CGFloat, width: CGFloat) -> Self? {
