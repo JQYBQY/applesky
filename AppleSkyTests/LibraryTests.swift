@@ -31,6 +31,61 @@ import Testing
         #expect(log.recent.isEmpty)
     }
 
+    @Test func historySearchCombinesWordsAcrossFieldsAndFiltersWithoutReordering() async throws {
+        let visits = [
+            Visit(kind: .profile, target: "did:plc:fox", title: "Café Fox", detail: "@fox.test"),
+            Visit(kind: .post, target: "at://did:plc:fox/app.bsky.feed.post/abc", title: "@fox.test", detail: "A café #sketch"),
+            Visit(kind: .video, target: "clip", title: "@fox.test", detail: "Sketch tutorial", seconds: 12),
+            Visit(kind: .video, target: "done", title: "@fox.test", detail: "Sketch complete"),
+            Visit(kind: .link, target: "https://art.test/fox", title: "art.test", detail: "/fox")
+        ]
+        func targets(_ query: String, _ category: HistorySearch.Filter = .all) async throws -> [String] {
+            try await HistorySearch(query: query, filter: category, recent: visits).results().map(\.target)
+        }
+        #expect(try await targets("  \n ") == visits.map(\.target))
+        #expect(try await targets("CAFE  @fox") == Array(visits.prefix(2)).map(\.target))
+        #expect(try await targets("fox #sketch", .posts) == [visits[1].target])
+        #expect(try await targets("fox", .profiles) == [visits[0].target])
+        #expect(try await targets("sketch", .videos) == ["clip", "done"])
+        #expect(try await targets("fox", .resume) == ["clip"])
+        #expect(try await targets("https://art.test/fox", .links) == [visits[4].target])
+        #expect(try await targets("sketch fox missing").isEmpty)
+    }
+
+    @Test func historySearchIsRedactedAndLocalToActiveAccount() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = ReadingLog()
+        log.activate("a", directory: dir.appending(path: "a"))
+        var art = post("Landscape")
+        art.author.displayName = "Pine Studio"
+        log.post(art)
+        var flagged = post("hiddenword", key: "flagged")
+        flagged.labels = [ATLabel(val: "nudity")]
+        log.progress(flagged, seconds: 5, duration: 20)
+        func search(_ query: String) async throws -> [Visit] {
+            try await HistorySearch(query: query, filter: .all, recent: log.recent).results()
+        }
+        #expect(try await search("hiddenword").isEmpty)
+        #expect(try await search("pine landscape").first?.target == art.uri)
+        log.activate("b", directory: dir.appending(path: "b"))
+        #expect(try await search("landscape").isEmpty)
+        log.activate("a", directory: dir.appending(path: "a"))
+        #expect(try await search("pine landscape").count == 1)
+        log.clear()
+        #expect(try await search("pine").isEmpty)
+        log.activate(nil, directory: dir.appending(path: "guest"))
+    }
+
+    @Test func historySearchResetsWhenSwitchingAccounts() {
+        let router = Router()
+        router.tab = .search
+        router.searchPath = [.library(.history(query: "previous account"))]
+        router.preserveLocationOnSwitch(to: "did:plc:next")
+        router.changeViewer(to: "did:plc:next")
+        #expect(router.searchPath == [.library(.history(query: ""))])
+    }
+
     @Test func exclusionsRefreshAfterRuleChanges() {
         let library = DiscoveryLibrary()
         let item = post("A café in town")

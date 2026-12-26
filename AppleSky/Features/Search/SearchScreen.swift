@@ -41,7 +41,27 @@ struct SearchScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .scrollEdgeEffectHidden(true, for: .top)
         // Keep a single field mounted while switching between discovery and results.
-        .safeAreaInset(edge: .bottom, spacing: 0) { searchField }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack(spacing: 8) {
+                searchField
+                Button {
+                    focused = false
+                    router.push(.library(.history(query: query)))
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock.arrow.circlepath")
+                        if !focused && query.isEmpty { Text("History").font(.subheadline.weight(.medium)) }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 48, minHeight: 48)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular, in: .capsule)
+                .accessibilityLabel("Search history")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
         .onChange(of: query) { debounceSearch() }
         .task(id: session.activeDid) {
             if discoveryViewer == session.activeDid {
@@ -68,7 +88,7 @@ struct SearchScreen: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField("Search posts, people, #tags", text: $query)
+            TextField("Search Bluesky", text: $query)
                 .focused($focused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -92,8 +112,6 @@ struct SearchScreen: View {
         .padding(.horizontal, 16)
         .frame(minHeight: 48)
         .glassEffect(.regular, in: .capsule)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
     }
 
     // MARK: Results (inline while typing)
@@ -169,7 +187,6 @@ struct SearchScreen: View {
     private var discover: some View {
         List {
             if session.isLoggedIn { DiscoveryHub() }
-            Button("Recently viewed", systemImage: "clock.arrow.circlepath") { router.push(.library(.history)) }
             if !trends.isEmpty {
                 Section("Trending Topics") {
                     ForEach(trends.prefix(topicLimit)) { trend in

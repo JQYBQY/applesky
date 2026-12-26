@@ -4,7 +4,7 @@ enum LibraryRoute: Hashable {
     case boards, smart(UUID), notes, note(String, String), reminders
     case offline, download(DownloadPlan), presets
     case catchUp
-    case home, history, drafts, interests, edit(Interest)
+    case home, history(query: String), drafts, interests, edit(Interest)
 }
 
 struct LibraryView: View {
@@ -27,7 +27,7 @@ struct LibraryView: View {
         case .home:
             List {
                 Section("On this iPhone") {
-                    Button("Recently viewed", systemImage: "clock.arrow.circlepath") { router.push(.library(.history)) }
+                    Button("Recently viewed", systemImage: "clock.arrow.circlepath") { router.push(.library(.history(query: ""))) }
                     Button("Private notes", systemImage: "note.text") { router.push(.library(.notes)) }
                     Button("Reminders", systemImage: "clock.badge") { router.push(.library(.reminders)) }
                     Button("Smart boards", systemImage: "square.stack.3d.up") { router.push(.library(.boards)) }
@@ -55,13 +55,14 @@ struct LibraryView: View {
                 }
             }.navigationTitle("Drafts")
             .overlay { if DraftStore.shared.drafts.isEmpty { ContentUnavailableView("No drafts", systemImage: "doc") } }
-        case .history: HistoryView()
+        case .history(let query): HistoryView(query: query).id(ReadingLog.shared.owner)
         }
     }
 }
 
 struct VisitRow: View {
     let item: Visit
+    var expanded = false
     @Environment(Router.self) private var router
     var body: some View {
         Button {
@@ -74,8 +75,8 @@ struct VisitRow: View {
         } label: {
             Label {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title).font(.subheadline.bold()).lineLimit(1)
-                    if !item.detail.isEmpty { Text(item.detail).lineLimit(2).font(.subheadline) }
+                    Text(item.title).font(.subheadline.bold()).lineLimit(expanded ? nil : 1)
+                    if !item.detail.isEmpty { Text(item.detail).lineLimit(expanded ? nil : 2).font(.subheadline) }
                     HStack {
                         if let seconds = item.seconds {
                             Text("Resume at \(seconds / 60):\(String(format: "%02d", seconds % 60))").foregroundStyle(.tint)
@@ -90,30 +91,56 @@ struct VisitRow: View {
 
 private struct HistoryView: View {
     @State private var log = ReadingLog.shared
-    @State private var query = ""
-    @State private var category = "All"
+    @State private var query: String
+    @State private var category = HistorySearch.Filter.all
     @State private var clearing = false
-    private let options = ["All", "Continue watching", "Posts", "Videos", "Profiles", "Links"]
+    @State private var completed: (request: HistorySearch, rows: [Visit])?
+
+    init(query: String) {
+        _query = State(initialValue: query)
+    }
 
     var body: some View {
         @Bindable var log = log
-        let kind = Visit.Kind(rawValue: String(category.dropLast()).lowercased())
-        let recent = log.recent
-        let rows = category == "All" && query.isEmpty ? recent : recent.filter { item in
-            if category == "Continue watching" && item.seconds == nil { return false }
-            if let kind, item.kind != kind { return false }
-            return query.isEmpty || (item.title + " " + item.detail).localizedCaseInsensitiveContains(query)
-        }
+        let request = HistorySearch(query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    filter: category, recent: log.recent)
+        let searching = !request.query.isEmpty
+        // Keep the last matches on screen while typing, but never show rows
+        // from a different filter or a history that has changed or been cleared.
+        let canReuse = completed?.request.filter == category && completed?.request.recent == request.recent
+        let rows = !searching && category == .all ? request.recent : (canReuse ? completed?.rows : nil)
         List {
             Picker("Show", selection: $category) {
-                ForEach(options, id: \.self) { Text($0) }
+                ForEach(HistorySearch.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             if log.paused { Text("History is paused").foregroundStyle(.secondary) }
-            if rows.isEmpty { ContentUnavailableView("Nothing here yet", systemImage: "clock") }
-            ForEach(rows) { VisitRow(item: $0) }
+            if let rows {
+                if rows.isEmpty && (completed?.request == request || (!searching && category == .all)) {
+                    if searching {
+                        ContentUnavailableView.search(text: request.query)
+                    } else {
+                        ContentUnavailableView("Nothing here yet", systemImage: "clock")
+                    }
+                }
+                ForEach(rows) { VisitRow(item: $0, expanded: searching) }
+            } else {
+                ProgressView().frame(maxWidth: .infinity)
+            }
         }
         .navigationTitle("Recently viewed")
-        .searchable(text: $query, prompt: "Search history")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search history")
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .scrollDismissesKeyboard(.interactively)
+        .task(id: request) {
+            guard searching || category != .all else {
+                completed = nil
+                return
+            }
+            guard let result = try? await request.results(), !Task.isCancelled else { return }
+            completed = (request, result)
+        }
         .toolbar {
             ScrollingMenu {
                 Toggle("Pause history", isOn: $log.paused)
@@ -124,7 +151,7 @@ private struct HistoryView: View {
             .accessibilityLabel("History settings")
         }
         .confirmationDialog("Clear history and playback positions for this account?", isPresented: $clearing, titleVisibility: .visible) {
-            Button("Clear history", role: .destructive) { log.clear() }
+            Button("Clear history", role: .destructive) { query = ""; log.clear() }
         } message: { Text("Your saved posts and Hide read posts setting will stay the same.") }
     }
 }

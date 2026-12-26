@@ -1390,6 +1390,19 @@ final class SmokeTests: XCTestCase {
                       "Forum should be listed in the feed menu")
     }
 
+    func testSearchCanNarrowAnExistingQueryToHistory() {
+        app.tabBars.firstMatch.buttons["Search"].tap()
+        let field = app.textFields["search-query"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("sketch")
+        app.buttons["Search history"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Recently viewed"].waitForExistence(timeout: 5))
+        let history = app.searchFields.firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        XCTAssertEqual(history.value as? String, "sketch")
+    }
+
     func testSearchShowsDiscover() {
         app.buttons["Search"].firstMatch.tap()
         let field = app.textFields["search-query"].firstMatch

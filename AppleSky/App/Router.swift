@@ -201,6 +201,7 @@ final class Router {
         }.map { route in
             switch route {
             case let .profile(actor, _): .profile(actor: actor)
+            case .library(.history): .library(.history(query: ""))
             case let .related(uri, _): .related(uri: uri, account: viewer)
             default: route
             }

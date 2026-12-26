@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-struct Visit: Identifiable, Codable, Sendable {
+struct Visit: Identifiable, Codable, Sendable, Equatable {
     enum Kind: String, Codable { case post, profile, link, video }
     var kind: Kind
     var target: String
@@ -22,6 +22,43 @@ struct Visit: Identifiable, Codable, Sendable {
         let text = ContentLabels.isNsfw(p) ? "Sensitive post" : p.text
         return Visit(kind: .post, target: p.uri, title: "@" + p.author.handle,
                      detail: text.utf8.count <= 300 ? text : String(text.prefix(300)))
+    }
+}
+
+/// Search only the local, already redacted history. Never fetch post bodies to match a query.
+struct HistorySearch: Equatable, Sendable {
+    enum Filter: String, CaseIterable, Sendable {
+        case all = "All", resume = "Continue watching", posts = "Posts", videos = "Videos"
+        case profiles = "Profiles", links = "Links"
+
+        func includes(_ visit: Visit) -> Bool {
+            switch self {
+            case .all: true
+            case .resume: visit.kind == .video && visit.seconds != nil
+            case .posts: visit.kind == .post
+            case .videos: visit.kind == .video
+            case .profiles: visit.kind == .profile
+            case .links: visit.kind == .link
+            }
+        }
+    }
+
+    let query: String
+    let filter: Filter
+    let recent: [Visit]
+
+    @concurrent func results() async throws -> [Visit] {
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        if terms.isEmpty && filter == .all { return recent }
+        return try recent.filter { visit in
+            try Task.checkCancellation()
+            guard filter.includes(visit) else { return false }
+            return terms.allSatisfy { term in
+                visit.title.localizedStandardContains(term) || visit.detail.localizedStandardContains(term)
+                    || (visit.kind == .link && visit.target.localizedStandardContains(term))
+                    || (term.hasPrefix("at://") && visit.target == term)
+            }
+        }
     }
 }
 
@@ -192,14 +229,21 @@ private final class HistoryFiles: @unchecked Sendable {
         record(Visit(kind: .link, target: url.absoluteString, title: host, detail: url.path))
     }
 
+    private func historyEntry(_ p: PostView) -> Visit {
+        var entry = Visit.entry(p)
+        let name = p.author.name
+        if name != entry.title { entry.title = "\(name) \(entry.title)" }
+        return entry
+    }
+
     func post(_ p: PostView) {
         guard !paused else { return }
-        record(.entry(p))
+        record(historyEntry(p))
     }
 
     func progress(_ p: PostView, seconds: Double, duration: Double) {
         guard !paused, seconds.isFinite, seconds >= 1, duration.isFinite, duration > 0 else { return }
-        var row = Visit.entry(p)
+        var row = historyEntry(p)
         row.kind = .video
         if seconds >= 3 && seconds < duration - 2 { row.seconds = Int(seconds) }
         record(row)
