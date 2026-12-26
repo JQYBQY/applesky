@@ -41,9 +41,6 @@ jobs:
       - name: Check performance budgets and behavior with one compilation
         run: |
           set -eo pipefail
-          # Swift 6.3.3 crashes during whole-module IR generation for Catalyst.
-          # Keep the native iOS job on the default SDK.
-          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
           xcodebuild -version
           python3 -B scripts/test_catalyst.py --repeat 3 | tee "$RUNNER_TEMP/timings.txt"
           tail -1 "$RUNNER_TEMP/timings.txt" >> "$GITHUB_STEP_SUMMARY"

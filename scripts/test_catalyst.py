@@ -63,7 +63,9 @@ def main(folder, repeat, test_args):
     compiler = [
         "xcrun", "swiftc", "-sdk", sdk, "-target", "arm64-apple-ios26.0-macabi",
         "-plugin-path", developer / "Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing",
-        "-swift-version", "6", "-parse-as-library", "-whole-module-optimization", "-num-threads", "4",
+        # Match Xcode's per-file IR generation. Swift 6.3.3 can crash emitting
+        # a reabstraction thunk for the whole app in one SIL module.
+        "-swift-version", "6", "-parse-as-library", "-enable-batch-mode", "-j", "4",
         "-F", ios / "System/Library/Frameworks", "-I", ios / "usr/include", "-L", ios / "usr/lib",
         "-F", frameworks, "-I", libraries, "-L", libraries,
     ]
