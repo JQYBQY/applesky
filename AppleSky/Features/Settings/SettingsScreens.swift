@@ -6,6 +6,7 @@ struct SettingsScreen: View {
     @Environment(AppSettings.self) private var settings
 
     @State private var diskBytes = 0
+    @State private var preferenceBytes: Int?
     @State private var choosingAccent = false
     @State private var copiedVersion = false
     @State private var clearing = false
@@ -136,7 +137,7 @@ struct SettingsScreen: View {
 
             Section {
                 LabeledContent("Image cache", value: formatBytes(diskBytes))
-                LabeledContent("App data", value: formatBytes(appDataBytes()))
+                LabeledContent("Preferences", value: preferenceBytes.map(formatBytes) ?? "…")
                 Button(clearing ? "Clearing…" : "Clear image cache") {
                     Task {
                         clearing = true
@@ -146,13 +147,13 @@ struct SettingsScreen: View {
                     }
                 }
                 .disabled(clearing || diskBytes == 0)
-                Button("Clear all local data", role: .destructive) {
+                Button("Reset preferences and sign out", role: .destructive) {
                     confirmClearAll = true
                 }
             } header: {
                 Text("Storage")
             } footer: {
-                Text("AppleSky keeps almost nothing on your iPhone: images live in a \(formatBytes(ImageLoader.diskCapBytes))-capped cache iOS can purge anytime, and app data is just your preferences. Sessions stay in the Keychain.")
+                Text("The image cache holds up to \(formatBytes(ImageLoader.diskCapBytes)). The preferences size excludes your library, browsing history and account data.")
             }
 
             Section {
@@ -178,20 +179,26 @@ struct SettingsScreen: View {
             }
         }
         .navigationTitle("Settings")
+        .task(id: session.generation) {
+            let size = await Self.preferenceSize()
+            if !Task.isCancelled { preferenceBytes = size }
+        }
         .task {
             diskBytes = await ImageLoader.diskUsageBytes()
             if session.isLoggedIn { threadSort = await session.commentOrder() ?? .hotness }
         }
-        .confirmationDialog("Clear all local data?", isPresented: $confirmClearAll, titleVisibility: .visible) {
-            Button("Yes, clear everything", role: .destructive) {
+        .confirmationDialog("Reset preferences and sign out?", isPresented: $confirmClearAll, titleVisibility: .visible) {
+            Button("Reset and sign out", role: .destructive) {
                 Task { await clearAll() }
             }
         } message: {
-            Text("Removes caches, preferences and signs out all accounts.")
+            Text("This clears the image cache, preferences, local interactions and translation key, and signs out all accounts. Your library and browsing history stay on this device.")
         }
     }
 
-    private func appDataBytes() -> Int {
+    // Serializing the entire defaults domain during body evaluation also
+    // charged every unrelated settings update for a fresh storage estimate.
+    @concurrent private static func preferenceSize() async -> Int {
         guard let dict = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") else { return 0 }
         return (try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0).count) ?? 0
     }
@@ -213,6 +220,7 @@ struct SettingsScreen: View {
         // The reader's own DeepL key is data too — "clear all data" means it.
         DeepL.saveKey(nil)
         BoardsStore.shared.reset()
+        preferenceBytes = await Self.preferenceSize()
         diskBytes = await ImageLoader.diskUsageBytes()
     }
 }
