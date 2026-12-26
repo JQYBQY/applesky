@@ -14,7 +14,11 @@ Build it yourself any time with:
 ./scripts/build-ipa.sh
 ```
 
-To stamp a different version on a release build:
+Each release increments the patch version and build number in `project.yml`.
+For a separate signing workflow, run `./scripts/build-ipa.sh --version-only`
+once before committing the update. Build that commit with its recorded version.
+
+To stamp a specific version on a release build:
 
 ```bash
 MARKETING_VERSION=0.3.0 BUILD_NUMBER=2 ./scripts/build-ipa.sh

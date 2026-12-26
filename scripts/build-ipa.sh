@@ -9,11 +9,10 @@
 #   ./scripts/build-ipa.sh              # unsigned (recommended for sideloading)
 #   ./scripts/build-ipa.sh --signed     # sign with a local Apple Development identity
 #                                       # (needs a provisioning profile for your device)
-#   ./scripts/build-ipa.sh --bump       # also bump the patch version (0.7.0 -> 0.7.1)
+#   ./scripts/build-ipa.sh --version-only  # prepare the next version before a separate release build
 #
-# Every run raises the build number in project.yml, so two IPAs are never confusable: the
-# new number lands in the filename *and* in the app (Settings → About, account panel footer).
-#
+# Each update advances both the patch version and build number in project.yml.
+# The public version appears in Settings → About and the account panel footer.
 # Pin either number instead:
 #   MARKETING_VERSION=0.2.0 BUILD_NUMBER=7 ./scripts/build-ipa.sh
 #
@@ -24,12 +23,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 SIGNED=0
-BUMP_VERSION=0
+VERSION_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --signed) SIGNED=1 ;;
-    --bump)   BUMP_VERSION=1 ;;
-    *) echo "error: unknown option $arg (expected --signed and/or --bump)" >&2; exit 2 ;;
+    --bump)   ;; # Backwards compatible. Every release now bumps the patch.
+    --version-only) VERSION_ONLY=1 ;;
+    *) echo "error: unknown option $arg (expected --signed, --bump or --version-only)" >&2; exit 2 ;;
   esac
 done
 
@@ -47,7 +47,7 @@ CURRENT_VERSION=$(read_setting MARKETING_VERSION)
 CURRENT_BUILD=$(read_setting CURRENT_PROJECT_VERSION)
 
 NEW_VERSION="${MARKETING_VERSION:-$CURRENT_VERSION}"
-if [[ -z "${MARKETING_VERSION:-}" && $BUMP_VERSION -eq 1 ]]; then
+if [[ -z "${MARKETING_VERSION:-}" ]]; then
   IFS=. read -r major minor patch <<<"$CURRENT_VERSION"
   NEW_VERSION="$major.$minor.$((patch + 1))"
 fi
@@ -56,6 +56,8 @@ NEW_BUILD="${BUILD_NUMBER:-$((CURRENT_BUILD + 1))}"
 [[ "$NEW_VERSION" != "$CURRENT_VERSION" ]] && write_setting MARKETING_VERSION "$NEW_VERSION"
 [[ "$NEW_BUILD" != "$CURRENT_BUILD" ]] && write_setting CURRENT_PROJECT_VERSION "$NEW_BUILD"
 echo "==> Version $CURRENT_VERSION ($CURRENT_BUILD) -> $NEW_VERSION ($NEW_BUILD)"
+
+if [[ $VERSION_ONLY -eq 1 ]]; then exit 0; fi
 
 echo "==> Generating Xcode project"
 xcodegen generate --quiet
