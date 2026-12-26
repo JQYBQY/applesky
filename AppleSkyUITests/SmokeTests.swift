@@ -14,6 +14,10 @@ final class SmokeTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = ["--uitest-reset"]
+        // Browser fixtures can launch directly without booting the guest feed twice.
+        if name.contains("testBrowserDomainOpensPageMenu") {
+            app.launchArguments.append("--uitest-browser")
+        }
         app.launch()
     }
 
@@ -833,9 +837,6 @@ final class SmokeTests: XCTestCase {
     }
 
     func testBrowserDomainOpensPageMenu() {
-        app.terminate()
-        app.launchArguments = ["--uitest-reset", "--uitest-browser"]
-        app.launch()
         let control = app.buttons["Page options"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 30))
         XCTAssertGreaterThan(control.frame.width, 80)

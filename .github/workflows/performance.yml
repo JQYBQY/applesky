@@ -48,7 +48,9 @@ jobs:
         run: |
           command -v xcodegen || brew install xcodegen
           xcodegen generate
-          xcodebuild -quiet -project AppleSky.xcodeproj -scheme AppleSky \
+          results="$RUNNER_TEMP/AppleSky.xcresult"
+          trap 'if [[ -d "$results" ]]; then xcrun xcresulttool get test-results summary --path "$results"; fi' EXIT
+          xcodebuild -project AppleSky.xcodeproj -scheme AppleSky -resultBundlePath "$results" \
             -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest' \
             -parallel-testing-enabled NO -enableCodeCoverage NO \
             -only-testing:AppleSkyTests/NotificationAndTrendTests \
