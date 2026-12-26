@@ -381,7 +381,8 @@ private struct RenderedPostCard: View {
                     PostTextView(text: displayedText, facets: post.record?.facets,
                                  lineLimit: settings.textOnly ? nil : (media == nil ? 12 : 3), font: .footnote,
                                  sourcePost: post,
-                                 translationID: profilePreview ? nil : post.uri, translationLangs: post.record?.langs)
+                                 translationID: profilePreview ? nil : post.uri, translationLangs: post.record?.langs,
+                                 showsOriginalLanguageOnly: tracksRead && settings.cardView == .full)
                         .padding(.horizontal, 8)
                         .padding(.top, media == nil && thread == nil ? 8 : 0)
                 }

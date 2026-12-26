@@ -49,6 +49,7 @@ struct PostTextView: View {
     var translationID: String? = nil
     /// The post's own `langs`, a hint for language detection.
     var translationLangs: [String]? = nil
+    var showsOriginalLanguageOnly = false
 
     @Environment(Router.self) private var router
     var jump: ((Double) -> Void)? = nil
@@ -145,10 +146,11 @@ struct PostTextView: View {
     private func translationFooter(id: String, state: TranslationState, isTranslated: Bool) -> some View {
         switch state {
         case .translated(let t):
-            let title = isTranslated
-                ? "Show original in \(TranslationPolicy.name(for: t.source))"
-                : "Show translation"
+            let language = TranslationPolicy.name(for: t.source)
+            let actionTitle = isTranslated ? "Show original in \(language)" : "Show translation"
+            let title = isTranslated && showsOriginalLanguageOnly ? language : actionTitle
             translationButton(title) { store.toggleOriginal(id) }
+                .accessibilityLabel(actionTitle)
 
         case .needsDownload(let source):
             // Only Apple's engine gets here: a DeepL key means nothing is ever downloaded.

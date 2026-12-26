@@ -22,10 +22,10 @@ struct SaveToBoardButton: View {
             showingSheet = true
         } label: {
             InlineActionLabel(system: isSaved ? "bookmark.fill" : "bookmark",
-                              count: bookmarkCount, side: compact ? 12 : 17)
+                              count: bookmarkCount)
                 .foregroundStyle(isSaved ? Color.accentColor : .secondary)
                 .symbolEffect(.bounce, value: quickSaved)
-                .frame(minWidth: compact ? 24 : 44, minHeight: compact ? 32 : 44)
+                .frame(minWidth: compact ? 36 : 44, minHeight: compact ? 36 : 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
