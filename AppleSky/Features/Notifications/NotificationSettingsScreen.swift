@@ -35,7 +35,7 @@ private struct AccountNotifications: View {
     var body: some View {
         List {
             Section {
-                Toggle("Background alerts", isOn: Binding(get: { enabled }, set: setAlerts))
+                Toggle("Background alerts", isOn: Binding(get: { enabled }, set: { setAlerts($0) }))
                     .disabled(requesting || (!enabled && (denied || refreshUnavailable)))
                 if denied || refreshUnavailable {
                     Button("Open Settings", systemImage: "gear") {

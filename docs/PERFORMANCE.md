@@ -40,6 +40,10 @@ In an iPhone 12 Animation Hitches recording of forward and backward swipes, six 
 
 The fix transfers an active audio session between audible Reels. When the old page leaves first, allow up to 100 ms for a claim. A pause, mute or interruption of the owner releases immediately. When no player claims the session, iOS can still take time to finish deactivation. Recheck with other audio playing and with a photo between videos. Compare the counts of blocked audio calls per audible handoff. Keep recordings private.
 
+### Partial follow-up on build 196
+
+The sound-on recording transferred with a malformed end marker. An offline copy with the invalid marker treated as padding yielded 3.77 seconds of events. The app main thread had three potential interaction delays, approximately 45, 67 and 71 ms. The two waits longer than 100 ms were idle run-loop waits. The partial data includes scrolling and player work, but does not establish the number of completed audible transitions. Do not use it for before-and-after speedup or FPS claims. Check rendering transactions and player item creation in a longer repeat alongside audio deactivation.
+
 ### Repeatable workload checks
 
 - Alternate the order of teardown and activation across 100 player changes. Expect a single activation until exit. Include a failed activation, a delayed claim, automatic advance, mute and interruption.
