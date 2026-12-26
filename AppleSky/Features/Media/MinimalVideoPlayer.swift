@@ -1477,6 +1477,7 @@ private struct ReelPlaybackIndicators: View {
                             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Reset playback speed to normal")
+                    .accessibilityValue(ReelSpeedHold.label(video.speed))
                 }
                 Spacer(minLength: 0)
             }

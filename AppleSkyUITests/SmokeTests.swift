@@ -42,7 +42,7 @@ final class SmokeTests: XCTestCase {
         let bar = app.tabBars.firstMatch
         let profile = bar.buttons["Profile"]
         XCTAssertTrue(profile.waitForExistence(timeout: 10))
-        for name in ["Home", "Search", "Messages"] {
+        for name in ["Home", "Search", "Notifications"] {
             let previous = bar.buttons[name]
             previous.tap()
             profile.press(forDuration: 0.8)
@@ -179,7 +179,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertEqual(art.value as? String, "off", "Art starts off")
 
         app.buttons["More Art"].firstMatch.tap()
-        XCTAssertEqual(app.buttons["Art"].firstMatch.value as? String, "share 1 of 5",
+        XCTAssertEqual(app.buttons["Art"].firstMatch.value as? String, "33 percent of the feed",
                        "+ should raise the share")
         app.buttons["Less Art"].firstMatch.tap()
         XCTAssertEqual(app.buttons["Art"].firstMatch.value as? String, "off",
@@ -364,7 +364,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["Settings"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         let about = app.staticTexts["About"]
-        if about.exists { XCTAssertTrue(about.isHittable || about.exists) }
+        XCTAssertTrue(about.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Version"].waitForExistence(timeout: 5),
                       "About section should list the version")
         XCTAssertTrue(app.staticTexts["Build"].exists, "About section should list the build number")
@@ -938,8 +938,8 @@ final class SmokeTests: XCTestCase {
         app.swipeLeft()
         let close = app.buttons["Close Reels"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 10))
-        let speed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Playback speed'")).firstMatch
-        guard speed.waitForExistence(timeout: 8) else { throw XCTSkip("No video on the first guest page") }
+        let scrub = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Scrub'")).firstMatch
+        guard scrub.waitForExistence(timeout: 8) else { throw XCTSkip("No video on the first guest page") }
         for (index, x) in [0.50, 0.82, 0.18].enumerated() {
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.53))
             start.press(forDuration: 0.04, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -115)),
@@ -1197,18 +1197,21 @@ final class SmokeTests: XCTestCase {
         app.swipeLeft()
         XCTAssertTrue(app.buttons["Close Reels"].waitForExistence(timeout: 10),
                       "Should be in one-post mode")
-        let speed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Playback speed'")).firstMatch
-        guard speed.waitForExistence(timeout: 8) else {
+        let scrub = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Scrub'")).firstMatch
+        guard scrub.waitForExistence(timeout: 8) else {
             throw XCTSkip("The first post in the guest feed isn't a video right now")
         }
-        let normal = speed.label
 
         // Right-hand hold zone: hold, then drag down past the lock distance and let go.
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.35))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        let end = start.withOffset(CGVector(dx: 0, dy: 44))
         start.press(forDuration: 0.8, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
 
-        XCTAssertTrue(speed.label.contains("2"), "Hold then drag down should lock 2× (was \(normal), now \(speed.label))")
+        let reset = app.buttons["Reset playback speed to normal"].firstMatch
+        XCTAssertTrue(reset.waitForExistence(timeout: 3))
+        XCTAssertEqual(reset.value as? String, "2×")
+        reset.tap()
+        XCTAssertTrue(reset.waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.buttons["Close Reels"].exists, "A hold must not also swipe away")
     }
 
@@ -1363,14 +1366,14 @@ final class SmokeTests: XCTestCase {
                           "Tapping Home should scroll the feed back to the top")
     }
 
-    /// Both side panes are also listed in the feed menu, so they're discoverable.
-    func testFeedMenuListsBothModes() {
+    /// Home’s other sections are accessible without swiping.
+    func testFeedMenuListsSidePanes() {
         app.buttons["Home"].firstMatch.tap()
         let feedButton = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Feed:'")).firstMatch
         XCTAssertTrue(feedButton.waitForExistence(timeout: 15), "Centre feed menu button missing")
         feedButton.tap()
-        XCTAssertTrue(app.buttons["Flow"].waitForExistence(timeout: 5),
-                      "Flow should be listed in the feed menu")
+        XCTAssertTrue(app.buttons["Reels"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Pins"].exists)
         XCTAssertTrue(app.buttons["Forum"].exists,
                       "Forum should be listed in the feed menu")
     }

@@ -47,7 +47,7 @@ struct SessionBackupTests {
     }
 
     @Test func vaultWritesKeepBothHalves() throws {
-        guard let url = vaultURL else { return }
+        let url = try #require(vaultURL)
         try? FileManager.default.removeItem(at: url)
         defer { try? FileManager.default.removeItem(at: url) }
 
