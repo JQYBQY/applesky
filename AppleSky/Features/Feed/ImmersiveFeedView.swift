@@ -1263,7 +1263,7 @@ private struct ReelMoreMenu: View {
                     Label("Auto-scroll", systemImage: "arrow.down.circle")
                 }
                 if canCapture {
-                    Button(saving ? "Saving frame…" : "Save frame with @\(post.author.handle)",
+                    Button(saving ? "Saving frame…" : "Save Frame with Username",
                            systemImage: "camera.viewfinder") {
                         Task { await saveFrame() }
                     }

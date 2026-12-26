@@ -155,7 +155,7 @@ struct PostInfoScreen: View {
                         if capturingFrame {
                             ProgressView()
                         } else {
-                            Label("Save frame with @\(post.author.handle)", systemImage: "camera.viewfinder")
+                            Label("Save Frame with Username", systemImage: "camera.viewfinder")
                         }
                     }
                     .disabled(capturingFrame)

@@ -918,8 +918,9 @@ final class SmokeTests: XCTestCase {
         app.swipeLeft()
         XCTAssertTrue(app.buttons["Close Reels"].firstMatch.waitForExistence(timeout: 10))
         app.buttons["flow-more"].firstMatch.tap()
-        let save = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Save frame with @'")).firstMatch
+        let save = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Save frame with '")).firstMatch
         guard save.waitForExistence(timeout: 5) else { throw XCTSkip("First reel has no video") }
+        XCTAssertEqual(save.label, "Save Frame with Username")
         XCTAssertFalse(app.buttons["Autoplay"].firstMatch.exists)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.25)).tap()
         XCTAssertTrue(save.waitForNonExistence(timeout: 3))
