@@ -625,7 +625,12 @@ struct VideoGestureTests {
         try await Task.sleep(for: .milliseconds(180))
         #expect(transitions == ["on"])
         manager.deactivate(first, leavingReel: true)
-        try await Task.sleep(for: .milliseconds(180))
+        // Both the release task and this test resume on the main actor. A
+        // busy runner can resume the test first even after both timers fire.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while transitions.count == 1 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(transitions == ["on", "off"])
         try start(second)
         manager.deactivate(second, leavingReel: true)
