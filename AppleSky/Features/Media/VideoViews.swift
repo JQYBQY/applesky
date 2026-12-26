@@ -423,7 +423,6 @@ struct MediaLightbox: View {
     @State private var selection: LightboxSelection
     let post: PostView?
     private var media: PostMedia { selection.media }
-    @State private var advancedVideo: PostMedia.Item?
     @State private var savedVideo = false
     @State private var savingPhotos = Set<Int>()
     @State private var savedPhotos = Set<Int>()
@@ -448,11 +447,7 @@ struct MediaLightbox: View {
             ZStack {
                 if let item = selection.current, item.isVideo, let url = item.playlistURL {
                     FullscreenVideo(url: url, aspect: item.aspect, poster: item.thumbURL,
-                                    post: post, motion: motion, onAdvance: { next in
-                                        advancedVideo = next
-                                        savedVideo = false
-                                        saveError = nil
-                                    })
+                                    post: post, motion: motion)
                 } else {
                     // Only the picture extends behind the notch and home indicator.
                     GeometryReader { geo in
@@ -474,7 +469,7 @@ struct MediaLightbox: View {
                         .foregroundStyle(.white)
                         .padding(10)
                         .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
-                        .padding(.bottom, media.isVideo ? MinimalVideoPlayer.barHeight + 76 : 80)
+                        .padding(.bottom, media.isVideo ? ReelControlLayout.trackSpace + 60 : 80)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .opacity(motion.controlsOpacity)
                 }
@@ -546,7 +541,7 @@ struct MediaLightbox: View {
             Spacer()
 
             Button {
-                guard let item = advancedVideo ?? selection.current else { return }
+                guard let item = selection.current else { return }
                 saveError = nil
                 if item.isVideo {
                     Task { await saveVideo(item) }
@@ -573,7 +568,7 @@ struct MediaLightbox: View {
             .buttonStyle(.plain)
             .frame(minHeight: 44)
             .disabled(saved || saving)
-            .padding(.bottom, media.isVideo ? MinimalVideoPlayer.barHeight + 26 : 24)
+            .padding(.bottom, media.isVideo ? ReelControlLayout.trackSpace + 8 : 24)
         }
     }
 
@@ -636,9 +631,9 @@ struct MediaLightbox: View {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: out)
             }
-            if (advancedVideo ?? selection.current) == item { savedVideo = true }
+            if selection.current == item { savedVideo = true }
         } catch {
-            if (advancedVideo ?? selection.current) == item { saveError = "Couldn't save this video." }
+            if selection.current == item { saveError = "Couldn't save this video." }
         }
         try? FileManager.default.removeItem(at: out)
     }

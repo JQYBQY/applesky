@@ -35,18 +35,33 @@ struct FeedStoreTests {
         #expect(images.position(for: "a") == 2 && images.position(for: "b") == 1)
     }
 
-    @Test func deepContextStartsWithNearestVisibleParentsInReadingOrder() {
-        let chain = (1...80).map { makeItem(String($0)).post }
-        let window = ThreadContextWindow(chain, limit: ThreadContextWindow.batch) { $0.uri != "79" }
-        #expect(window.posts.map(\.uri) == ["74", "75", "76", "77", "78", "80"])
-        #expect(window.hasEarlier)
-        let expanded = ThreadContextWindow(chain, limit: 12) { $0.uri != "79" }
-        #expect(Array(expanded.posts.suffix(6)) == window.posts)
-        let hidden = ThreadContextWindow(chain, limit: 6) { Int($0.uri)! > 74 }
-        #expect(!hidden.hasEarlier)
-        #expect(hidden.posts.count == 6)
+    @Test func threadHistoryPreservesVisibleIDsAcrossOverlappingAndStalePages() {
+        func post(_ uri: String, parent: String) -> PostView {
+            var post = makeItem(uri).post
+            post.record?.reply = ReplyRef(root: StrongRef(uri: "root", cid: "root"),
+                                          parent: StrongRef(uri: parent, cid: parent))
+            return post
+        }
+        let parents = [post("3", parent: "2"), post("4", parent: "3")]
+        var history = ThreadHistory()
+        #expect(history.continuation(for: parents, focus: "5") == "2")
+        let page = ThreadView()
+        page.post = post("2", parent: "1")
+        let first = ThreadView()
+        first.post = post("1", parent: "root")
+        page.parent = first
+        first.parent = ThreadView()
+        first.parent?.post = parents[0]
+        history.prepend(page, requested: "2", before: parents, focus: "5")
+        history.prepend(page, requested: "2", before: parents, focus: "5")
+        let expanded = history.posts(before: parents)
+        #expect(expanded.map(\.uri) == ["1", "2", "3", "4"])
+        #expect(history.continuation(for: expanded, focus: "5") == "root")
+        #expect(history.posts(before: [parents[1]]) == [parents[1]])
+        history.prepend(ThreadView(), requested: "root", before: parents, focus: "5")
+        #expect(history.continuation(for: expanded, focus: "5") == nil)
+        #expect(history.continuation(for: [post("1", parent: "5")], focus: "5") == nil)
     }
-
 
     private func makeStore() -> FeedStore {
         FeedStore(session: SessionStore(), settings: AppSettings())

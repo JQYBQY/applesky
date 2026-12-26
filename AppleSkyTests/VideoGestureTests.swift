@@ -25,28 +25,6 @@ struct VideoGestureTests {
         #expect(warmer.takePlayer(for: url) == nil)
     }
 
-    @Test func mixedFeedChecksVisibilityOnlyForPossibleVideos() {
-        let author = ProfileViewBasic(did: "did:plc:a", handle: "author.test")
-        let stream = "https://example.test/video.m3u8"
-        func row(_ uri: String, _ embed: EmbedView? = nil) -> FeedViewPost {
-            FeedViewPost(post: PostView(uri: uri, cid: uri, author: author, embed: embed))
-        }
-        let rows = [row("first"), row("text"), row("photo", EmbedView(images: [EmbedImageView()])),
-                    row("missing", EmbedView(type: "app.bsky.embed.video#view")),
-                    row("other", EmbedView(type: "app.bsky.embed.external#view", playlist: stream)),
-                    row("hidden", EmbedView(type: "app.bsky.embed.video#view", playlist: stream)),
-                    row("quoted", EmbedView(media: EmbedMediaBox(type: "app.bsky.embed.video#view", playlist: stream)))]
-        var checked: [String] = []
-        let next = ProfileVideoSelection.next(after: 0, in: rows, firstByURI: FeedPositions(rows).byURI,
-                                               allowSensitive: false) {
-            checked.append($0)
-            return $0 == "hidden"
-        }
-        #expect(checked == ["other", "hidden", "quoted"])
-        #expect(next?.uri == "quoted")
-        #expect(EmbedView(type: "app.bsky.embed.video", playlist: stream).isVideo)
-    }
-
     @Test func gifChecksUseThePathAndHandleMixedCase() {
         for ext in ["gif", "giF", "gIf", "gIF", "Gif", "GiF", "GIf", "GIF"] {
             #expect(PostMedia.isGifExternal("https://cdn.example/🎞️.\(ext)?ww=120#frame"))
@@ -437,6 +415,33 @@ struct VideoGestureTests {
         #expect(cache.value(key(), now: now) == nil)
     }
 
+    @MainActor @Test func scrubPreviewsOnContactCancelsForPagingAndUsesLiftPosition() async throws {
+        let url = try silentClip()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let video = VideoPlayback(activateAudio: {})
+        defer { video.unloadFlowVideo() }
+        video.load(url: url, autoplay: true)
+        for _ in 0..<100 where video.duration == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(video.duration > 0)
+        let initial = video.current
+        video.beginScrub(at: 0.75)
+        #expect(video.scrubbing && video.current == video.duration * 0.75)
+        video.cancelScrub()
+        #expect(!video.scrubbing && video.current == initial && video.playing)
+        video.pause()
+        video.beginScrub(at: -0.2)
+        #expect(video.current == 0)
+        video.scrub(to: video.duration * 0.2)
+        video.endScrub(at: 0.5)
+        #expect(video.current == video.duration / 2 && !video.scrubbing && !video.playing)
+        video.beginScrub(at: 1.2)
+        #expect(video.current == video.duration)
+        video.endScrub(at: 0.25)
+        #expect(video.current == video.duration / 4 && video.pausedByUser)
+    }
+
     @MainActor @Test func switchingAppsKeepsTheReelClockAndPauseIntent() async throws {
         let url = try silentClip()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -565,10 +570,7 @@ struct VideoGestureTests {
     @Test func reelAutoplayIsIndependentOfFullscreenPreference() {
         for enabled in [false, true] {
             #expect(VideoContext.reel.autoplay(preference: enabled))
-            #expect(!VideoContext.reel.showsAutoplay)
             #expect(VideoContext.fullscreen.autoplay(preference: enabled) == enabled)
-            #expect(VideoContext.fullscreen.showsAutoplay)
-            #expect(!VideoContext.inline.showsAutoplay)
         }
     }
 
@@ -887,31 +889,19 @@ struct VideoGestureTests {
         #expect(VideoSkip.forward.target(from: 3, duration: .infinity) == nil)
     }
 
-    @Test func fullscreenSwipeRoutesByOriginAndDirection() {
-        func action(_ x: CGFloat, _ y: CGFloat, hasSource: Bool) -> VideoSwipe? {
-            VideoSwipe.action(translation: CGSize(width: x, height: y), predicted: .zero, hasNextSource: hasSource)
+    @Test func fullscreenSwipesOnlyDismissTheCurrentClip() {
+        func closes(_ x: CGFloat, _ y: CGFloat, projectedX: CGFloat = 0) -> Bool {
+            VideoSwipe.dismisses(CGSize(width: x, height: y), predicted: CGSize(width: projectedX, height: 0))
         }
-        #expect(action(0, -90, hasSource: false) == .exit)
-        #expect(action(0, -90, hasSource: true) == .next)
-        for hasSource in [true, false] {
-            #expect(action(8, 110, hasSource: hasSource) == .exit)
-            #expect(action(100, -18, hasSource: hasSource) == .exit)
-            #expect(action(-100, 9, hasSource: hasSource) == .exit)
-            #expect(action(4, -10, hasSource: hasSource) == nil)
-            #expect(action(85, 85, hasSource: hasSource) == nil)
-        }
-        #expect(VideoSwipe.action(translation: CGSize(width: 30, height: 0),
-                                  predicted: CGSize(width: 180, height: 0), hasNextSource: true) == .exit)
-    }
-
-    @Test func leftFlickClosesStandaloneFullscreen() {
-        let left = CGSize(width: -30, height: 3)
-        let flick = CGSize(width: -180, height: 20)
-        #expect(VideoSwipe.action(translation: left, predicted: flick, hasNextSource: true) == .exit)
-        #expect(VideoSwipe.action(translation: left, predicted: CGSize(width: 180, height: 0),
-                                  hasNextSource: false) == nil)
-        #expect(VideoSwipe.direction(CGSize(width: 0, height: -25), hasNextSource: true) == .next)
-        #expect(VideoSwipe.direction(CGSize(width: 0, height: -25), hasNextSource: false) == .exit)
+        #expect(closes(0, -90))
+        #expect(closes(8, 110))
+        #expect(closes(100, -18))
+        #expect(closes(-100, 9))
+        #expect(!closes(4, -10))
+        #expect(!closes(85, 85))
+        #expect(closes(30, 0, projectedX: 180))
+        #expect(closes(-30, 3, projectedX: -180))
+        #expect(!closes(-30, 3, projectedX: 180))
     }
 
     @Test func flowShortSwipesAdvanceOnePostAndRespectFeedEdges() {
@@ -1002,37 +992,4 @@ struct VideoGestureTests {
         #expect(PreviewResolution.maximum(width: 768, scale: 3, aspect: 1) == .zero)
     }
 
-    @Test func profileOrderSkipsHiddenPhotosAndUnplayableVideos() {
-        func row(_ id: String, _ embed: EmbedView?, sensitive: Bool = false) -> FeedViewPost {
-            let author = ProfileViewBasic(did: "did:plc:artist", handle: "artist.example")
-            return FeedViewPost(post: PostView(uri: id, cid: id, author: author, embed: embed,
-                                               labels: sensitive ? [ATLabel(val: "nudity")] : nil))
-        }
-        let clip = EmbedView(type: "app.bsky.embed.video#view", playlist: "https://cdn.example/clip.m3u8")
-        let rows = [row("earlier", clip), row("current", clip), row("hidden", clip),
-                    row("photo", EmbedView(images: [EmbedImageView(thumb: "https://cdn.example/art.jpg")])),
-                    row("unavailable", EmbedView(type: "app.bsky.embed.video#view", playlist: "")),
-                    row("reveal", clip, sensitive: true), row("next", clip),
-                    row("earlier", clip), row("last", clip)]
-        let positions = FeedPositions(rows)
-        let profile = rows.map(ProfileRowData.init)
-        func next(_ uri: String, allowSensitive: Bool = false) -> String? {
-            guard let index = positions.byURI[uri] else { return nil }
-            return ProfileVideoSelection.next(after: index, in: profile.lazy.map(\.item),
-                                              firstByURI: positions.byURI, allowSensitive: allowSensitive,
-                                              isHidden: { $0 == "hidden" })?.uri
-        }
-        for (index, row) in rows.enumerated() where positions.byURI[row.post.uri] == index {
-            for allow in [false, true] {
-                let found = ProfileVideoSelection.next(after: index, in: rows, firstByURI: positions.byURI,
-                    allowSensitive: allow, isHidden: { $0 == "hidden" })
-                #expect(found?.uri == next(row.post.uri, allowSensitive: allow))
-            }
-        }
-        #expect(next("current") == "next")
-        #expect(next("current", allowSensitive: true) == "reveal")
-        #expect(next("next") == "last")
-        #expect(next("last") == nil)
-        #expect(next("elsewhere") == nil)
-    }
 }

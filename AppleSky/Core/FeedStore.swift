@@ -706,29 +706,6 @@ final class FeedStore {
         return shownItems[index]
     }
 
-    private let videoSourceID = UUID()
-
-    /// Fullscreen stays in the feed that opened it. Only look one page ahead.
-    var videoSource: ProfileVideoSource {
-        ProfileVideoSource(id: videoSourceID) { [weak self] uri in
-            guard let self else { return nil }
-            let generation = self.generation
-            for pass in 0...1 {
-                guard !Task.isCancelled, self.generation == generation, isCurrentViewer else { return nil }
-                let page = shownItems
-                let index = positions
-                guard let current = index.byURI[uri] else { return nil }
-                if let next = ProfileVideoSelection.next(after: current, in: page, firstByURI: index.byURI,
-                        allowSensitive: settings.nsfw == .nsfw, isHidden: { InteractionStore.shared.isHidden($0) }) {
-                    return next
-                }
-                guard pass == 0, !reachedEnd else { break }
-                await loadMore()
-            }
-            return nil
-        }
-    }
-
     /// Every feed the switcher offers — the built-ins, then the account's saved feeds — with their
     /// pictures once those have loaded.
     var allFeeds: [FeedSource] {

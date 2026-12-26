@@ -37,8 +37,6 @@ struct ReelSpeedHold {
 enum VideoContext {
     case inline, reel, fullscreen
 
-    var showsAutoplay: Bool { self == .fullscreen }
-
     func autoplay(preference: @autoclosure () -> Bool) -> Bool {
         self != .fullscreen || preference()
     }
@@ -108,23 +106,20 @@ struct MediaZoom: Equatable {
     }
 }
 
-enum VideoSwipe: Equatable {
-    case exit, next
-
-    static func direction(_ translation: CGSize, hasNextSource: Bool) -> Self? {
-        let x = translation.width, y = translation.height
-        if abs(x) > abs(y) * 1.2 { return .exit }
-        guard abs(y) > abs(x) * 1.2 else { return nil }
-        return y < 0 && hasNextSource ? .next : .exit
+/// A fullscreen presentation has no pager. A deliberate swipe dismisses it.
+enum VideoSwipe {
+    static func tracks(_ translation: CGSize) -> Bool {
+        let x = abs(translation.width), y = abs(translation.height)
+        return max(x, y) > min(x, y) * 1.2
     }
 
-    static func action(translation: CGSize, predicted: CGSize, hasNextSource: Bool) -> Self? {
-        guard let action = direction(translation, hasNextSource: hasNextSource) else { return nil }
+    static func dismisses(_ translation: CGSize, predicted: CGSize) -> Bool {
+        guard tracks(translation) else { return false }
         let horizontal = abs(translation.width) > abs(translation.height)
         let travel = horizontal ? translation.width : translation.height
         let projected = horizontal ? predicted.width : predicted.height
         let flick = abs(travel) >= 24 && (travel < 0 ? -projected : projected) >= 160
-        return abs(travel) >= 76 || flick ? action : nil
+        return abs(travel) >= 76 || flick
     }
 }
 
@@ -138,31 +133,5 @@ enum PreviewResolution {
         guard let tier = [360, 540, 720, 1080].first(where: { CGFloat($0) >= shortSide }) else { return .zero }
         let w = CGFloat(tier) * max(1, aspect)
         return CGSize(width: ceil(w), height: ceil(w / aspect))
-    }
-}
-
-enum ProfileVideoSelection {
-    /// Both the profile and Home record the first occurrence of each post
-    /// at page append time. A repost cannot send playback back to an earlier clip.
-    static func next<Rows: RandomAccessCollection>(after index: Int, in items: Rows, firstByURI: [String: Int],
-                                                   allowSensitive: Bool, isHidden: (String) -> Bool) -> PostView?
-        where Rows.Element == FeedViewPost, Rows.Index == Int {
-        guard items.indices.contains(index) else { return nil }
-        return firstPlayable(in: items[(index + 1)...], allowSensitive: allowSensitive) {
-            (firstByURI[$0] ?? index) <= index || isHidden($0)
-        }
-    }
-
-    private static func firstPlayable(in rows: some Sequence<FeedViewPost>, allowSensitive: Bool,
-                                      skip: (String) -> Bool) -> PostView? {
-        for row in rows {
-            let post = row.post
-            // On a mixed feed most rows have no stream. Skip those before the
-            // URI index and hidden-post lookups, then share Reels' safety checks.
-            guard let embed = post.embed, embed.playlist != nil || embed.media?.playlist != nil,
-                  !skip(post.uri), ReelPreload.playlist(for: post, allowSensitive: allowSensitive) != nil else { continue }
-            return post
-        }
-        return nil
     }
 }

@@ -36,7 +36,7 @@ enum SavedScreen: Codable, Equatable {
 
     init?(_ destination: Destination) {
         switch destination {
-        case .post(let uri, _): self = .post(uri)
+        case .post(let uri): self = .post(uri)
         case .profile(let actor, _): self = .profile(actor)
         case .tag(let tag): self = .tag(tag)
         case .search(let query): self = .search(query)

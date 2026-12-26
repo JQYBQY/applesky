@@ -89,9 +89,7 @@ struct RootView: View {
         }
     }
 
-    /// Tab selection that also notices a tap on the tab you're already on — `onChange`
-    /// never sees that, since the value doesn't change. Tapping Home again goes home:
-    /// back to the feed pane, at the top.
+    /// Only a re-tap at the feed itself should scroll it to the top.
     private var tabSelection: Binding<AppTab> {
         Binding {
             router.tab
@@ -104,8 +102,7 @@ struct RootView: View {
                 if session.isLoggedIn { router.compose() } else { router.showingLogin = true }
                 return
             }
-            if tapped == router.tab, tapped == .home { router.homeRetapSignal += 1 }
-            router.tab = tapped
+            if tapped == .home { router.selectHome() } else { router.tab = tapped }
         }
     }
 

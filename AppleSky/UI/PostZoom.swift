@@ -93,7 +93,7 @@ final class PostZoomAnchors {
 
     private static func postURIs(in path: [Destination]) -> Set<String> {
         Set(path.compactMap { destination in
-            if case .post(let uri, _) = destination { return uri }
+            if case .post(let uri) = destination { return uri }
             return nil
         })
     }
@@ -221,10 +221,10 @@ private struct PostZoomIfPost: ViewModifier {
     private var anchors: PostZoomAnchors { .shared }
 
     func body(content: Content) -> some View {
-        if case .post(let uri, _) = destination, let id = anchors.cardSources[uri] {
+        if case .post(let uri) = destination, let id = anchors.cardSources[uri] {
             content.background { returnGesture(uri) }
                 .navigationTransition(.zoom(sourceID: id, in: zoom))
-        } else if case .post(let uri, _) = destination, anchors.hasFrame(for: uri) {
+        } else if case .post(let uri) = destination, anchors.hasFrame(for: uri) {
             content.background { returnGesture(uri) }
                 .navigationTransition(.zoom(sourceID: uri, in: zoom))
         } else {

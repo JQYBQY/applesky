@@ -337,7 +337,6 @@ struct ImmersiveFeedPane: View {
             .environment(\.loadedThreadRoots, store.positions.roots)
             .scrollTargetLayout()
         }
-        .environment(\.profileVideos, store.videoSource)
         .scrollTargetBehavior(FlowPaging())
         // Keep tentative positions local. Publishing each one also rebuilds Home,
         // marks rows read and starts translation work during the swipe.

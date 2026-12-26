@@ -168,7 +168,6 @@ private struct RenderedPostCard: View {
     let profileCard: Bool
 
     @Environment(SessionStore.self) private var session
-    @Environment(\.profileVideos) private var profileVideos
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
     @State private var interactions = InteractionStore.shared
@@ -344,7 +343,7 @@ private struct RenderedPostCard: View {
         if tracksRead, readBeforeOpen == nil { readBeforeOpen = isRead }
         markRead()
         zoomFrame.capture(post.uri, direct: cardNamespace != nil && !usesListLayout && !usesArtLayout)
-        router.open(post, videos: profileVideos)
+        router.open(post)
     }
 
     private func openLightbox(start: Int = 0) {

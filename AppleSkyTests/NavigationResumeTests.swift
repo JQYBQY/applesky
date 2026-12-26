@@ -5,6 +5,25 @@ import Testing
 
 @MainActor
 struct NavigationResumeTests {
+    @Test func homeReturnsToSavedCardBeforeATopRetap() {
+        let router = Router()
+        router.feedItem = "card"
+        router.pendingFeedItem = "card"
+        for tab in [AppTab.home, .profile, .search] {
+            router.tab = tab
+            router.homePath = [.post(uri: "post"), .profile(actor: "actor")]
+            router.selectHome()
+            #expect(router.homePath.isEmpty && router.tab == .home)
+            #expect(router.homeRetapSignal == 0)
+            #expect(router.feedItem == "card" && router.pendingFeedItem == "card")
+        }
+        router.homePane = .threads
+        router.selectHome()
+        #expect(router.homePane == .feed && router.homeRetapSignal == 0)
+        router.selectHome()
+        #expect(router.homeRetapSignal == 1)
+    }
+
     @Test func queuedCheckpointsCannotOverwriteLifecycleSavesOrClears() {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -74,7 +93,7 @@ struct NavigationResumeTests {
         router.homePane = .immersive
         router.flowItem = uri
         router.homePath = [.messages, .convo(id: "old-chat", title: "Private chat")]
-        router.searchPath = [.search(query: "printmaking"), .post(uri: uri, videos: ProfileVideoSource { _ in nil }),
+        router.searchPath = [.search(query: "printmaking"), .post(uri: uri),
                              .related(uri: uri, account: viewer)]
         router.preserveLocationOnSwitch(to: nextViewer)
         router.changeViewer(to: nextViewer)
@@ -98,7 +117,7 @@ struct NavigationResumeTests {
         original.feedItem = "feed-id"
         original.flowItem = "flow-id"
         original.searchPath = [.search(query: "printmaking"), .profile(actor: "did:plc:artist"),
-                               .post(uri: uri, videos: ProfileVideoSource { _ in nil })]
+                               .post(uri: uri)]
         original.location(wide: false).save(to: url)
         let restored = Router()
         restored.restore(for: viewer, from: url)

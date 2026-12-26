@@ -88,22 +88,41 @@ extension ThreadView {
     }
 }
 
-/// Ancestors have exact heights above the reading anchor. Mount a small
-/// group nearest the focus instead of constructing up to 80 rows on a tap.
-struct ThreadContextWindow {
-    static let batch = 6
-    let posts: [PostView]
-    let hasEarlier: Bool
+/// The first response already carries up to 80 parents. Keep their identities
+/// stable and let the lazy stack realize only the rows near the viewport.
+struct ThreadHistory {
+    private(set) var earlier: [PostView] = []
+    private var joinedAt: String?
+    private var exhausted: String?
 
-    init(_ parents: [PostView], limit: Int, include: (PostView) -> Bool) {
-        var nearest = [PostView]()
-        var more = false
-        for post in parents.reversed() where include(post) {
-            if nearest.count >= limit { more = true; break }
-            nearest.append(post)
+    func posts(before parents: [PostView]) -> [PostView] {
+        guard !earlier.isEmpty, joinedAt == parents.first?.uri else { return parents }
+        return earlier + parents
+    }
+
+    func continuation(for parents: [PostView], focus: String) -> String? {
+        guard let uri = parents.first?.record?.reply?.parent.uri,
+              uri != focus, uri != exhausted, !parents.contains(where: { $0.uri == uri }) else { return nil }
+        return uri
+    }
+
+    mutating func prepend(_ page: ThreadView, requested: String, before parents: [PostView], focus: String) {
+        let current = posts(before: parents)
+        guard continuation(for: current, focus: focus) == requested else { return }
+        guard let head = page.post, head.uri == requested else {
+            exhausted = requested
+            return
         }
-        posts = nearest.reversed()
-        hasEarlier = more
+        if joinedAt != parents.first?.uri { earlier.removeAll() }
+        joinedAt = parents.first?.uri
+        var seen = Set(current.map(\.uri))
+        seen.insert(focus)
+        var batch = [head]
+        for post in page.earlierPosts.reversed() {
+            guard seen.insert(post.uri).inserted else { break }
+            batch.append(post)
+        }
+        earlier.insert(contentsOf: batch.reversed(), at: 0)
     }
 }
 
@@ -215,9 +234,10 @@ struct PostDetailScreen: View {
     /// Replies the thread's author has hidden, plus whether *I* am that author.
     @State private var hiddenReplies: Set<String> = []
     @State private var showingHidden = false
-    @State private var parentLimit = ThreadContextWindow.batch
-    @State private var readingPosition = ScrollPosition(id: "main", anchor: .top)
-    @State private var initialReplyPositionResolved = false
+    @State private var history = ThreadHistory()
+    @State private var requestedParent: String?
+    @State private var readingPosition: String? = "main"
+    @State private var openingThread = true
     @State private var threadSort: ThreadSort = .hotness
     @State private var showingGate = false
     /// Comment subtrees the reader has collapsed, by post URI.
@@ -248,9 +268,6 @@ struct PostDetailScreen: View {
         .toolbarBackground(isStandalone ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
             if isStandalone, let post = focusedPost {
-                ToolbarItem(placement: .principal) {
-                    PostAuthorTitle(author: post.author)
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     WatchButton(post: post, floating: true)
                         .glassEffect(.regular.interactive(), in: .circle)
@@ -388,11 +405,7 @@ struct PostDetailScreen: View {
                 fetched = try await session.withAuthRetry { [uri] t in try await BskyAPI.thread(t, uri: uri, depth: ThreadReplyLayout.requestDepth) }
             }
             guard !Task.isCancelled, session.generation == generation else { return }
-            // Embedded drawers keep their existing scroll and drag behavior.
-            if thread == nil, browserScroll != nil, !commentsOnly, fetched.parent != nil,
-               !readingPosition.isPositionedByUser {
-                readingPosition.scrollTo(id: "main", anchor: .top)
-            }
+            if !opening { history = ThreadHistory() }
             revision &+= 1
             incoming = nil
             unread.removeAll()
@@ -487,40 +500,27 @@ struct PostDetailScreen: View {
                 sort: threadSort, hidden: interactions.hiddenURIs, hiddenByOwner: hiddenReplies,
                 showingHidden: showingHidden, collapsed: collapsed))
         }
-        let context = ThreadContextWindow(commentsOnly ? [] : layout?.parents ?? [], limit: parentLimit) {
+        let chain = commentsOnly ? [] : history.posts(before: layout?.parents ?? [])
+        let parents = chain.filter {
             !interactions.isHidden($0.uri) && !settings.hidesAsNsfw($0)
                 && $0.author.viewer?.muted != true && $0.author.viewer?.blocking == nil
         }
-        let parents = context.posts
+        let continuation = history.continuation(for: chain, focus: uri)
         let topIds = layout?.topIDs ?? []
         let focused = focusedPost
-        let positionReplyOnOpen = isStandalone && !parents.isEmpty && focused?.uri == uri
         return ScrollViewReader { proxy in
             GeometryReader { viewport in
                 ScrollView {
-                    // The parent chain sits above the initial scroll target. Give it exact
-                    // heights before anchoring "main" so scrolling back never refines an
-                    // estimate above the reader. The much larger reply tree stays lazy.
-                    VStack(alignment: .leading, spacing: 0) {
-                        if context.hasEarlier {
-                            Button {
-                                // Reveal the preceding page with one familiar row for context.
-                                parentLimit += ThreadContextWindow.batch
-                                if let anchor = parents.first?.uri {
-                                    readingPosition.scrollTo(id: anchor, anchor: .bottom)
-                                }
-                            } label: {
-                                Label("Show earlier posts", systemImage: "chevron.up")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .contentShape(Rectangle())
-                            }
-                        }
-                        ForEach(parents) { parent in
-                            CompactPostRow(post: interactions.currentVersion(of: parent), indent: 0,
-                                           deferThumbnail: parent.uri != parents.last?.uri)
+                    // One continuous list. Its top visible ID survives prepends, including
+                    // during deceleration. Never issue a scroll command to page backwards.
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(parents.enumerated(), id: \.element.uri) { index, parent in
+                            CompactPostRow(post: interactions.currentVersion(of: parent), indent: 0)
                                 .overlay(alignment: .bottom) { Divider().padding(.leading, 42) }
                                 .id(parent.uri)
+                                .onAppear {
+                                    if index < 8, let continuation { requestedParent = continuation }
+                                }
                         }
                         // Even a short reply with no comments can rest at the top.
                         LazyVStack(alignment: .leading, spacing: 0) {
@@ -548,18 +548,6 @@ struct PostDetailScreen: View {
                             }
                         }
                         .frame(minHeight: parents.isEmpty ? nil : viewport.size.height, alignment: .top)
-                        .onGeometryChange(for: CGFloat?.self) { [threadContent] geometry in
-                            guard positionReplyOnOpen else { return nil }
-                            return geometry.frame(in: .named(threadContent)).minY
-                        } action: { origin in
-                            guard let origin, origin.isFinite, origin > 0, !initialReplyPositionResolved else { return }
-                            initialReplyPositionResolved = true
-                            // A seeded post can already be at the "main" ID before the parents
-                            // arrive. Use its actual position once they enter the layout.
-                            var transaction = Transaction()
-                            transaction.disablesAnimations = true
-                            withTransaction(transaction) { readingPosition.scrollTo(y: origin) }
-                        }
                         .id("main")
                     }
                     .scrollTargetLayout()
@@ -567,7 +555,31 @@ struct PostDetailScreen: View {
                     .coordinateSpace(name: threadContent)
                     .threadPostSurface()
                 }
-                .scrollPosition($readingPosition, anchor: .top)
+                .scrollPosition(id: $readingPosition, anchor: .top)
+                .onChange(of: thread != nil, initial: true) { _, loaded in
+                    guard loaded, openingThread, !commentsOnly else { return }
+                    openingThread = false
+                    guard !parents.isEmpty else { return }
+                    // The seed may already have selected "main" while it was the first row.
+                    // Target the actual view after its ancestors arrive, never an estimated Y.
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { proxy.scrollTo("main", anchor: .top) }
+                }
+                .task(id: requestedParent) {
+                    guard let target = requestedParent, target == continuation else { return }
+                    let generation = session.generation
+                    defer { if requestedParent == target { requestedParent = nil } }
+                    do {
+                        let page = try await session.withAuthRetry {
+                            try await BskyAPI.thread($0, uri: target, depth: 0)
+                        }
+                        guard !Task.isCancelled, generation == session.generation, let thread else { return }
+                        history.prepend(page, requested: target, before: thread.earlierPosts, focus: uri)
+                    } catch {
+                        // Leave the current thread intact. Re-entering this range can retry.
+                    }
+                }
                 .scrollEdgeEffectHidden(isStandalone, for: .top)
                 .threadBackdrop()
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
@@ -578,7 +590,7 @@ struct PostDetailScreen: View {
                 }
                 .onScrollPhaseChange { _, phase in
                     if phase == .interacting {
-                        initialReplyPositionResolved = true
+                        openingThread = false
                         jumps.resumeManualScroll()
                     }
                 }
@@ -605,9 +617,10 @@ struct PostDetailScreen: View {
                 }
                 .onChange(of: uri) { _, _ in
                     jumps.reset()
-                    parentLimit = ThreadContextWindow.batch
-                    initialReplyPositionResolved = false
-                    readingPosition = ScrollPosition(id: "main", anchor: .top)
+                    history = ThreadHistory()
+                    requestedParent = nil
+                    openingThread = true
+                    readingPosition = "main"
                 }
                 .onChange(of: threadSort) { jumps.resumeManualScroll() }
                 .onChange(of: topIds) { _, ids in jumps.retain(ids) }
@@ -912,37 +925,46 @@ private struct ThreadComposer: View {
     }
 }
 
-/// Keep the author in the title slot. In a leading toolbar group iOS
-/// can collapse the text button and leave only the adjacent avatar.
-private struct PostAuthorTitle: View {
-    let author: ProfileViewBasic
-    @Environment(Router.self) private var router
+private struct ThreadAuthor: View {
+    let post: PostView
+    var focused = false
+    let openProfile: () -> Void
 
     var body: some View {
-        HStack(spacing: 9) {
-            FollowableAvatar(author: author, size: 28, openProfile: openProfile)
-                .fixedSize()
-            VStack(alignment: .leading, spacing: 0) {
-                AuthorNameView(author: author, font: .subheadline.weight(.semibold), badgeSize: 11)
-                    .minimumScaleFactor(0.85)
-                if author.name != "@" + author.handle {
-                    Text(verbatim: "@\(author.handle)").font(.caption2).foregroundStyle(.secondary)
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Button(action: openProfile) {
+                        AuthorNameView(author: post.author, font: .footnote.weight(.semibold), badgeSize: 11)
+                            .frame(minHeight: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(focused ? "post-author" : "comment-author")
+                    .accessibilityHint("Open profile")
+                    Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
+                Button(action: openProfile) {
+                    Text(verbatim: "@\(post.author.handle)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(minHeight: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(focused ? "post-handle" : "comment-handle")
+                .accessibilityHint("Open profile")
             }
-            .lineLimit(1)
-            .layoutPriority(1)
-            .frame(minWidth: 52, idealWidth: 114, maxWidth: 140, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: openProfile)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { openProfile() }
+            Spacer(minLength: 0)
+            EditedIndicator(post: post)
+            if !focused { WatchButton(post: post) }
         }
-        .padding(.horizontal, 7)
-        .glassEffect(.regular, in: .capsule)
-        .accessibilityIdentifier("post-author")
     }
 
-    private func openProfile() { router.push(.profile(actor: author.did)) }
 }
 
 /// The focused post: full media, text, stats row, action bar.
@@ -960,18 +982,25 @@ struct MainPostView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if inBrowser {
-                BrowserPostHeader(post: post) {
-                    router.push(.profile(actor: post.author.did))
+                BrowserPostHeader(post: post, selectAuthor: openProfile)
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    FollowableAvatar(author: post.author, size: 32, avatarIdentifier: "post-avatar",
+                                     openProfile: openProfile)
+                        .frame(height: 44)
+                    ThreadAuthor(post: post, focused: true, openProfile: openProfile)
                 }
             }
 
             PostContents(post: post, openLightbox: openLightbox)
 
             EarlierPostLink(post: post)
-            HStack(spacing: 8) {
-                Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
-                    .font(.caption).foregroundStyle(.secondary)
-                EditedIndicator(post: post)
+            if inBrowser {
+                HStack(spacing: 8) {
+                    Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
+                        .font(.caption).foregroundStyle(.secondary)
+                    EditedIndicator(post: post)
+                }
             }
 
             if let focusReply {
@@ -984,6 +1013,7 @@ struct MainPostView: View {
         .padding(.bottom, 10)
     }
 
+    private func openProfile() { router.push(.profile(actor: post.author.did)) }
 }
 
 /// Keep links, translations, media reveal and the lightbox consistent in posts and forum topics.
@@ -1140,9 +1170,7 @@ struct ThreadThumbnailFrame<Content: View>: View {
 struct CompactPostRow: View {
     let post: PostView
     let indent: Int
-    var deferThumbnail = false
     @State private var zoomFrame = PostZoomFrame()
-    @State private var thumbnailVisible = false
     /// How many children are actually loaded under this one, for the collapse label.
     var replyCount: Int = 0
     var isCollapsed = false
@@ -1162,7 +1190,7 @@ struct CompactPostRow: View {
                                  openProfile: openProfile)
                     .frame(height: 44)
                 VStack(alignment: .leading, spacing: 3) {
-                    header
+                    ThreadAuthor(post: post, openProfile: openProfile)
                     comment
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -1221,41 +1249,6 @@ struct CompactPostRow: View {
         router.open(post)
     }
 
-    private var header: some View {
-        HStack(spacing: 4) {
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    Button(action: openProfile) {
-                        AuthorNameView(author: post.author, font: .footnote.weight(.semibold), badgeSize: 11)
-                            .frame(minHeight: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("comment-author")
-                    .accessibilityHint("Open profile")
-                    Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
-                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                Button(action: openProfile) {
-                    Text(verbatim: "@\(post.author.handle)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(minHeight: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("comment-handle")
-                .accessibilityHint("Open profile")
-            }
-            Spacer(minLength: 0)
-            EditedIndicator(post: post)
-            WatchButton(post: post)
-        }
-    }
-
     private var comment: some View {
         VStack(alignment: .leading, spacing: 4) {
             let text = post.displayText(textOnly: settings.textOnly)
@@ -1270,18 +1263,9 @@ struct CompactPostRow: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if !settings.textOnly, let first = PostMedia.source(post.embed)?.first {
-                let thumbnail = ThreadThumbnailFrame(aspect: first.aspect) {
-                    if !deferThumbnail || thumbnailVisible {
-                        PostThumbnail(item: first, width: 180, blurred: settings.nsfw == .blurred && ContentLabels.isNsfw(post))
-                            .blur(radius: settings.nsfw == .blurred && ContentLabels.isNsfw(post) ? 20 : 0)
-                    }
-                }
-                if deferThumbnail {
-                    thumbnail.onScrollVisibilityChange(threshold: 0.01) { visible in
-                        if visible { thumbnailVisible = true }
-                    }
-                } else {
-                    thumbnail
+                ThreadThumbnailFrame(aspect: first.aspect) {
+                    PostThumbnail(item: first, width: 180, blurred: settings.nsfw == .blurred && ContentLabels.isNsfw(post))
+                        .blur(radius: settings.nsfw == .blurred && ContentLabels.isNsfw(post) ? 20 : 0)
                 }
             }
         }

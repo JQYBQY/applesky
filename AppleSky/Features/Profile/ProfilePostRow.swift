@@ -16,7 +16,6 @@ private struct ResolvedProfilePostRow: View {
     let item: FeedViewPost
     let notification: NotificationView?
 
-    @Environment(\.profileVideos) private var profileVideos
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
     @Environment(SessionStore.self) private var session
@@ -117,7 +116,7 @@ private struct ResolvedProfilePostRow: View {
 
     private func openPost() {
         zoomFrame.capture(post.uri)
-        router.open(post, videos: profileVideos)
+        router.open(post)
     }
 
     private func toggleReply() {

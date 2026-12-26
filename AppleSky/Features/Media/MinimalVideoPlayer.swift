@@ -1,4 +1,5 @@
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import SwiftUI
 import AVKit
 import CoreImage
@@ -127,6 +128,7 @@ final class VideoPlayback {
     /// Decoded frames for the active reel only.
     @ObservationIgnored private var frameOutput: AVPlayerItemVideoOutput?
     private var resumeAfterScrub = false
+    @ObservationIgnored private var scrubOrigin: Double = 0
     /// Latest requested scrub position plus how exact it has to be. Only one seek is ever in
     /// flight; the rest coalesce into this, which is what keeps dragging fluid (QA1820).
     private var pendingSeek: (time: CMTime, tolerance: CMTime)?
@@ -303,7 +305,7 @@ final class VideoPlayback {
                 // Hop explicitly — `assumeIsolated` traps if the callback isn't on MainActor.
                 Task { @MainActor in
                     guard let self, let currentItem = self.backingPlayer?.currentItem,
-                          ObjectIdentifier(currentItem) == observed, self.endObserver != nil else { return }
+                          ObjectIdentifier(currentItem) == observed, self.endObserver != nil, !self.scrubbing else { return }
                     // Record completion once per loaded clip, even on a loop.
                     if !self.finished, let post = self.tracked, self.owner == ReadingLog.shared.owner {
                         self.finished = true
@@ -422,12 +424,21 @@ final class VideoPlayback {
 
     // MARK: Scrubbing
 
-    func beginScrub() {
+    func beginScrub(at fraction: Double? = nil) {
         guard duration > 0, !scrubbing else { return }
         resumeAfterScrub = playing
+        scrubOrigin = current
         scrubbing = true
+        // Display the exact touch immediately, even while a vertical swipe is
+        // still possible. Keep audio ownership through this transient pause.
+        if let fraction { current = duration * min(1, max(0, fraction)) }
         player.pause()
-        VideoPlaybackManager.shared.releaseAudio(for: player)
+    }
+
+    func cancelScrub() {
+        guard scrubbing else { return }
+        current = scrubOrigin
+        finishScrub()
     }
 
     /// Moves the playhead while the finger is down. Sloppy tolerances on purpose — an exact
@@ -438,11 +449,16 @@ final class VideoPlayback {
         enqueueSeek(to: current, tolerance: CMTime(seconds: 0.2, preferredTimescale: 600))
     }
 
-    func endScrub() {
+    func endScrub(at fraction: Double? = nil) {
         guard scrubbing else { return }
-        scrubbing = false
+        if let fraction { current = duration * min(1, max(0, fraction)) }
         enqueueSeek(to: current, tolerance: .zero)
-        if resumeAfterScrub { play() }
+        finishScrub()
+    }
+
+    private func finishScrub() {
+        scrubbing = false
+        if resumeAfterScrub && playing && VideoPlaybackManager.shared.isCurrent(player) { play() }
         resumeAfterScrub = false
     }
 
@@ -837,7 +853,6 @@ struct VideoStage: View {
     var post: PostView? = nil
     /// Stands in over the picture until the player has drawn its first frame.
     var posterURL: URL? = nil
-    var onSwipeUp: (() -> Void)? = nil
     var motion: MediaDismissal? = nil
     var onEnded: (() -> Void)? = nil
     var collapseCaption: (() -> Void)? = nil
@@ -848,11 +863,11 @@ struct VideoStage: View {
 
     /// Tall enough to grab without looking, and it straddles the video's bottom edge so most
     /// of it lands on the black bar rather than stealing taps from the picture.
-    private static let scrubZoneHeight: CGFloat = 34
+    private static let scrubZoneHeight = ReelControlLayout.trackSpace
     private var isReel: Bool { fillsHeight && !isFullScreen }
 
     private var scrubPadding: CGFloat {
-        if isReel {
+        if fillsHeight {
             return bottomInset + (reelActionsVisible ? ReelControlLayout.trackOffset - Self.scrubZoneHeight / 2 : 0)
         }
         return MinimalVideoPlayer.barHeight + bottomInset - Self.scrubZoneHeight / 2
@@ -869,15 +884,12 @@ struct VideoStage: View {
                     }
                 }
                 .transition(.identity)
-                if !isReel {
-                    VideoControlBar(video: video, isFullScreen: isFullScreen,
-                                    onFullScreen: onFullScreen,
-                                    context: context, showsAutoscroll: fillsHeight && onEnded != nil)
-                        .opacity(motion?.controlsOpacity ?? 1)
+                if !fillsHeight {
+                    InlineVideoControlBar(video: video, onFullScreen: onFullScreen)
                 }
                 if bottomInset > 0 { Color.black.frame(height: bottomInset) }
             }
-            if !isReel || !video.zoomed {
+            if !fillsHeight || !video.zoomed {
                 Group {
                     if isReel && !playbackEnabled {
                         ParkedReelTrack(fraction: video.fraction)
@@ -885,7 +897,7 @@ struct VideoStage: View {
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     } else {
-                        VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight, inFlow: isReel)
+                        VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight)
                     }
                 }
                     .padding(.bottom, scrubPadding)
@@ -893,13 +905,28 @@ struct VideoStage: View {
             }
         }
         .overlay(alignment: .top) {
-            if isReel {
-                if reelActionsVisible && playbackEnabled {
+            if fillsHeight {
+                if (isFullScreen || reelActionsVisible) && playbackEnabled {
                     ReelPlaybackIndicators(video: video)
-                        .padding(.top, boostTopInset)
+                        .padding(.top, isFullScreen ? 64 : boostTopInset)
+                        .opacity(motion?.controlsOpacity ?? 1)
                 }
             } else {
                 boostChip
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if isFullScreen && video.hasCaptions && !video.scrubbing {
+                Button { video.toggleCaptions() } label: {
+                    Image(systemName: video.captionsOn ? "captions.bubble.fill" : "captions.bubble")
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.black.opacity(0.5), in: Circle())
+                }
+                .accessibilityLabel(video.captionsOn ? "Turn captions off" : "Turn captions on")
+                .accessibilityIdentifier("video-subtitles")
+                .padding(16)
+                .opacity(motion?.controlsOpacity ?? 1)
             }
         }
         // A borrowed player has two stages. Only the visible one owns its end action.
@@ -949,7 +976,7 @@ struct VideoStage: View {
                 surface.aspectRatio(aspect, contentMode: .fit).overlay { poster }
             } touches: {
                 if let motion {
-                    FullscreenVideoTouches(video: video, post: post, onSwipeUp: onSwipeUp, motion: motion)
+                    FullscreenVideoTouches(video: video, post: post, motion: motion)
                 } else {
                     VideoPictureTaps(video: video, post: post)
                 }
@@ -1048,37 +1075,77 @@ struct VideoStage: View {
 
 }
 
-/// Let vertical pans reach Flow even when a swipe starts on the timeline.
-private struct FlowScrubPan: UIGestureRecognizerRepresentable {
+/// Preview on contact, before UIKit decides whether the pager owns the swipe.
+/// A vertical swipe never sends an AVPlayer seek. A tap sends one precise seek.
+private struct ScrubSurface: UIViewRepresentable {
     let video: VideoPlayback
-    let width: CGFloat
 
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
-            let velocity = pan.velocity(in: pan.view)
-            return abs(velocity.x) > abs(velocity.y)
+    func makeCoordinator() -> ScrubTouch { ScrubTouch() }
+
+    func makeUIView(context: Context) -> UIView {
+        let surface = UIView()
+        surface.addGestureRecognizer(context.coordinator)
+        return surface
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.video = video
+    }
+
+    static func dismantleUIView(_ view: UIView, coordinator: ScrubTouch) {
+        coordinator.isEnabled = false
+    }
+
+    final class ScrubTouch: UIGestureRecognizer {
+        weak var video: VideoPlayback?
+        private weak var active: VideoPlayback?
+        private var start = CGPoint.zero
+
+        private func fraction(_ point: CGPoint) -> Double {
+            min(1, max(0, point.x / max(1, view?.bounds.width ?? 0)))
         }
-    }
 
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard active == nil, touches.count == 1, let touch = touches.first,
+                  let video, video.duration > 0, !video.scrubbing else {
+                state = state == .possible ? .failed : .cancelled
+                return
+            }
+            active = video
+            start = touch.location(in: view)
+            video.beginScrub(at: fraction(start))
+        }
 
-    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let pan = UIPanGestureRecognizer()
-        pan.maximumNumberOfTouches = 1
-        pan.delegate = context.coordinator
-        return pan
-    }
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard let active, active.scrubbing, let touch = touches.first else { return }
+            let point = touch.location(in: view)
+            if state == .possible {
+                let dx = abs(point.x - start.x), dy = abs(point.y - start.y)
+                guard max(dx, dy) >= 4 else { return }
+                guard dx > dy else { state = .failed; return }
+                state = .began
+            } else {
+                state = .changed
+            }
+            active.scrub(to: fraction(point) * active.duration)
+        }
 
-    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
-        switch pan.state {
-        case .began, .changed:
-            video.beginScrub()
-            video.scrub(to: context.converter.localLocation.x / max(1, width) * video.duration)
-        case .ended, .cancelled, .failed:
-            video.endScrub()
-        default:
-            break
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard let touch = touches.first else { return }
+            active?.endScrub(at: fraction(touch.location(in: view)))
+            active = nil
+            state = .ended
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+            state = state == .possible ? .failed : .cancelled
+        }
+
+        override func reset() {
+            // A parent scroll view can also fail us before touchesEnded.
+            if state == .cancelled { active?.endScrub() } else { active?.cancelScrub() }
+            active = nil
+            super.reset()
         }
     }
 }
@@ -1135,14 +1202,13 @@ enum ReelControlLayout {
 private struct VideoScrubBar: View {
     let video: VideoPlayback
     let zoneHeight: CGFloat
-    let inFlow: Bool
 
     private var barHeight: CGFloat { video.scrubbing ? 12 : 3 }
 
     var body: some View {
         GeometryReader { geo in
             let width = max(1, geo.size.width)
-            let bar = ZStack(alignment: .leading) {
+            ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.3)).frame(height: barHeight)
                 VideoProgressFill(video: video, width: width, minimum: barHeight)
                     .frame(height: barHeight)
@@ -1158,29 +1224,13 @@ private struct VideoScrubBar: View {
                 }
             }
             .frame(width: width, height: zoneHeight)
-            .contentShape(.rect)
-            .animation(.snappy(duration: 0.14), value: video.scrubbing)
-            if inFlow {
-                bar.gesture(FlowScrubPan(video: video, width: geo.size.width))
-                    .onTapGesture { point in
-                        video.seek(to: point.x / max(1, geo.size.width) * video.duration)
-                    }
-            } else {
-                bar
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                video.beginScrub()
-                                video.scrub(to: value.location.x / geo.size.width * video.duration)
-                            }
-                            .onEnded { _ in video.endScrub() }
-                    )
-            }
+            .overlay { ScrubSurface(video: video) }
+            .transaction { $0.animation = nil }
         }
         .frame(height: zoneHeight)
         // Scrubbing is a horizontal drag of its own: swipe-back stays out of this strip.
         .swipeToPopExempt()
-        .accessibilityElement()
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Scrub")
         .accessibilityValue("\(timeLabel(Double(video.elapsedSecond))) of \(timeLabel(video.duration))")
         .accessibilityAdjustableAction { direction in
@@ -1190,89 +1240,27 @@ private struct VideoScrubBar: View {
     }
 }
 
-/// One black row under the picture: play/pause and time remaining on the left, speed / mute /
-/// full screen on the right. Everything fades back while you scrub so the picture and
-/// the floating clock have the stage.
-private struct VideoControlBar: View {
+/// The embedded post keeps its expand button. Fullscreen and Reels share the compact controls.
+private struct InlineVideoControlBar: View {
     let video: VideoPlayback
-    let isFullScreen: Bool
     let onFullScreen: () -> Void
-    let context: VideoContext
-    private var immersive: Bool { context != .inline }
-    let showsAutoscroll: Bool
-    @Environment(AppSettings.self) private var settings
+    private let slot: CGFloat = 48
 
-    @State private var scrollNotice: String?
-
-    private var showsPause: Bool {
-        video.playing || (immersive && context.autoplay(preference: settings.videoAutoplay)
-                          && !video.pausedByUser && video.duration == 0)
-    }
-
-    /// Reserve space for the long speed labels and use 44-point buttons on narrow screens.
     var body: some View {
-        GeometryReader { geo in
-            let extraButtons = (context.showsAutoplay ? 1 : 0) + (showsAutoscroll ? 1 : 0)
-            row(compact: immersive && geo.size.width < CGFloat(320 + 50 * extraButtons),
-                showTime: extraButtons < 2 || geo.size.width >= 350)
-        }
-        .frame(height: MinimalVideoPlayer.barHeight)
-        .background(.black)
-    }
-
-    private func row(compact: Bool, showTime: Bool) -> some View {
-        let slot: CGFloat = compact ? 44 : 48
-        return HStack(spacing: 0) {
+        HStack(spacing: 0) {
             Button {
                 video.togglePlayback()
             } label: {
-                Image(systemName: showsPause ? "pause.fill" : "play.fill")
+                Image(systemName: video.playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 20))
                     .frame(width: slot, height: 44)
                     .contentShape(.rect)
             }
-            .accessibilityLabel(showsPause ? "Pause" : "Play")
+            .accessibilityLabel(video.playing ? "Pause" : "Play")
 
-            if showTime {
-                VideoRemainingTime(video: video)
-                    .padding(.leading, immersive ? 2 : 11)
-            }
-
-            Spacer(minLength: immersive ? 0 : 8)
-
-            if context.showsAutoplay {
-                Button {
-                    settings.videoAutoplay.toggle()
-                    if settings.videoAutoplay && !video.playing { video.play() }
-                } label: {
-                    Text("AUTO")
-                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                        .foregroundStyle(settings.videoAutoplay ? .black : .white)
-                        .frame(width: 40, height: 22)
-                        .background(settings.videoAutoplay ? Color.cyan : .clear, in: Capsule())
-                        .overlay {
-                            if !settings.videoAutoplay { Capsule().strokeBorder(.white.opacity(0.7), lineWidth: 1.5) }
-                        }
-                        .frame(width: slot, height: 44)
-                        .contentShape(.rect)
-                }
-                .accessibilityLabel("Autoplay")
-                .accessibilityValue(settings.videoAutoplay ? "On" : "Off")
-                .accessibilityHint("Start the current video automatically")
-                .accessibilityAddTraits(.isToggle)
-            }
-
-            if showsAutoscroll {
-                icon(settings.videoAutoscroll ? "arrow.down.circle.fill" : "arrow.down.circle",
-                     slot: slot, label: "Auto-scroll") {
-                    settings.videoAutoscroll.toggle()
-                    scrollNotice = settings.videoAutoscroll ? "Auto-scroll on · Next post after video" : "Auto-scroll off"
-                }
-                .foregroundStyle(settings.videoAutoscroll ? Color.accentColor : .white)
-                .accessibilityValue(settings.videoAutoscroll ? "On" : "Off")
-                .accessibilityHint("Move to the next post when this video ends")
-                .accessibilityAddTraits(.isToggle)
-            }
+            VideoRemainingTime(video: video)
+                .padding(.leading, 11)
+            Spacer(minLength: 8)
 
             Button {
                 video.cycleSpeed()
@@ -1281,14 +1269,14 @@ private struct VideoControlBar: View {
                     .font(.system(size: 20, weight: .bold).monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
-                    .frame(width: immersive ? (compact ? 48 : 56) : nil, height: 44)
-                    .padding(.horizontal, immersive ? 0 : 6)
+                    .frame(height: 44)
+                    .padding(.horizontal, 6)
                     .contentShape(.rect)
             }
-            .padding(.trailing, immersive ? 0 : 8)
+            .padding(.trailing, 8)
             .accessibilityLabel("Playback speed, \(speedLabel)")
 
-            if immersive || video.hasCaptions {
+            if video.hasCaptions {
                 icon(video.captionsOn ? "captions.bubble.fill" : "captions.bubble",
                      slot: slot, label: !video.hasCaptions ? "Subtitles unavailable"
                         : (video.captionsOn ? "Turn captions off" : "Turn captions on")) {
@@ -1302,33 +1290,17 @@ private struct VideoControlBar: View {
             icon(video.muted ? "speaker.slash" : "speaker.wave.2",
                  slot: slot, label: video.muted ? "Unmute" : "Mute") { video.toggleMuted() }
 
-            icon(isFullScreen ? "arrow.up.right.and.arrow.down.left"
-                              : "arrow.down.left.and.arrow.up.right",
-                 slot: slot, label: isFullScreen ? "Exit full screen" : "Full screen", action: onFullScreen)
+            icon("arrow.down.left.and.arrow.up.right", slot: slot, label: "Full screen", action: onFullScreen)
         }
-        .padding(.leading, compact ? 2 : 8)
-        .padding(.trailing, compact ? 2 : 10)
+        .padding(.leading, 8)
+        .padding(.trailing, 10)
         .foregroundStyle(.white)
         .buttonStyle(.plain)
         .opacity(video.scrubbing ? 0.38 : 1)
         .animation(.easeOut(duration: 0.14), value: video.scrubbing)
-        .overlay(alignment: .bottom) {
-            if let scrollNotice, isFullScreen {
-                Text(scrollNotice)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.black.opacity(0.88), in: Capsule())
-                    .offset(y: -72)
-                    .allowsHitTesting(false)
-                    .task(id: scrollNotice) {
-                        do { try await Task.sleep(for: .seconds(1.6)) } catch { return }
-                        self.scrollNotice = nil
-                    }
-            }
-        }
         .frame(maxWidth: .infinity)
         .frame(height: MinimalVideoPlayer.barHeight)
+        .background(.black)
     }
 
     private func icon(_ system: String, slot: CGFloat, label: String, action: @escaping () -> Void) -> some View {
@@ -1398,7 +1370,8 @@ private struct ZoomableVideoPicture<Picture: View, Touches: View>: View {
                             }
                         }
                 }
-                .modifier(VideoSpeedZones(video: video))
+                .modifier(VideoSpeedZones(video: video, reel: motion != nil,
+                                          top: motion == nil ? 0 : 64, bottom: ReelControlLayout.trackSpace))
                 .overlay(alignment: .top) {
                     if zoom.scale > 1 && !pinching {
                         Button {

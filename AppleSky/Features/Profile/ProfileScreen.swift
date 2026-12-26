@@ -1,24 +1,6 @@
 import SwiftUI
 import PhotosUI
 
-/// Follows the route that opened a video. Its feed or profile owns pagination.
-struct ProfileVideoSource: Hashable, Sendable {
-    private let id: UUID
-    let next: @MainActor @Sendable (String) async -> PostView?
-
-    init(id: UUID = UUID(), next: @escaping @MainActor @Sendable (String) async -> PostView?) {
-        self.id = id
-        self.next = next
-    }
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
-    func hash(into hasher: inout Hasher) { hasher.combine(id) }
-}
-
-extension EnvironmentValues {
-    @Entry var profileVideos: ProfileVideoSource? = nil
-}
-
 /// Keep the compact avatar stack separate from the two names in the caption.
 struct ProfileMutuals {
     let avatars: [ProfileViewBasic]
@@ -374,7 +356,6 @@ struct ProfileScreen: View {
         var continuation = ProfileContinuation()
         var cursor: String? { continuation.cursor }
         var seen = Set<String>()
-        var firstByURI: [String: Int] = [:]
         var requestID: UUID?
         var failure: String?
         var failedReset = false
@@ -818,7 +799,7 @@ struct ProfileScreen: View {
         }
         guard case let .profile(current, entry)? = path.last, current == actor,
               entry === arrival, entry == nil || opening != nil else { return nil }
-        if case let .post(uri, _)? = path.dropLast().last { return uri }
+        if case let .post(uri)? = path.dropLast().last { return uri }
         guard path.count == 1, router.tab == .home, router.homePane == .immersive else { return nil }
         return opening?.post.uri ?? router.flowItem
     }
@@ -1206,33 +1187,10 @@ struct ProfileScreen: View {
                 }
             }
         }
-        .environment(\.profileVideos, ProfileVideoSource(id: current.videoID) { [tab, viewer = session.activeDid] uri in
-            await nextVideo(after: uri, in: tab, viewer: viewer)
-        })
         // Never shorter than the screen below the strip: a short section can't drag a
         // scrolled-away header back into view when you switch to it.
         .frame(maxWidth: .infinity, minHeight: minimumBodyHeight, alignment: .top)
         .background(PostSurface.homeBackdrop, ignoresSafeAreaEdges: [])
-    }
-
-    private func nextVideo(after uri: String, in section: ProfileTab, viewer: String?) async -> PostView? {
-        let generation = feedGeneration
-        // Reuse the same filtered section, fetching at most one more page of
-        // profile results per swipe. A long run of photos must not trigger a crawl.
-        for pass in 0...1 {
-            guard !Task.isCancelled, session.activeDid == viewer, generation == feedGeneration,
-                  let state = sections[section],
-                  let current = state.firstByURI[uri] else { return nil }
-            if let post = ProfileVideoSelection.next(after: current, in: state.items.lazy.map(\.item),
-                                                     firstByURI: state.firstByURI,
-                                                     allowSensitive: settings.nsfw == .nsfw,
-                                                     isHidden: { interactions.isHidden($0) }) {
-                return post
-            }
-            guard pass == 0, state.cursor != nil, !state.loading else { return nil }
-            await loadFeed(section, reset: false)
-        }
-        return nil
     }
 
     @ViewBuilder
@@ -1330,8 +1288,6 @@ struct ProfileScreen: View {
             var result = reset ? SectionFeed() : pending
             let oldCount = result.items.count
             for row in rows where !interactions.isHidden(row.item.post.uri) && result.seen.insert(row.id).inserted {
-                let uri = row.item.post.uri
-                if result.firstByURI[uri] == nil { result.firstByURI[uri] = result.items.count }
                 result.items.append(row)
             }
             result.continuation.advance(to: page.cursor, added: result.items.count - oldCount)

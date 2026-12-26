@@ -158,7 +158,6 @@ struct FeedScreen: View {
                     // still scrolls underneath.
                     .allowsHitTesting(!showingFeeds)
             }
-            .environment(\.profileVideos, store.videoSource)
             // Only posts extend under the status bar. The buttons stay in the safe area.
             .ignoresSafeArea(.container, edges: .top)
             .scrollEdgeEffectHidden(true, for: .top)

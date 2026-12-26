@@ -187,19 +187,16 @@ struct HomePager: View {
                 }
             }
         }
-        // Tapping Home again: out of any pushed screen, back to the feed pane. The feed
-        // itself scrolls to the top.
         .onChange(of: router.forumRequest, initial: true) {
             guard router.forumRequest != nil else { return }
             forumFilter = router.forumSelection
             move(to: .threads)
             router.forumRequest = nil
         }
+        .onChange(of: router.homeReturnSignal) { move(to: .feed) }
         .onChange(of: router.homeRetapSignal) {
-            router.homePath.removeAll()
             router.pendingFeedItem = nil
             router.feedItem = nil
-            move(to: .feed)
         }
         // RootView scopes this pager to the active account. Rotating its access
         // token should not cancel a refresh already using the renewed session.

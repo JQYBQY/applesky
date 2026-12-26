@@ -3,7 +3,7 @@ import SwiftUI
 /// Everything that can be pushed onto a navigation stack.
 enum Destination: Hashable {
     case library(LibraryRoute)
-    case post(uri: String, videos: ProfileVideoSource? = nil)
+    case post(uri: String)
     case profile(actor: String, arrival: ProfileArrival? = nil)
     case tag(String)
     /// Post search results (trending topic, typed query) with Top / Latest.
@@ -200,7 +200,6 @@ final class Router {
             }
         }.map { route in
             switch route {
-            case let .post(uri, _): .post(uri: uri)
             case let .profile(actor, _): .profile(actor: actor)
             case let .related(uri, _): .related(uri: uri, account: viewer)
             default: route
@@ -228,8 +227,22 @@ final class Router {
     var postEdit: PostEditPresentation?
     var postImageRequest: PostView?
     var postInfoRequest: PostView? = nil
-    /// Home tab re-tap: feed hides seen posts + scrolls to top (artsky Home-click parity).
+    /// Returning from another screen must leave the saved card and offset intact.
     var homeRetapSignal = 0
+    var homeReturnSignal = 0
+
+    func selectHome() {
+        let atFeed = tab == .home && homePath.isEmpty && homePane == .feed
+        tab = .home
+        if atFeed {
+            homeRetapSignal += 1
+        } else {
+            homePath.removeAll()
+            homePane = .feed
+            homeReturnSignal += 1
+        }
+    }
+
     /// A bsky.app / at:// link waiting to be resolved into a screen. RootView owns the
     /// resolution because it needs the session; the router only records the intent.
     var pendingLink: URL? = nil
@@ -286,11 +299,11 @@ final class Router {
     }
 
     /// Seed the first frame and start fetching replies while the post opens.
-    func open(_ post: PostView, videos: ProfileVideoSource? = nil) {
+    func open(_ post: PostView) {
         PostSeed.shared.prepare(post)
         let anchors = PostZoomAnchors.shared
         anchors.pin(post.uri)
-        let destination = Destination.post(uri: post.uri, videos: videos)
+        let destination = Destination.post(uri: post.uri)
         if let source = anchors.returns[post.uri], source.canEnter {
             // The destination is live immediately. Animate its appearance separately
             // so the system push does not lock out scroll, reply and video gestures.
@@ -351,9 +364,8 @@ struct DestinationView: View {
     var body: some View {
         switch destination {
         case .library(let page): LibraryView(page: page)
-        case .post(let uri, let videos):
+        case .post(let uri):
             PostDetailScreen(uri: uri, compactHeader: PostSeed.shared.post(for: uri))
-                .environment(\.profileVideos, videos)
         case .profile(let actor, let arrival): ProfileScreen(actor: actor, arrival: arrival)
         case .tag(let tag): TagScreen(tag: tag)
         case .search(let query): SearchResultsScreen(query: query)
