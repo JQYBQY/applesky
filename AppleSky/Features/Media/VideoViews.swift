@@ -23,6 +23,7 @@ final class VideoPlaybackManager {
     private weak var exclusive: AVPlayer?
     private weak var audioOwner: AVPlayer?
     private var deactivateAudio: (() -> Void)?
+    private var pendingRelease: Task<Void, Never>?
 
     static func mixWithOtherAudio() {
         let session = AVAudioSession.sharedInstance()
@@ -32,13 +33,36 @@ final class VideoPlaybackManager {
     func acquireAudio(for player: AVPlayer, activate: () throws -> Void,
                       deactivate: @escaping () -> Void) throws {
         guard exclusive === player, audioOwner !== player else { return }
-        try activate()
+        if pendingRelease != nil {
+            pendingRelease?.cancel()
+            pendingRelease = nil
+        } else {
+            try activate()
+        }
         audioOwner = player
         deactivateAudio = deactivate
     }
 
-    func releaseAudio(for player: AVPlayer) {
+    func releaseAudio(for player: AVPlayer, handingOff: Bool = false) {
         guard audioOwner === player else { return }
+        if handingOff {
+            player.isMuted = true
+            audioOwner = nil
+            // Give the new page one short window to claim the active session.
+            // A photo, a cancelled transition or an exit must return audio.
+            pendingRelease = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.finishAudio()
+            }
+        } else {
+            finishAudio()
+        }
+    }
+
+    private func finishAudio() {
+        pendingRelease?.cancel()
+        pendingRelease = nil
         audioOwner = nil
         let release = deactivateAudio
         deactivateAudio = nil
@@ -64,14 +88,20 @@ final class VideoPlaybackManager {
     }
 
     /// Focused player (post detail, Flow, lightbox). Pauses every feed cell.
-    func makeCurrent(_ player: AVPlayer) {
+    func makeCurrent(_ player: AVPlayer, audibleReel: Bool = false) {
+        // iOS can block setActive(false) for hundreds of milliseconds. Two
+        // adjacent audible Reels use the same session, even if the outgoing
+        // SwiftUI task detached first. Transfer ownership before its cleanup.
+        if !audibleReel && pendingRelease != nil { finishAudio() }
         guard exclusive !== player else { return }
         if let exclusive {
             exclusive.pause()
             exclusive.isMuted = true
-            releaseAudio(for: exclusive)
+            if audibleReel && audioOwner === exclusive { audioOwner = player }
+            else { releaseAudio(for: exclusive) }
+        } else {
+            for entry in feedPlayers where !entry.parked && entry.player !== player { entry.player?.pause() }
         }
-        else { for entry in feedPlayers where !entry.parked && entry.player !== player { entry.player?.pause() } }
         exclusive = player
     }
 
@@ -100,9 +130,9 @@ final class VideoPlaybackManager {
         feedPlayers.removeAll { $0.player == nil || $0.player === player }
     }
 
-    func deactivate(_ player: AVPlayer) {
+    func deactivate(_ player: AVPlayer, leavingReel: Bool = false) {
         player.pause()
-        releaseAudio(for: player)
+        releaseAudio(for: player, handingOff: leavingReel)
         forgetPreview(player)
         if exclusive === player {
             exclusive = nil

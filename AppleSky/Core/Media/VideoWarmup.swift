@@ -30,7 +30,17 @@ final class VideoWarmup {
         reelScope = scope
     }
 
-    func discardParkedReels() {
+    /// The foreground player has already left this pool. Drop speculative
+    /// streams and paused decoders without disturbing its playhead or audio.
+    func releaseInactivePlayers() {
+        nextReel = nil
+        reelDestination = nil
+        tappedAsset = nil
+        for entry in entries.values { entry.player.replaceCurrentItem(with: nil) }
+        entries.removeAll()
+    }
+
+    private func discardParkedReels() {
         for (url, entry) in entries where entry.parked {
             entries[url] = nil
             if nextReel == url { nextReel = nil }
@@ -42,10 +52,9 @@ final class VideoWarmup {
     /// this never creates a player or requests a second speculative stream.
     /// The caller has already stopped playback and removed its observers.
     func parkReel(_ player: AVPlayer, url: URL, scope: UUID, position: Double) {
-        let power = ProcessInfo.processInfo
         guard reelScope == scope, entries[url] == nil, player.status != .failed,
               let item = player.currentItem, item.status != .failed,
-              !power.isLowPowerModeEnabled, power.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else {
+              powerAllowsPreloading() else {
             player.replaceCurrentItem(with: nil)
             return
         }
@@ -77,7 +86,11 @@ final class VideoWarmup {
     private let expiry: Duration
     private let canPreload: () -> Bool
 
-    init(expiry: Duration = .seconds(8), canPreload: @escaping () -> Bool = { NetworkMonitor.shared.canPreloadVideo }) {
+    private let powerAllowsPreloading: () -> Bool
+
+    init(expiry: Duration = .seconds(8), canPreload: @escaping () -> Bool = { NetworkMonitor.shared.canPreloadVideo },
+         powerAllowsPreloading: @escaping () -> Bool = { NetworkMonitor.shared.powerAllowsPreloading }) {
+        self.powerAllowsPreloading = powerAllowsPreloading
         self.expiry = expiry
         self.canPreload = canPreload
     }
@@ -120,8 +133,7 @@ final class VideoWarmup {
             if preview == nil { entries[url]?.preview = false }
             return
         }
-        guard !ProcessInfo.processInfo.isLowPowerModeEnabled,
-              ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
+        guard powerAllowsPreloading() else { return }
         // preparePreview already checked for a matching active asset this turn.
         let item = preview == nil ? VideoPlaybackManager.shared.makeItem(for: url) : AVPlayerItem(url: url)
         if let preview {
@@ -154,6 +166,9 @@ final class VideoWarmup {
     /// The player already has the exact playhead. Passing its last clock tick
     /// back prevents a redundant seek to a rounded history checkpoint.
     func takeParkedReel(for url: URL) -> (player: AVPlayer, position: Double)? {
+        // Every foreground Reel attempts this claim, even on a cold miss.
+        // Never pin this URL through a later programmatic advance.
+        if reelDestination == url { reelDestination = nil }
         guard let entry = entries[url], let position = entry.position else { return nil }
         entries[url] = nil
         if nextReel == url { nextReel = nil }
@@ -187,8 +202,8 @@ final class VideoWarmup {
     private func evict() {
         guard entries.count > maxEntries else { return }
         // One insert can put us one over capacity. Keep the reserved URL
-        // out of the candidate set even when it is the oldest entry.
-        if let (url, entry) = entries.lazy.filter({ $0.key != self.nextReel }).min(by: {
+        // and the incoming page safe even with Wi-Fi lookahead disabled.
+        if let (url, entry) = entries.lazy.filter({ $0.key != self.nextReel && $0.key != self.reelDestination }).min(by: {
             if $0.value.preview != $1.value.preview { return $0.value.preview }
             return $0.value.warmedAt < $1.value.warmedAt
         }) {

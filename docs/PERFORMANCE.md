@@ -33,3 +33,20 @@ A preview eligibility count measures scheduling coverage. A timed tree insertion
 - Count requests and decoded bytes for opening Share with a long conversation history. A changed conversation revision can require reading multiple pages to rank recipients. Check deletions, blocked peers and account switches before introducing incremental counts.
 - Measure Forum vote refreshes as the feed grows. Preserve the five-minute freshness check, cancellation and visibility policy. Compare request counts with actual index support before batching.
 - Compare script and workflow durations separately. The scheduled discovery job publishes a public catalog. Its runtime does not measure iOS build or test performance.
+
+## Reels investigation on revision 12cf609
+
+In an iPhone 12 Animation Hitches recording of forward and backward swipes, six main-thread hangs lasted 764–808 ms. Matching the blocked thread intervals with the context-switch samples identified six synchronous AVAudioSession deactivations of 637–697 ms each. Five started when the next player took focus. One started during teardown of the previous page. Thermal state stayed nominal. Surface swap counts also include idle time and video surfaces, so they cannot establish scrolling FPS.
+
+The fix transfers an active audio session between audible Reels. When the old page leaves first, allow up to 100 ms for a claim. A pause, mute or interruption of the owner releases immediately. When no player claims the session, iOS can still take time to finish deactivation. Recheck with other audio playing and with a photo between videos. Compare the counts of blocked audio calls per audible handoff. Keep recordings private.
+
+### Repeatable workload checks
+
+- Alternate the order of teardown and activation across 100 player changes. Expect a single activation until exit. Include a failed activation, a delayed claim, automatic advance, mute and interruption.
+- Move through 10,000 tentative page IDs. Observing just the motion flag should only trigger at the change of motion state. Changing one carousel should leave observers of another untouched.
+- Fill both parked slots with network lookahead disabled and reverse to the oldest URL. Check the player identity and playhead. Simulate pressure and confirm the foreground item stays attached.
+- The 27-link Forum fixture includes a duplicated deleted vote. It previously needed 27 resolutions. Expect two with newest-first evaluation. A different voter or a newer record on a later page must still be considered.
+- With full pages, the 5,000-message Share fixture takes 50 page reads versus 100 previously. This measures pagination only. A revision change can include older deletions, so the app still rescans that conversation. Do not retain message bodies or assume the latest message proves the rest are unchanged.
+- Exercise navigation checkpoint ordering across background saves, account changes and explicit resets. The device trace also showed foreground atomic writes during paging.
+
+The regression workflow reuses one Catalyst build for three isolated passes and records compile time, median test time and the slowest pass. Deterministic workload checks gate changes. Hardware-sensitive durations are informational. The hosted iPhone checks cover a smaller set of window, playback and browser interactions. A full-device pass is still needed for display timing, sustained memory, power use, decoder startup and cold launches.

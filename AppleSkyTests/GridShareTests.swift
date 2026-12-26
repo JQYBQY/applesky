@@ -138,6 +138,22 @@ struct GridShareTests {
         #expect(result.latest == parseISODate("2025-01-01T00:00:00Z"))
     }
 
+    @Test func largeHistoryFitsFiftyRequestsWithoutChangingScores() async throws {
+        var requests = 0
+        let score = try await GridShareIndex.count(owner: "me", peer: "them") { cursor in
+            requests += 1
+            let start = cursor.flatMap(Int.init) ?? 0
+            let end = min(5000, start + GridMessagePage.limit)
+            let stamps = (start..<end).map { id in
+                GridMessagePage.Stamp(id: String(id), sender: .init(did: id.isMultiple(of: 2) ? "me" : "them"),
+                                      sentAt: nil, type: nil)
+            }
+            return GridMessagePage(messages: stamps, cursor: end < 5000 ? String(end) : nil)
+        }
+        #expect(requests == 50)
+        #expect(score.count == 2500)
+    }
+
     @Test func interruptedHistoryDoesNotReturnPartialCounts() async {
         do {
             _ = try await GridShareIndex.count(owner: "me", peer: "peer") { cursor in

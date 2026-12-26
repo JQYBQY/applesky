@@ -174,19 +174,31 @@ func compactCount(_ n: Int?) -> String {
 final class NetworkMonitor {
     static let shared = NetworkMonitor()
     private(set) var isOnline = true
-    private(set) var canPreloadVideo = false
-    private(set) var canPreloadImages = false
+    private var videoPath = false
+    private var imagePath = false
+    private(set) var powerAllowsPreloading = true
+    var canPreloadVideo: Bool { videoPath && powerAllowsPreloading }
+    var canPreloadImages: Bool { imagePath && powerAllowsPreloading }
+
+    func refreshPower(_ info: ProcessInfo = .processInfo) {
+        let allowed = !info.isLowPowerModeEnabled && info.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+        guard allowed != powerAllowsPreloading else { return }
+        powerAllowsPreloading = allowed
+        if !allowed { VideoWarmup.shared.releaseInactivePlayers() }
+    }
+
     private let monitor = NWPathMonitor()
 
     init() {
+        refreshPower()
         monitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
             let images = online && !path.isConstrained
             let preload = images && path.usesInterfaceType(.wifi) && !path.isExpensive
             Task { @MainActor in
                 self?.isOnline = online
-                self?.canPreloadVideo = preload
-                self?.canPreloadImages = images
+                self?.videoPath = preload
+                self?.imagePath = images
             }
         }
         monitor.start(queue: DispatchQueue(label: "network-monitor"))

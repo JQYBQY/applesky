@@ -1,0 +1,56 @@
+name: AppleSky regression checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'AppleSky/**'
+      - 'AppleSkyShare/**'
+      - 'AppleSkyTests/**'
+      - 'AppleSkyUITests/**'
+      - 'project.yml'
+      - 'scripts/**'
+      - '.github/workflows/performance.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'AppleSky/**'
+      - 'AppleSkyShare/**'
+      - 'AppleSkyTests/**'
+      - 'AppleSkyUITests/**'
+      - 'project.yml'
+      - 'scripts/**'
+      - '.github/workflows/performance.yml'
+
+permissions:
+  contents: read
+concurrency:
+  group: regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check scripts
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+      - name: Check performance budgets and behavior with one compilation
+        run: |
+          set -eo pipefail
+          xcodebuild -version
+          python3 -B scripts/test_catalyst.py --repeat 3 | tee "$RUNNER_TEMP/timings.txt"
+          tail -1 "$RUNNER_TEMP/timings.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build the app and run focused iPhone simulator checks
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild -quiet -project AppleSky.xcodeproj -scheme AppleSky \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest' \
+            -parallel-testing-enabled NO -enableCodeCoverage NO \
+            -only-testing:AppleSkyTests/NotificationAndTrendTests \
+            -only-testing:AppleSkyTests/VideoGestureTests/loadingAudibleReelsKeepsAudioUntilMute \
+            -only-testing:AppleSkyUITests/SmokeTests/testBrowserDomainOpensPageMenu test

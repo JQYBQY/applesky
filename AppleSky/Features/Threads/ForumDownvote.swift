@@ -42,9 +42,17 @@ final class ForumBallot {
             }
         }
         guard current(), !roots.isEmpty else { return }
-        let needs = roots.filter { root in
-            force || Date().timeIntervalSince(checked[root] ?? .distantPast) >= 300
+        let cutoff = Date().addingTimeInterval(-300)
+        // Don't retain counts for every search or community visited this session.
+        // Preserve visible counts if refreshing them later fails.
+        if checked.count > roots.count + 128 {
+            let visible = Set(roots)
+            for (root, date) in checked where date <= cutoff && !visible.contains(root) {
+                checked[root] = nil
+                if others[root] != nil { others[root] = nil }
+            }
         }
+        let needs = roots.filter { force || (checked[$0] ?? .distantPast) <= cutoff }
         guard !needs.isEmpty else { if indexError { indexError = false }; return }
         var failed = false
         // Bound concurrency and reuse each completed batch on return.

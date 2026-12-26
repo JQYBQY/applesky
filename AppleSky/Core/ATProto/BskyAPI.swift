@@ -582,9 +582,9 @@ enum BskyAPI {
     /// `status` narrows to "request" or "accepted"; `readState` to "unread", which is all the
     /// messages badge needs.
     static func listConvos(_ t: XRPCTransport, cursor: String? = nil, status: String? = nil,
-                           readState: String? = nil) async throws -> ConvosResponse {
+                           readState: String? = nil, kind: String? = nil) async throws -> ConvosResponse {
         try await t.get("chat.bsky.convo.listConvos",
-                        params: ["limit": "50", "cursor": cursor, "status": status, "readState": readState])
+                        params: ["limit": "50", "cursor": cursor, "status": status, "readState": readState, "kind": kind])
     }
 
     /// Who may start a conversation with you: "all", "following" or "none". Missing declaration

@@ -5,6 +5,24 @@ import Testing
 
 @MainActor
 struct NavigationResumeTests {
+    @Test func queuedCheckpointsCannotOverwriteLifecycleSavesOrClears() {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        func location(_ index: Int) -> NavigationResume {
+            NavigationResume(viewer: "a", tab: .home, sidebar: .home, pane: .immersive,
+                             feedItem: nil, flowItem: String(index), path: [], browserPost: nil)
+        }
+        for index in 0..<20 { location(index).checkpoint(to: url) }
+        #expect(NavigationResume.load(viewer: "a", from: url) == location(19))
+        location(20).checkpoint(to: url)
+        location(21).save(to: url)
+        #expect(NavigationResume.load(viewer: "a", from: url) == location(21))
+        location(22).checkpoint(to: url)
+        NavigationResume.clear(at: url)
+        #expect(NavigationResume.load(viewer: "a", from: url) == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
     @Test func onlyRootsWithTheirOwnHeadersNeedPopBarHandling() {
         #expect(SidebarItem.allCases.filter(\.hidesStackBar) == [.home, .search])
     }

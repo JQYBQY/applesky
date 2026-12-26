@@ -29,7 +29,7 @@ struct RootView: View {
         // Checkpoint navigation while visible as an update can replace the running process.
         // Background refreshes must never overwrite the last foreground location.
         .onChange(of: router.location(wide: horizontalSizeClass == .regular)) { _, location in
-            if scenePhase == .active, location.viewer == session.active?.did { location.save() }
+            if scenePhase == .active, location.viewer == session.active?.did { location.checkpoint() }
         }
         .onChange(of: scenePhase) { previous, phase in
             if previous == .active, phase != .active, router.viewer == session.active?.did {
@@ -57,6 +57,18 @@ struct RootView: View {
             guard let did else { return }
             ActivityAlerts.shared.reminderFor = nil
             if did == session.activeDid { router.push(.library(.reminders)) }
+        }
+        // One cancellable foreground refresh for launch, resume and account
+        // switching, including sidebar layouts. Don't fetch during activation.
+        .task(id: scenePhase == .active ? session.generation : nil) {
+            guard scenePhase == .active, !Task.isCancelled else { return }
+            await refreshBadges()
+        }
+        .onChange(of: router.tab == .notifications) { _, showing in
+            if !showing && scenePhase == .active { Task { await refreshUnread() } }
+        }
+        .onChange(of: session.messageReadRevision) {
+            if scenePhase == .active { Task { await refreshUnreadMessages() } }
         }
         .overlay(alignment: .top) { OfflineBanner() }
         .overlay { AccountSwitchFeedback(switchedTo: $switchedTo) }
@@ -203,16 +215,6 @@ struct RootView: View {
             let image = await Self.tabAvatar(from: url)
             guard !Task.isCancelled, session.active?.avatar == url else { return }
             profileTabAvatar = image.map { (url, $0) }
-        }
-        .task(id: session.generation) { await refreshBadges() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await refreshBadges() } }
-        }
-        .onChange(of: router.tab == .notifications) { _, showing in
-            if !showing { Task { await refreshUnread() } }
-        }
-        .onChange(of: session.messageReadRevision) {
-            Task { await refreshUnreadMessages() }
         }
     }
 

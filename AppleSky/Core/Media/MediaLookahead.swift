@@ -165,9 +165,7 @@ final class MediaLookahead {
     func move(to index: Int, count: Int, lane: Int = 0, width: CGFloat, layout: MediaWindow.Layout,
               allowSensitive: Bool, scale: CGFloat, isLast: Bool, post: (Int) -> PostView) {
         let network = NetworkMonitor.shared
-        let power = ProcessInfo.processInfo
-        guard network.canPreloadImages, !power.isLowPowerModeEnabled,
-              power.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { stop(); return }
+        guard network.canPreloadImages else { stop(); return }
         let previous = anchors.updateValue(index, forKey: lane)
         let plan = MediaWindow.plan(after: index, count: count, backward: index < (previous ?? index),
                                     width: width, layout: layout, wifi: network.canPreloadVideo,

@@ -136,13 +136,25 @@ struct NavigationResume: Codable, Equatable {
 
     static let file = URL.cachesDirectory.appending(path: "navigation-v1.json")
 
+    // Routine scroll checkpoints must not make a frame wait on an atomic
+    // file replacement. Keep lifecycle saves and clears ordered with them.
+    private static let writes = DispatchQueue(label: "navigation-checkpoints", qos: .utility)
+
+    func checkpoint(to url: URL = file) {
+        Self.writes.async { write(to: url) }
+    }
+
     func save(to url: URL = file) {
+        Self.writes.sync { write(to: url) }
+    }
+
+    private func write(to url: URL) {
         guard let data = try? JSONEncoder().encode(self) else { return }
         try? data.write(to: url, options: [.atomic, .completeFileProtection])
     }
 
     static func load(viewer: String?, from url: URL = file) -> Self? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let data = writes.sync(execute: { try? Data(contentsOf: url) }) else { return nil }
         guard var saved = try? JSONDecoder().decode(Self.self, from: data),
               saved.viewer == viewer, saved.tab != .compose, saved.screens.count <= 12 else { return nil }
         if saved.tab == .messages {
@@ -156,5 +168,7 @@ struct NavigationResume: Codable, Equatable {
         return saved
     }
 
-    static func clear() { try? FileManager.default.removeItem(at: file) }
+    static func clear(at url: URL = file) {
+        writes.sync { try? FileManager.default.removeItem(at: url) }
+    }
 }

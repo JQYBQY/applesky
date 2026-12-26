@@ -232,7 +232,7 @@ final class VideoPlayback {
         // Always: `teardown()` pulls the observers when the view goes away, and the view can
         // come back with the same URL — without this the clock freezes while the video plays.
         addObservers()
-        if autoplay && !pausedByUser { play() }
+        if autoplay && !pausedByUser { play(enteringReel: reelCaptions != nil) }
         else { setMuted(preference.muted) }
     }
 
@@ -313,7 +313,7 @@ final class VideoPlayback {
                     } else {
                         let advance = self.playing && self.endBehavior == .advance
                         self.player.pause()
-                        VideoPlaybackManager.shared.releaseAudio(for: self.player)
+                        VideoPlaybackManager.shared.releaseAudio(for: self.player, handingOff: advance)
                         self.playing = false
                         self.replayFromStart()
                         if advance { self.completions += 1 }
@@ -392,8 +392,8 @@ final class VideoPlayback {
         if playing { player.playImmediately(atRate: speed) }
     }
 
-    func play() {
-        VideoPlaybackManager.shared.makeCurrent(player)
+    func play(enteringReel: Bool = false) {
+        VideoPlaybackManager.shared.makeCurrent(player, audibleReel: enteringReel && !preference.muted && !scrubbing)
         resumeAfterInterruption = false
         playing = true
         pausedByUser = false
@@ -572,7 +572,7 @@ final class VideoPlayback {
     /// Reels pane can retain the paused stream for a quick return.
     func unloadFlowVideo(reelScope: UUID? = nil) {
         guard let backingPlayer else { return }
-        teardown()
+        teardown(leavingReel: reelScope != nil)
         captionsTask?.cancel()
         captionsTask = nil
         // All active observers, frame output and audio have been detached.
@@ -592,7 +592,7 @@ final class VideoPlayback {
         captionsOn = false
     }
 
-    func teardown() {
+    func teardown(leavingReel: Bool = false) {
         savePosition()
         removeObservers()
         scrubbing = false
@@ -601,7 +601,7 @@ final class VideoPlayback {
         pendingSeek = nil
         shortClipReplayed = false
         detachFrameOutput()
-        if let backingPlayer { VideoPlaybackManager.shared.deactivate(backingPlayer) }
+        if let backingPlayer { VideoPlaybackManager.shared.deactivate(backingPlayer, leavingReel: leavingReel) }
     }
 }
 

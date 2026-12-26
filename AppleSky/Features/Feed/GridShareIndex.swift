@@ -36,6 +36,7 @@ struct GridShareIndex: Sendable {
 
 /// Only decode the fields needed to rank recipients; do not store message text or embeds.
 struct GridMessagePage: Decodable, Sendable {
+    static let limit = 100 // chat.bsky.convo.getMessages maximum
     struct Stamp: Decodable, Sendable {
         struct Sender: Decodable, Sendable { let did: String }
         let id: String
@@ -57,6 +58,7 @@ extension GridShareIndex {
         repeat {
             try Task.checkCancellation()
             let page = try await fetch(cursor)
+            try Task.checkCancellation()
             for stamp in page.messages where stamp.type == nil || stamp.type == "chat.bsky.convo.defs#messageView" {
                 index.add(peer: peer, sender: stamp.sender?.did, message: stamp.id,
                           at: stamp.sentAt.flatMap(parseISODate) ?? .distantPast)

@@ -1452,23 +1452,7 @@ struct ThreadGateSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Who can reply") {
-                    Toggle("Everybody", isOn: Binding(
-                        get: { gate.everybody },
-                        set: { on in
-                            gate.everybody = on
-                            if on { gate.mentioned = false; gate.following = false; gate.followers = false; gate.lists = [] }
-                        }))
-                    if !gate.everybody {
-                        Toggle("People I mention", isOn: $gate.mentioned)
-                        Toggle("People I follow", isOn: $gate.following)
-                        Toggle("My followers", isOn: $gate.followers)
-                        if gate.nobody {
-                            Label("Nobody new will be able to reply.", systemImage: "info.circle")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                ReplyGateOptions(gate: $gate, existingThread: true)
                 Section {
                     Toggle("Let others quote this post", isOn: Binding(
                         get: { !quotesDisabled }, set: { quotesDisabled = !$0 }))

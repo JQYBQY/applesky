@@ -42,19 +42,23 @@ struct FlowPaging: ScrollTargetBehavior {
 
 /// The center ID can cross the halfway mark several times during a single
 /// drag. Keep the outgoing surface and its audio intact until the snap ends.
-struct ReelSwipe {
+// The scroll binding reads the candidate. Views that only care whether a
+// swipe is in progress shouldn't update each time it crosses a page boundary.
+@Observable final class ReelSwipe {
     private(set) var moving = false
     private(set) var candidate: String?
 
-    mutating func begin() { moving = true }
+    func begin() { moving = true }
 
-    mutating func track(_ id: String?) {
-        if moving, let id { candidate = id }
+    func track(_ id: String?) {
+        if moving, let id, candidate != id { candidate = id }
     }
 
-    mutating func finish() -> String? {
-        defer { self = Self() }
-        return candidate
+    func finish() -> String? {
+        let result = candidate
+        candidate = nil
+        moving = false
+        return result
     }
 }
 
@@ -199,9 +203,6 @@ struct ImmersiveFeedPane: View {
             if scope == nil { swipe = ReelSwipe() }
         }
         .onDisappear { VideoWarmup.shared.setReelScope(nil) }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            VideoWarmup.shared.discardParkedReels()
-        }
         .task(id: ReelPreparation(scope: reelScope, moving: pagerMoving, url: next)) {
             // Wait out a fast swipe and let the new foreground player claim
             // its warmed item before recycling the previous reservation.
@@ -337,6 +338,7 @@ struct ImmersiveFeedPane: View {
         // marks rows read and starts translation work during the swipe.
         .scrollPosition(id: Binding<String?>(get: { swipe.candidate ?? currentId }, set: { id in
             if pagerMoving {
+                guard let id, swipe.candidate != id else { return }
                 swipe.track(id)
                 if isActive, let row = store.shownItem(id: id) {
                     VideoWarmup.shared.reelDestination = PostMedia.source(row.post.embed)?.playlistURL
@@ -961,14 +963,15 @@ final class OnePostImages {
 
     var zoomedURI: String?
     var fullscreenVideo = false
-    private var positions: [String: Int] = [:]
+    private let positions = PostLookup<String, Int>()
 
     func position(for uri: String?) -> Int {
         uri.flatMap { positions[$0] } ?? 0
     }
 
     func set(_ position: Int, for uri: String) {
-        positions[uri] = position
+        guard (positions.storage[uri] ?? 0) != position else { return }
+        positions[uri] = position == 0 ? nil : position
     }
 }
 

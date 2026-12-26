@@ -106,9 +106,15 @@ enum ForumVoteIndex {
         repeat {
             try Task.checkCancellation()
             let page = try await read(cursor)
-            for link in page.records where link.did != owner && link.collection == ForumDownvote.collection {
-                guard link.rkey > (latest[link.did]?.key ?? "") else { continue }
+            // Backlinks are unordered. Resolve newest first so a valid vote
+            // supersedes older links without fetching each past revision.
+            var attempted = Set<String>()
+            for link in page.records.sorted(by: { $0.rkey > $1.rkey }) {
+                guard link.did != owner, link.collection == ForumDownvote.collection,
+                      link.rkey > (latest[link.did]?.key ?? "") else { continue }
                 let uri = "at://\(link.did)/\(link.collection)/\(link.rkey)"
+                guard attempted.insert(uri).inserted else { continue }
+                try Task.checkCancellation()
                 guard let value = try await resolve(uri), let vote = ForumDownvote.Vote(uri, value),
                       vote.subject == root else { continue }
                 latest[link.did] = vote
@@ -116,7 +122,7 @@ enum ForumVoteIndex {
             cursor = page.cursor
             if let cursor, !seen.insert(cursor).inserted { throw URLError(.cannotParseResponse) }
         } while cursor != nil
-        return latest.values.filter(\.down).count
+        return latest.values.count(where: \.down)
     }
 
     static func fetch(_ root: String, excluding owner: String) async throws -> Int {

@@ -12,6 +12,29 @@ import Synchronization
 
 @MainActor
 struct FeedStoreTests {
+    @Test func tentativeReelIDsDoNotInvalidateMotionObservers() {
+        let swipe = ReelSwipe()
+        swipe.begin()
+        let changes = Mutex(0)
+        _ = withObservationTracking { swipe.moving } onChange: { changes.withLock { $0 += 1 } }
+        for index in 0..<10_000 { swipe.track(String(index)) }
+        #expect(changes.withLock { $0 } == 0)
+        #expect(swipe.finish() == "9999")
+        #expect(changes.withLock { $0 } == 1)
+    }
+
+    @Test func carouselObservationIsLimitedToTheDisplayedPost() {
+        let images = OnePostImages()
+        let changed = Mutex(false)
+        _ = withObservationTracking { images.position(for: "a") } onChange: { changed.withLock { $0 = true } }
+        images.set(1, for: "b")
+        images.set(0, for: "a")
+        #expect(!changed.withLock { $0 })
+        images.set(2, for: "a")
+        #expect(changed.withLock { $0 })
+        #expect(images.position(for: "a") == 2 && images.position(for: "b") == 1)
+    }
+
     @Test func deepContextStartsWithNearestVisibleParentsInReadingOrder() {
         let chain = (1...80).map { makeItem(String($0)).post }
         let window = ThreadContextWindow(chain, limit: ThreadContextWindow.batch) { $0.uri != "79" }

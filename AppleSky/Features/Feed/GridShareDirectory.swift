@@ -78,7 +78,7 @@ struct GridPeer: Identifiable, Sendable {
         repeat {
             try check()
             let page = try await session.withChatRetry { [cursor] t in
-                try await BskyAPI.listConvos(t, cursor: cursor, status: "accepted")
+                try await BskyAPI.listConvos(t, cursor: cursor, status: "accepted", kind: "direct")
             }
             try check()
             var jobs: [(GridPeer, String?)] = []
@@ -90,7 +90,7 @@ struct GridPeer: Identifiable, Sendable {
                 } else { jobs.append((peer, conversation.rev)) }
             }
             seedIfNeeded()
-            // Cap parallel reads. Count every page, not only the last 50 messages.
+            // Cap parallel reads while counting the complete history.
             for start in stride(from: 0, to: jobs.count, by: 3) {
                 try check()
                 let batch = jobs[start..<min(start + 3, jobs.count)]
@@ -141,7 +141,7 @@ struct GridPeer: Identifiable, Sendable {
         try Task.checkCancellation()
         guard session.generation == version, session.activeDid == owner else { throw CancellationError() }
         return try await session.withChatRetry { t in
-            try await t.get("chat.bsky.convo.getMessages", params: ["convoId": convo, "limit": "50", "cursor": cursor], as: GridMessagePage.self)
+            try await t.get("chat.bsky.convo.getMessages", params: ["convoId": convo, "limit": String(GridMessagePage.limit), "cursor": cursor], as: GridMessagePage.self)
         }
     }
 }

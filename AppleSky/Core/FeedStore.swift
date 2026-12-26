@@ -360,8 +360,7 @@ final class FeedStore {
 
     private func prefetchMedia(_ posts: [FeedViewPost]) {
         guard channel == .home, NetworkMonitor.shared.canPreloadImages,
-              !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
-              ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
+              !Task.isCancelled else { return }
         // Bound the speculative bitmap budget on wide layouts.
         let count = min(Self.mediaPrefetchCount, max(1, Int(10 * pow(220 / max(previewWidth, 220), 2))))
         for item in posts.prefix(count) {

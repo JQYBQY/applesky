@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 import UserNotifications
 
 @main
@@ -60,8 +61,12 @@ struct AppleSkyApp: App {
                 // Going to the background is the last dependable moment to refresh the
                 // session backup file — it's what a re-signed update installs restores from.
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { TranslationStore.shared.refreshLanguage() }
+                    if phase == .active {
+                        NetworkMonitor.shared.refreshPower()
+                        TranslationStore.shared.refreshLanguage()
+                    }
                     if phase == .background {
+                        VideoWarmup.shared.releaseInactivePlayers()
                         ReadingLog.shared.flush()
                         session.syncVault()
                         ActivityAlerts.shared.enteredBackground(session.active?.did)
@@ -70,6 +75,15 @@ struct AppleSkyApp: App {
                 // applesky:// and at:// links from other apps, and anything the system
                 // hands us that we know how to show natively.
                 .onOpenURL { router.open(url: $0) }
+                .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main)) { _ in
+                    NetworkMonitor.shared.refreshPower()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification).receive(on: DispatchQueue.main)) { _ in
+                    NetworkMonitor.shared.refreshPower()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification).receive(on: DispatchQueue.main)) { _ in
+                    VideoWarmup.shared.releaseInactivePlayers()
+                }
         }
         .backgroundTask(.appRefresh(ActivityAlerts.identifier)) { [session] in
             await ActivityAlerts.shared.refresh(session: session)

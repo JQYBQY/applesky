@@ -755,6 +755,22 @@ struct ForumBehaviorTests {
         }
     }
 
+    @Test func voteIndexHydratesNewestFirstWithFallbackForDeletedRecords() async throws {
+        let root = topic()
+        let down = try #require(try ForumDownvote.writes(post: root, owner: viewer, liked: nil, keys: [], choice: .down, now: now).first?["value"])
+        let newest = "3lwcmto4tck2z"
+        let keys = Array("abcdefghijklmnopqrstuvwxy").map { "3lwcmto4tck2" + String($0) } + [newest, newest]
+        var requests = [String]()
+        let count = try await ForumVoteIndex.count(root.uri, excluding: viewer) { _ in
+            .init(records: keys.map { .init(did: "did:plc:a", collection: ForumDownvote.collection, rkey: $0) }, cursor: nil)
+        } resolve: { uri in
+            requests.append(String(uri.suffix(13)))
+            return uri.hasSuffix(newest) ? nil : down
+        }
+        #expect(count == 1)
+        #expect(requests == [newest, "3lwcmto4tck2y"])
+    }
+
     @Test func forumIndexChecksDirectionSubjectAndLatestPerAccount() async throws {
         let root = topic()
         let type = ForumDownvote.collection

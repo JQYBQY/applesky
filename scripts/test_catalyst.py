@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from statistics import median
+from time import perf_counter
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +68,7 @@ def main(folder, repeat, test_args):
     for path in (frameworks, libraries, "@executable_path"):
         compiler.extend(["-Xlinker", "-rpath", "-Xlinker", path])
 
+    started = perf_counter()
     subprocess.run(compiler + [
         "-enable-testing", "-emit-library", "-emit-module", "-module-name", "AppleSky",
         "-emit-module-path", "AppleSky.swiftmodule", "-o", "libAppleSky.dylib",
@@ -78,15 +81,21 @@ def main(folder, repeat, test_args):
         "-o", "Check", "Runner.swift", *sorted((ROOT / "AppleSkyTests").rglob("*.swift")),
     ], cwd=folder, check=True)
 
+    build_time = perf_counter() - started
+    durations = []
     for run in range(1, repeat + 1):
         if repeat > 1:
             print(f"Test pass {run}/{repeat}", flush=True)
         home = folder / f"Home-{run}"
         (home / "Library/Application Support").mkdir(parents=True)
         env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home))
+        started = perf_counter()
         result = subprocess.run(["./Check", "--no-parallel", *test_args], cwd=folder, env=env)
         if result.returncode:
             return result.returncode
+        durations.append(perf_counter() - started)
+    print(f"Compile and link {build_time:.2f}s, {repeat} isolated test runs, "
+          f"median {median(durations):.2f}s, slowest {max(durations):.2f}s")
     return 0
 
 

@@ -727,7 +727,7 @@ private struct ForumPane: View {
 
     var body: some View {
         let rows = filtered
-        let voteRoots = embedded && active ? rows.map(\.id).sorted() : []
+        let voteRoots = embedded && active ? rows.map(\.id) : []
         VStack(spacing: 0) {
             header
             List {
@@ -807,7 +807,7 @@ private struct ForumPane: View {
             }
         }
         .environment(\.feedPlaybackActive, active && !communitiesOpen)
-        .task(id: voteRoots) {
+        .task(id: Set(voteRoots)) {
             guard !voteRoots.isEmpty else { return }
             do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
             await ballot.refresh(voteRoots, watch: watch, session: session)

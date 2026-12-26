@@ -131,7 +131,7 @@ struct VideoGestureTests {
             try? FileManager.default.removeItem(at: next)
             try? FileManager.default.removeItem(at: other)
         }
-        let pool = VideoWarmup(expiry: .milliseconds(25), canPreload: { true })
+        let pool = VideoWarmup(expiry: .milliseconds(25), canPreload: { true }, powerAllowsPreloading: { true })
         pool.preparePreview(next, resolution: CGSize(width: 320, height: 180))
         #expect(pool.hasPlayer(for: next, asPreview: true))
         pool.prepareNextReel(next)
@@ -152,7 +152,7 @@ struct VideoGestureTests {
     }
 
     @Test func reelSwipeOnlyPublishesTheFinalPosition() {
-        var drag = ReelSwipe()
+        let drag = ReelSwipe()
         drag.begin()
         for id in ["next", "start", "previous", "start"] { drag.track(id) }
         drag.track(nil)
@@ -188,6 +188,7 @@ struct VideoGestureTests {
         video.load(url: url, autoplay: true, reelCaptions: true)
         #expect(video.player === player && video.player.currentItem === item)
         #expect(video.playing && VideoPlaybackManager.shared.isCurrent(player))
+        video.pause()
         video.unloadFlowVideo(reelScope: scope)
         pool.setReelScope(UUID())
         #expect(player.currentItem == nil)
@@ -199,7 +200,7 @@ struct VideoGestureTests {
         let a = try silentClip(), b = try silentClip(), c = try silentClip()
         defer { for url in [a, b, c] { try? FileManager.default.removeItem(at: url) } }
         let scope = UUID()
-        let pool = VideoWarmup(expiry: .milliseconds(80), canPreload: { true })
+        let pool = VideoWarmup(expiry: .milliseconds(80), canPreload: { true }, powerAllowsPreloading: { true })
         pool.setReelScope(scope)
         for destination in [a, c] {
             pool.parkReel(AVPlayer(url: a), url: a, scope: scope, position: 3.25)
@@ -217,6 +218,44 @@ struct VideoGestureTests {
             try await Task.sleep(for: .milliseconds(180))
             #expect(!pool.hasPlayer(for: b) && outgoing.currentItem == nil)
         }
+    }
+
+    @MainActor @Test func reversalWithoutSpeculativeStreamPreservesOldestDestination() throws {
+        let a = try silentClip(), b = try silentClip(), c = try silentClip()
+        defer { for url in [a, b, c] { try? FileManager.default.removeItem(at: url) } }
+        let pool = VideoWarmup(canPreload: { false }, powerAllowsPreloading: { true })
+        let scope = UUID()
+        pool.setReelScope(scope)
+        let incoming = AVPlayer(url: a)
+        pool.parkReel(incoming, url: a, scope: scope, position: 1)
+        pool.parkReel(AVPlayer(url: b), url: b, scope: scope, position: 2)
+        pool.reelDestination = a
+        pool.parkReel(AVPlayer(url: c), url: c, scope: scope, position: 3)
+        #expect(pool.takeParkedReel(for: a)?.player === incoming)
+        #expect(pool.reelDestination == nil)
+        #expect(!pool.hasPlayer(for: b))
+        #expect(pool.hasPlayer(for: c))
+        pool.setReelScope(nil)
+    }
+
+    @MainActor @Test func pressureDropsReservationsWithoutTouchingForegroundPlayback() throws {
+        let a = try silentClip(), b = try silentClip(), c = try silentClip()
+        defer { for url in [a, b, c] { try? FileManager.default.removeItem(at: url) } }
+        let pool = VideoWarmup(canPreload: { true }, powerAllowsPreloading: { true })
+        let scope = UUID()
+        pool.setReelScope(scope)
+        pool.prepareNextReel(a)
+        let foreground = try #require(pool.takePlayer(for: a))
+        let original = try #require(foreground.currentItem)
+        let parked = AVPlayer(url: b)
+        pool.parkReel(parked, url: b, scope: scope, position: 1)
+        pool.prepareNextReel(c)
+        pool.releaseInactivePlayers()
+        #expect(foreground.currentItem === original)
+        #expect(parked.currentItem == nil)
+        #expect(!pool.hasPlayer(for: b) && !pool.hasPlayer(for: c))
+        pool.prepareNextReel(c)
+        #expect(pool.takePlayer(for: c) != nil)
     }
 
     private func silentClip() throws -> URL {
@@ -249,7 +288,7 @@ struct VideoGestureTests {
         let manager = VideoPlaybackManager.shared
         #expect(manager.previewAsset(for: url) == nil)
         #expect(manager.makeItem(for: url).asset === item.asset)
-        let pool = VideoWarmup(canPreload: { true })
+        let pool = VideoWarmup(canPreload: { true }, powerAllowsPreloading: { true })
         pool.preparePreview(url, resolution: source.resolution)
         #expect(!pool.hasPlayer(for: url))
         manager.resumeIfVisible(player)
@@ -537,6 +576,89 @@ struct VideoGestureTests {
         video.setMuted(true)
         video.setMuted(false)
         #expect(activations == 3)
+    }
+
+    @MainActor @Test func loadingAudibleReelsKeepsAudioUntilMute() throws {
+        let url = try silentClip()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preference = VideoMute(defaults: defaults)
+        var events = [String]()
+        func page() -> VideoPlayback {
+            VideoPlayback(preference: preference, activateAudio: { events.append("on") },
+                          deactivateAudio: { events.append("off") })
+        }
+        let first = page(), second = page(), third = page()
+        defer { first.teardown(); second.teardown(); third.teardown() }
+        first.load(url: url, autoplay: true, reelCaptions: true)
+        second.load(url: url, autoplay: true, reelCaptions: true)
+        first.unloadFlowVideo()
+        second.unloadFlowVideo(reelScope: UUID())
+        third.load(url: url, autoplay: true, reelCaptions: true)
+        #expect(events == ["on"])
+        #expect(!third.player.isMuted)
+        third.toggleMuted()
+        #expect(events == ["on", "off"])
+    }
+
+    @MainActor @Test func reelAudioSurvivesEitherPageOrderAndReleasesOnExit() async throws {
+        let manager = VideoPlaybackManager()
+        var transitions = [String]()
+        func start(_ player: AVPlayer) throws {
+            manager.makeCurrent(player, audibleReel: true)
+            try manager.acquireAudio(for: player, activate: { transitions.append("on") },
+                                     deactivate: { transitions.append("off") })
+        }
+        let first = AVPlayer(), second = AVPlayer()
+        try start(first)
+        for index in 0..<100 {
+            let old = index.isMultiple(of: 2) ? first : second
+            let next = index.isMultiple(of: 2) ? second : first
+            if index.isMultiple(of: 2) { manager.deactivate(old, leavingReel: true) }
+            if index == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            try start(next)
+            manager.deactivate(old, leavingReel: true)
+            #expect(manager.isCurrent(next) && old.isMuted)
+        }
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(transitions == ["on"])
+        manager.deactivate(first, leavingReel: true)
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(transitions == ["on", "off"])
+        try start(second)
+        manager.deactivate(second, leavingReel: true)
+        manager.makeCurrent(first) // muted destination
+        #expect(transitions == ["on", "off", "on", "off"])
+        manager.deactivate(first)
+    }
+
+    @MainActor @Test func automaticReelAdvanceCanTransferAudioBeforeTimeout() async throws {
+        let url = try silentClip()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preference = VideoMute(defaults: defaults)
+        var events = [String]()
+        func page() -> VideoPlayback {
+            VideoPlayback(preference: preference, activateAudio: { events.append("on") },
+                          deactivateAudio: { events.append("off") })
+        }
+        let first = page(), second = page()
+        defer { first.teardown(); second.teardown() }
+        first.endBehavior = .advance
+        first.load(url: url, autoplay: true, reelCaptions: true)
+        let item = try #require(first.player.currentItem)
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+        for _ in 0..<100 where first.completions == 0 { await Task.yield() }
+        #expect(first.completions == 1)
+        second.load(url: url, autoplay: true, reelCaptions: true)
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(events == ["on"])
+        second.pause()
+        #expect(events == ["on", "off"])
     }
 
     @MainActor @Test func audiblePlaybackReleasesAudioOnMutePauseAndExit() throws {

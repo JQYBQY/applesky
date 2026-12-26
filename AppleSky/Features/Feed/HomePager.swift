@@ -61,9 +61,8 @@ struct HomePager: View {
     private var canPrimeReels: Bool {
         guard !openedReels, current == .feed, router.tab == .home, router.homePath.isEmpty,
               scenePhase == .active, store?.isCurrentViewer == true, settings.onePostHasOwnFeeds,
-              !settings.textOnly, NetworkMonitor.shared.canPreloadImages else { return false }
-        let power = ProcessInfo.processInfo
-        return !power.isLowPowerModeEnabled && power.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+              !settings.textOnly else { return false }
+        return NetworkMonitor.shared.canPreloadImages
     }
 
     var body: some View {
