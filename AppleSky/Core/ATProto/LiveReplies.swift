@@ -73,10 +73,16 @@ final class LiveReplies {
                     post.replyCount = (post.replyCount ?? 0) + 1
                 }
             } else {
-                guard let (index, child) = children.enumerated().lazy.compactMap({ i, child in
-                    visit(child).map { (i, $0) }
-                }).first else { return nil }
-                children[index] = child
+                // Lazy compactMap.first can evaluate the winning subtree twice
+                // at every level. Visit each branch once, copying only the path.
+                var found = false
+                for index in children.indices {
+                    guard let child = visit(children[index]) else { continue }
+                    children[index] = child
+                    found = true
+                    break
+                }
+                guard found else { return nil }
             }
             let copy = ThreadView()
             copy.type = node.type

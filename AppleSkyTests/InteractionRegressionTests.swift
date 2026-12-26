@@ -6,6 +6,41 @@ import Testing
 
 @MainActor
 struct InteractionRegressionTests {
+    @Test func deepReplyChangesOnlyItsParentPath() throws {
+        let author = ProfileViewBasic(did: "did:plc:alice", handle: "alice.test")
+        func node(_ id: String) -> ThreadView {
+            let result = ThreadView()
+            result.post = PostView(uri: id, cid: id, author: author)
+            return result
+        }
+        let target = node("target")
+        let sibling = node("sibling")
+        var tree = target
+        for depth in 0..<16 {
+            let ancestor = node("level-\(depth)")
+            ancestor.replies = [node("other-\(depth)"), tree]
+            tree = ancestor
+        }
+        let root = node("root")
+        root.replies = [tree, sibling]
+        let record = PostRecord(reply: ReplyRef(root: .init(uri: "root", cid: "root"),
+                                                parent: .init(uri: "target", cid: "target")))
+        let reply = PostView(uri: "new", cid: "new", author: author, record: record)
+        let changed = LiveReplies.inserting(reply, into: root)
+        #expect(changed.replies?.last === sibling)
+        var updated = try #require(changed.replies?.first)
+        for _ in 0..<16 {
+            #expect(updated.replies?.first === tree.replies?.first)
+            tree = try #require(tree.replies?.last)
+            updated = try #require(updated.replies?.last)
+        }
+        #expect(target.replies == nil)
+        #expect(updated.post?.replyCount == 1)
+        #expect(updated.replies?.first?.post?.uri == reply.uri)
+        #expect(LiveReplies.inserting(reply, into: changed) === changed)
+        #expect(LiveReplies.inserting(reply, into: sibling) === sibling)
+    }
+
     @Test func forumBatchPreservesPinsAndDiscardsStaleActivity() throws {
         let name = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -1223,8 +1258,10 @@ struct NotificationAndTrendTests {
 
     #if !targetEnvironment(macCatalyst)
     // The headless Catalyst runner has no application or window scene.
-    @Test func scrollingMenuAttachesToItsHostingControllersViewHierarchy() throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    @MainActor @Test func scrollingMenuAttachesToItsHostingControllersViewHierarchy() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         let owner = UIViewController()
         let page = UIViewController()
         window.rootViewController = owner
