@@ -151,6 +151,36 @@ struct VideoGestureTests {
         #expect(!pool.hasPlayer(for: other))
     }
 
+    @Test func reelPlaybackStartsDuringTheSnapWithoutCommittingTentativeIDs() {
+        let swipe = ReelSwipe()
+        swipe.begin()
+        swipe.track("next")
+        #expect(swipe.playbackID == nil)
+        swipe.track("original")
+        swipe.settle()
+        #expect(swipe.playbackID == "original")
+        swipe.track("previous")
+        #expect(swipe.playbackID == "previous" && swipe.moving)
+        #expect(swipe.finish() == "previous")
+        #expect(swipe.playbackID == nil && !swipe.moving)
+    }
+
+    @MainActor @Test func preparingTheFollowingPreviewKeepsTheIncomingOne() throws {
+        let a = try silentClip(), b = try silentClip(), c = try silentClip()
+        defer { for url in [a, b, c] { try? FileManager.default.removeItem(at: url) } }
+        let pool = VideoWarmup(canPreload: { true }, powerAllowsPreloading: { true })
+        pool.preparePreview(a, resolution: .zero)
+        pool.preparePreview(b, resolution: .zero)
+        #expect(pool.hasPlayer(for: a, asPreview: true))
+        pool.prepareNextReel(b)
+        pool.preparePreview(c, resolution: .zero)
+        #expect(!pool.hasPlayer(for: a))
+        #expect(pool.hasPlayer(for: c, asPreview: true))
+        let warm = try #require(pool.takePlayer(for: b))
+        #expect(warm.isMuted && warm.rate == 0)
+        #expect(warm.currentItem?.preferredForwardBufferDuration == 0)
+    }
+
     @Test func reelSwipeOnlyPublishesTheFinalPosition() {
         let drag = ReelSwipe()
         drag.begin()

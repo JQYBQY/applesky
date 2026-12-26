@@ -170,6 +170,36 @@ struct FeedStoreTests {
         #expect(cellular.pictures.allSatisfy { $0.width == 304 })
     }
 
+    @Test func pagePreviewBudgetCountsDistinctAllowedMediaInsteadOfText() {
+        var rows = (0..<24).map { makeItem(String($0)) }
+        for i in 10..<24 {
+            let key = i == 12 ? 11 : i
+            var post = rows[i].post
+            post.embed = EmbedView(images: [EmbedImageView(thumb: "https://test.example/\(key)")])
+            if i == 10 { post.labels = [ATLabel(val: "graphic-media")] }
+            rows[i] = FeedViewPost(post: post)
+        }
+        let previews = FeedStore.pagePreviews(rows, width: 390, allowSensitive: false)
+        #expect(previews.map(\.lastPathComponent) == ["11", "13", "14"])
+        #expect(FeedStore.pagePreviews(rows, width: 180, allowSensitive: true).count == 10)
+    }
+
+    @Test func homePreloadsPastTextRowsAndKeepsTheNearestAvatars() {
+        let author = ProfileViewBasic(did: "a", handle: "a.test", avatar: "https://test.example/face")
+        var rows = (0..<21).map { makeItem(String($0)).post }
+        rows[1] = makeItem("1", author: author).post
+        rows[2] = makeItem("2", author: author).post
+        rows[2].author.viewer = ViewerState(muted: true)
+        rows[2].author.avatar = "https://test.example/muted"
+        rows[12].embed = EmbedView(images: [EmbedImageView(thumb: "https://test.example/near")])
+        rows[20].embed = EmbedView(images: [EmbedImageView(thumb: "https://test.example/far")])
+        let window = MediaWindow.plan(after: 0, count: rows.count, backward: false,
+                                      width: 182, layout: .cards, wifi: true,
+                                      allowSensitive: false) { rows[$0] }
+        #expect(window.pictures.map(\.url.lastPathComponent) == ["near", "face"])
+        #expect(window.pictures.map(\.width) == [182, 44])
+    }
+
     @Test func mediaWindowHandlesGalleriesAndUnplayableRows() {
         var gallery = makeItem("gallery").post
         gallery.embed = EmbedView(items: [EmbedGalleryImageView(thumbnail: "https://test.example/a"),

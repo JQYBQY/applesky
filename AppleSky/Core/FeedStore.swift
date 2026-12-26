@@ -245,6 +245,7 @@ final class FeedStore {
         do {
             let page = try await loadPage(gen)
             guard gen == generation else { return }
+            if !settings.textOnly { prefetchMedia(page) }
             let sameMix = itemsMix == mixSignature
             if keepingLoaded || pageInterrupted, sameMix, !items.isEmpty {
                 items = mergedItems(page)
@@ -255,7 +256,6 @@ final class FeedStore {
             if !Notebook.shared.data.boards.isEmpty { Notebook.shared.collect(page.map(\.post), for: viewerDid) }
             InteractionStore.shared.reconcile(with: page.lazy.map(\.post))
             TranslationStore.shared.prefetch(page.lazy.map(\.post), allowSensitive: settings.nsfw != .sfw)
-            if !settings.textOnly { prefetchMedia(page) }
         } catch {
             guard gen == generation else { return }
             // resetPaging cleared the deduplication set, but the old page is
@@ -299,6 +299,7 @@ final class FeedStore {
         do {
             let page = try await loadPage(gen)
             guard gen == generation else { return }
+            if !settings.textOnly { prefetchMedia(page) }
             appendPage(page)
             if !Notebook.shared.data.boards.isEmpty { Notebook.shared.collect(page.map(\.post), for: viewerDid) }
             if page.isEmpty && !pageInterrupted {
@@ -309,7 +310,6 @@ final class FeedStore {
                 emptyRetryCount = 0
                 InteractionStore.shared.reconcile(with: page.lazy.map(\.post))
                 TranslationStore.shared.prefetch(page.lazy.map(\.post), allowSensitive: settings.nsfw != .sfw)
-                if !settings.textOnly { prefetchMedia(page) }
             }
             error = nil
         } catch {
@@ -361,13 +361,25 @@ final class FeedStore {
     private func prefetchMedia(_ posts: [FeedViewPost]) {
         guard channel == .home, NetworkMonitor.shared.canPreloadImages,
               !Task.isCancelled else { return }
-        // Bound the speculative bitmap budget on wide layouts.
-        let count = min(Self.mediaPrefetchCount, max(1, Int(10 * pow(220 / max(previewWidth, 220), 2))))
-        for item in posts.prefix(count) {
-            guard let preview = PostMedia.source(item.post.embed)?.previewURL,
-                  MediaWindow.eligible(item.post, allowSensitive: settings.nsfw == .nsfw) else { continue }
-            ImageLoader.shared.prefetch(preview, targetWidth: previewWidth)
+        for url in Self.pagePreviews(posts, width: previewWidth, allowSensitive: settings.nsfw == .nsfw) {
+            ImageLoader.shared.prefetch(url, targetWidth: previewWidth)
         }
+    }
+
+    // Charge only distinct, eligible previews against the decode budget.
+    // A text-heavy page should still start its first photos before layout.
+    static func pagePreviews(_ posts: [FeedViewPost], width: CGFloat, allowSensitive: Bool) -> [URL] {
+        let ratio = 220.0 / Double(max(width, 220))
+        let budget = max(1, Int(Double(mediaPrefetchCount) * ratio * ratio))
+        var urls: [URL] = []
+        for item in posts.prefix(22) {
+            guard let preview = PostMedia.source(item.post.embed)?.previewURL,
+                  MediaWindow.eligible(item.post, allowSensitive: allowSensitive),
+                  !urls.contains(preview) else { continue }
+            urls.append(preview)
+            if urls.count == budget { break }
+        }
+        return urls
     }
 
     private func resetPaging() {

@@ -41,14 +41,18 @@ struct FlowPaging: ScrollTargetBehavior {
 }
 
 /// The center ID can cross the halfway mark several times during a single
-/// drag. Keep the outgoing surface and its audio intact until the snap ends.
+/// drag. Switch playback during the snap, but publish navigation only on idle.
 // The scroll binding reads the candidate. Views that only care whether a
 // swipe is in progress shouldn't update each time it crosses a page boundary.
 @Observable final class ReelSwipe {
     private(set) var moving = false
     private(set) var candidate: String?
 
+    private var settling = false
+    var playbackID: String? { settling ? candidate : nil }
+
     func begin() { moving = true }
+    func settle() { settling = moving }
 
     func track(_ id: String?) {
         if moving, let id, candidate != id { candidate = id }
@@ -57,6 +61,7 @@ struct FlowPaging: ScrollTargetBehavior {
     func finish() -> String? {
         let result = candidate
         candidate = nil
+        settling = false
         moving = false
         return result
     }
@@ -204,10 +209,9 @@ struct ImmersiveFeedPane: View {
         }
         .onDisappear { VideoWarmup.shared.setReelScope(nil) }
         .task(id: ReelPreparation(scope: reelScope, moving: pagerMoving, url: next)) {
-            // Wait out a fast swipe and let the new foreground player claim
-            // its warmed item before recycling the previous reservation.
+            // Let the incoming view claim its reservation in this update.
             guard !pagerMoving else { return }
-            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            await Task.yield()
             guard !Task.isCancelled, !pagerMoving else { return }
             VideoWarmup.shared.prepareNextReel(next)
         }
@@ -294,7 +298,8 @@ struct ImmersiveFeedPane: View {
     private func pager(bottomInset: CGFloat, topInset: CGFloat, compactMediaHeight: CGFloat) -> some View {
         let pageItems = items
         let mixing = settings.isMixingFeeds(for: .onePost)
-        let selectedID = currentId ?? pageItems.first?.id
+        let incoming = swipe.playbackID.flatMap { store.positions.byID[$0] == nil ? nil : $0 }
+        let selectedID = incoming ?? currentId ?? pageItems.first?.id
         let scope = store.packingScope
         return ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
@@ -350,8 +355,9 @@ struct ImmersiveFeedPane: View {
         .onScrollPhaseChange { _, phase in
             if phase == .idle {
                 if let id = swipe.finish(), store.positions.byID[id] != nil { currentId = id }
-            } else if !pagerMoving, isActive {
-                swipe.begin()
+            } else if isActive {
+                if !pagerMoving { swipe.begin() }
+                if phase == .decelerating || phase == .animating { swipe.settle() }
             }
         }
         // Reading comments, not paging: the post above them stays put.

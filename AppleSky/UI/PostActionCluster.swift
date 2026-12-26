@@ -56,6 +56,13 @@ struct PostMoreMenu<Actions: View>: View {
     }
 }
 
+extension PostView {
+    var visibleBookmarkCount: Int? {
+        guard let bookmarkCount, bookmarkCount > 0 else { return nil }
+        return bookmarkCount
+    }
+}
+
 /// Bound the glyph itself, including wide symbols such as Repost and the custom Share asset.
 /// Only the number compresses when the available width is tight.
 struct InlineActionLabel: View {
@@ -242,8 +249,7 @@ struct PostActionCluster: View {
     private var bookmarkItem: some View {
         let isSaved = boards.membership.contains(post.uri)
         return item(isSaved ? "bookmark.fill" : "bookmark",
-             count: post.bookmarkCount,
-             showZero: true,
+             count: post.visibleBookmarkCount,
              tint: isSaved ? Color.accentColor : nil,
              label: isSaved ? "Saved to board" : "Save to board") {
             guard signedIn else { return }
@@ -299,10 +305,10 @@ struct PostActionCluster: View {
         return AnyShapeStyle(.primary)
     }
 
-    private func item(_ system: String, count: Int? = nil, showZero: Bool = false, tint: Color? = nil,
+    private func item(_ system: String, count: Int? = nil, tint: Color? = nil,
                       label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            itemLabel(system, count: count, showZero: showZero)
+            itemLabel(system, count: count)
         }
         .buttonStyle(.plain)
         .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? restingStyle)
@@ -311,8 +317,8 @@ struct PostActionCluster: View {
     }
 
     @ViewBuilder
-    private func itemLabel(_ system: String, count: Int?, showZero: Bool = false) -> some View {
-        let visibleCount = count == 0 && !showZero && !pills ? nil : count
+    private func itemLabel(_ system: String, count: Int?) -> some View {
+        let visibleCount = count == 0 && !pills ? nil : count
         if browserDock {
             BrowserActionLabel(system: system, count: visibleCount)
         } else if pills {

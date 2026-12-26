@@ -1,6 +1,38 @@
 import AVFoundation
 import Foundation
 
+/// Ask AVFoundation to fill the playback pipeline while the player stays
+/// paused and silent. A reservation can be claimed before readiness arrives.
+@MainActor
+final class VideoPreroll {
+    private weak var player: AVPlayer?
+    private var observation: NSKeyValueObservation?
+    private var started = false
+
+    func prepare(_ next: AVPlayer) {
+        guard player !== next else { return }
+        cancel()
+        guard let item = next.currentItem else { return }
+        player = next
+        observation = next.observe(\.status, options: [.initial, .new]) { [weak self, weak item] _, _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, !started, let player, let item, player.currentItem === item,
+                      player.status == .readyToPlay, player.rate == 0, player.isMuted else { return }
+                observation = nil
+                started = true
+                player.preroll(atRate: 1) { _ in }
+            }
+        }
+    }
+
+    func cancel() {
+        observation = nil
+        if started { player?.cancelPendingPrerolls() }
+        started = false
+        player = nil
+    }
+}
+
 /// Prepare a small number of player items without playing offscreen video.
 /// The visible cell takes ownership of starting and stopping playback.
 @MainActor
@@ -18,7 +50,10 @@ final class VideoWarmup {
     private var entries: [URL: Entry] = [:]
     private let maxEntries = 2
 
-    private var nextReel: URL?
+    private let reelPreroll = VideoPreroll()
+    private var nextReel: URL? {
+        willSet { if newValue != nextReel { reelPreroll.cancel() } }
+    }
     private var reelScope: UUID?
     var reelDestination: URL?
 
@@ -99,23 +134,30 @@ final class VideoWarmup {
     /// A post opened deliberately can still use the other slot.
     func prepareNextReel(_ url: URL?) {
         guard nextReel != url else { return }
-        if let previous = nextReel, let old = entries.removeValue(forKey: previous) {
+        let previous = nextReel
+        nextReel = nil
+        if let previous, let old = entries.removeValue(forKey: previous) {
             old.player.replaceCurrentItem(with: nil)
         }
-        nextReel = nil
         guard let url, canPreload() else { return }
         // Promote an existing preview too, so scrolling another grid cannot
         // evict the stream immediately ahead of the viewer.
         warm(url)
-        if entries[url] != nil { nextReel = url }
+        guard let entry = entries[url] else { return }
+        nextReel = url
+        if !entry.parked {
+            entry.player.currentItem?.preferredForwardBufferDuration = 2
+            reelPreroll.prepare(entry.player)
+        }
     }
 
-    /// Reserve at most one slot for scrolling previews. Never evict a
-    /// deliberate navigation or a Reel to make room for a speculative card.
+    /// A just-mounted card can still be waiting for its first visibility
+    /// callback. Keep its preview until both slots are full.
     func preparePreview(_ url: URL, resolution: CGSize) {
         guard canPreload(), entries[url] == nil, tappedAsset?.url != url,
               VideoPlaybackManager.shared.previewAsset(for: url, includingParked: true) == nil else { return }
-        if let old = entries.first(where: { $0.value.preview }) {
+        if entries.count >= maxEntries,
+           let old = entries.filter({ $0.value.preview }).min(by: { $0.value.warmedAt < $1.value.warmedAt }) {
             entries.removeValue(forKey: old.key)
             old.value.player.replaceCurrentItem(with: nil)
         }

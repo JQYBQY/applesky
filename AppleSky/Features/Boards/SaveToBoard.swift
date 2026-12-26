@@ -13,7 +13,7 @@ struct SaveToBoardButton: View {
     @State private var showingSheet = false
     @State private var quickSaved = false
 
-    private var bookmarkCount: Int? { compact ? nil : post.bookmarkCount }
+    private var bookmarkCount: Int? { compact ? nil : post.visibleBookmarkCount }
     private var isSaved: Bool { boards.membership.contains(post.uri) }
 
     var body: some View {

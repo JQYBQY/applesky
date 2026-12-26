@@ -110,7 +110,7 @@ final class VideoPlaybackManager {
         feedPlayers.removeAll { $0.player == nil || $0.player === player }
         feedPlayers.append(Preview(player: player, url: url))
         player.isMuted = true
-        if exclusive == nil { player.play() }
+        if exclusive == nil { player.playImmediately(atRate: 1) }
     }
 
     func resumeIfVisible(_ player: AVPlayer) {
@@ -222,7 +222,7 @@ struct FeedVideoView: View {
             FeedPoster(thumb: item.thumbURL, width: width, hasPlayer: preview.player != nil, frameReady: preview.frameReady)
             FeedPlayBadge(indicator: preview.indicator)
         }
-        .onScrollVisibilityChange(threshold: 0.25) { preview.setVisible($0) }
+        .onScrollVisibilityChange(threshold: 0.01) { preview.setVisible($0) }
         .onChange(of: source, initial: true) { _, source in preview.configure(source) }
         .onDisappear { preview.stop() }
         .allowsHitTesting(false)
@@ -304,7 +304,8 @@ final class FeedVideoPreview {
             return
         }
         pending = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(source.profile ? 160 : 100)) } catch { return }
+            // Coalesce a fleeting appearance without delaying a cold preview.
+            await Task.yield()
             guard !Task.isCancelled, let self, visible, let current = self.source else { return }
             pending = nil
             start(current.url, resolution: current.resolution)

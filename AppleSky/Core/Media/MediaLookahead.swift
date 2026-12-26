@@ -39,7 +39,7 @@ struct MediaWindow {
             switch self {
             case .reels: wifi ? 2 : 3
             case .forum: wifi ? 8 : 4
-            case .cards, .photos, .profile: wifi ? 10 : 5
+            case .cards, .photos, .profile: wifi ? 18 : 10
             }
         }
     }
@@ -71,12 +71,19 @@ struct MediaWindow {
         var result = Self()
         guard width > 0, (0..<count).contains(index) else { return result }
         let limit = layout.lead(wifi: wifi)
+        // Scan past text-only stretches without increasing the bitmap budget.
         let budget = wifi ? 10 : 5
+        var avatars: [Picture] = []
         for step in 1...limit {
             let i = backward ? index - step : index + step
             guard i >= 0, i < count, result.pictures.count < budget else { break }
             let row = post(i)
             guard eligible(row, allowSensitive: allowSensitive) else { continue }
+            if layout == .cards || layout == .photos, step <= (wifi ? 5 : 2),
+               let raw = row.author.avatar, let url = parse(raw), url.scheme == "https" {
+                // Card avatars share the smallest decode bucket (under 64 points).
+                avatars.append(Picture(url: url, width: 44))
+            }
             guard let source = PostMedia.source(row.embed) else {
                 if let quote = row.embed?.quotedRecord, !quote.isDetached, !quote.isBlocked, !quote.isNotFound,
                    allowSensitive || !ContentLabels.isNsfw(quote),
@@ -111,6 +118,7 @@ struct MediaWindow {
                 result.pictures.append(Picture(url: full, width: width * 2))
             }
         }
+        result.pictures.insert(contentsOf: avatars, at: min(3, result.pictures.count))
         return result
     }
 }
@@ -170,10 +178,10 @@ final class MediaLookahead {
         let plan = MediaWindow.plan(after: index, count: count, backward: index < (previous ?? index),
                                     width: width, layout: layout, wifi: network.canPreloadVideo,
                                     allowSensitive: allowSensitive, parse: urls.resolve, post: post)
-        // Allow a newly visible row one step to join the pending decode.
-        // If the user flings past it, release our interest in the request.
+        // LazyVStack can mount several rows in one turn. Let their image
+        // views join work from the previous window before dropping it.
         let old = windows.updateValue(plan, forKey: lane)
-        handoff[lane] = previous.map { abs($0 - index) == 1 } == true ? old?.pictures : nil
+        handoff[lane] = previous.map { abs($0 - index) <= 3 } == true ? old?.pictures : nil
         // Reconcile only after every column has its new window. Otherwise
         // we can start work for stale rows and cancel it in this same turn.
         guard isLast else { return }
@@ -204,7 +212,7 @@ final class MediaLookahead {
     }
 
     private func pump() {
-        while running.count < 3, let picture = pending.popLast() {
+        while running.count < 4, let picture = pending.popLast() {
             if ImageLoader.shared.cached(picture.url, targetWidth: picture.width)?.exact == true {
                 completed.insert(picture)
                 continue
@@ -226,7 +234,7 @@ final class MediaLookahead {
         clip = next
         guard let next else { return }
         preparation = Task {
-            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            await Task.yield()
             guard !Task.isCancelled, NetworkMonitor.shared.canPreloadVideo else { return }
             let limit = PreviewResolution.maximum(width: next.width, scale: scale, aspect: next.aspect)
             VideoWarmup.shared.preparePreview(next.url, resolution: limit)

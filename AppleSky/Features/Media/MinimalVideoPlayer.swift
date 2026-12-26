@@ -143,6 +143,8 @@ final class VideoPlayback {
     var fraction: Double { duration > 0 ? min(max(current / duration, 0), 1) : 0 }
     var remaining: Double { max(duration - current, 0) }
 
+    @ObservationIgnored private let firstFrame = VideoPreroll()
+
     /// A paused item attached to the Reel's own layer can draw frame zero.
     /// Leave audio, observers and exclusive playback with the visible feed.
     func prepareFirstFrame(url: URL) {
@@ -150,9 +152,11 @@ final class VideoPlayback {
         player.isMuted = true
         if (player.currentItem?.asset as? AVURLAsset)?.url != url {
             let item = VideoPlaybackManager.shared.makeItem(for: url)
+            firstFrame.cancel()
             item.preferredForwardBufferDuration = 1
             player.replaceCurrentItem(with: item)
         }
+        firstFrame.prepare(player)
     }
 
     @ObservationIgnored private var tracked: PostView?
@@ -168,6 +172,7 @@ final class VideoPlayback {
     }
 
     func load(url: URL, autoplay: Bool, post: PostView? = nil, reelCaptions: Bool? = nil) {
+        firstFrame.cancel()
         let player = player(for: url, reel: reelCaptions != nil)
         let existing = player.currentItem
         let matches = (existing?.asset as? AVURLAsset)?.url == url && existing?.status != .failed
@@ -593,6 +598,7 @@ final class VideoPlayback {
     }
 
     func teardown(leavingReel: Bool = false) {
+        firstFrame.cancel()
         savePosition()
         removeObservers()
         scrubbing = false
@@ -919,14 +925,15 @@ struct VideoStage: View {
             frameReady.watch(view.playerLayer)
             onLayer(view.playerLayer)
         }
-            .aspectRatio(aspect, contentMode: .fit)
-            .overlay { poster }
 
         if fillsHeight && !isFullScreen {
             // The Reel owns the pinch so a finger over the caption can participate.
             GeometryReader { geo in
+                // The layer already fits the decoded video. An extra fit to
+                // guessed metadata can letterbox it twice as HLS starts.
                 surface
                     .frame(width: geo.size.width, height: geo.size.height)
+                    .overlay { poster }
                     .modifier(ReelPictureTransform())
                     .clipped()
                     .background(.black)
@@ -939,7 +946,7 @@ struct VideoStage: View {
         } else if fillsHeight {
             ZoomableVideoPicture(video: video, aspect: aspect, motion: motion,
                                  topInset: boostTopInset) {
-                surface
+                surface.aspectRatio(aspect, contentMode: .fit).overlay { poster }
             } touches: {
                 if let motion {
                     FullscreenVideoTouches(video: video, post: post, onSwipeUp: onSwipeUp, motion: motion)
@@ -951,7 +958,7 @@ struct VideoStage: View {
             .overlay { pauseChrome.opacity(motion?.controlsOpacity ?? 1) }
         } else {
             ZoomableVideoPicture(video: video, aspect: aspect, motion: nil, topInset: 0) {
-                surface
+                surface.aspectRatio(aspect, contentMode: .fit).overlay { poster }
             } touches: {
                 Color.clear.contentShape(Rectangle())
                     .onTapGesture(perform: expandPicture)
@@ -978,7 +985,7 @@ struct VideoStage: View {
         ZStack {
             if let posterURL, !(playbackEnabled || primeFirstFrame) || !frameReady.ready {
                 CachedImage(url: posterURL, targetWidth: 600, contentMode: .fit)
-                    .aspectRatio(aspect, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
         }

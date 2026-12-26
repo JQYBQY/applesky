@@ -847,12 +847,11 @@ private struct RenderedPostCard: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("preview-author")
             }
-            // Where the like button used to be: which feed in the mix this post came from.
-            if let feedSource {
-                FeedBadge(source: feedSource, size: 10)
-            }
             if !settings.cardView.isFull { Spacer(minLength: 0) }
             HStack(spacing: 0) {
+                if let feedSource {
+                    FeedBadge(source: feedSource, size: 12)
+                }
                 SaveToBoardButton(post: post, compact: true)
                 GridMenuButton(post: post)
             }

@@ -140,7 +140,7 @@ struct MasonryColumns<Item: TimelineEntry, Cell: View>: View where Item.ID: Equa
                             .padding(.top, separate ? Self.spacing : 0)
                             .onChange(of: preload.trigger(index: index, count: column.count, width: width,
                                                          layout: mode == .artOnly ? .photos : .cards,
-                                                         enabled: preloadEnabled), initial: true) { _, trigger in
+                                                         scope: appendScope, enabled: preloadEnabled), initial: true) { _, trigger in
                                 preload.update(trigger, lane: c) { column[$0].feedEntry.post }
                             }
                             .onAppear {

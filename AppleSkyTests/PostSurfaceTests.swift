@@ -28,6 +28,14 @@ struct PostSurfaceTests {
         }
     }
 
+    @Test func onlyPositiveBookmarkCountsAppearOnPosts() {
+        let author = ProfileViewBasic(did: "did:plc:test", handle: "author.test")
+        for count in [nil, -1, 0, 1, 7500] as [Int?] {
+            let post = PostView(uri: "post", cid: "cid", author: author, bookmarkCount: count)
+            #expect(post.visibleBookmarkCount == ((count ?? 0) > 0 ? count : nil))
+        }
+    }
+
     @MainActor @Test func photosActionsUseCompactIntrinsicWidthsAndFitSmallScreens() {
         let author = ProfileViewBasic(did: "did:plc:test", handle: "author.test")
         let session = SessionStore()

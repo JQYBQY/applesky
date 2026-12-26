@@ -28,6 +28,7 @@ struct HomePager: View {
     @State private var restoredPane = false
     @State private var feedPanel: FeedChannel?
     @State private var paging = false
+    @State private var approachingReels = false
     @State private var forumFilter: ForumFilter = .all
     @State private var newBoard = false
     /// Which post one-post mode is on; re-synced to the feed each time you head there.
@@ -94,6 +95,13 @@ struct HomePager: View {
             .background(NoEdgeBounce(inFlow: current == .immersive, covered: !router.homePath.isEmpty))
         }
         .scrollTargetBehavior(.paging)
+        .onScrollGeometryChange(for: Bool.self) { geo in
+            // Only the final pane is Reels. Start preparing as its edge enters.
+            geo.containerSize.width > 0 &&
+                geo.visibleRect.maxX > geo.contentSize.width - geo.containerSize.width + 2
+        } action: { _, exposed in
+            approachingReels = exposed && current == .feed
+        }
         .overlay(alignment: .top) {
             if paging {
                 HStack(spacing: 5) {
@@ -152,7 +160,10 @@ struct HomePager: View {
                 router.homePane = new
                 if feedPanel != new.feedChannel { feedPanel = nil }
             }
-            if new == .immersive { openedReels = true }
+            if new == .immersive {
+                openedReels = true
+                approachingReels = false
+            }
             if new == .immersive, onePostStore == nil, settings.onePostHasOwnFeeds, store != nil {
                 reloadOnePostFeed()
             }
@@ -243,7 +254,9 @@ struct HomePager: View {
             // profile opened from a post shouldn't have the video playing underneath.
             ImmersiveFeedPane(store: immersiveStore, currentId: $immersiveId,
                               isPresented: current == .immersive && router.tab == .home && router.homePath.isEmpty,
-                              primeFirstFrame: canPrimeReels && NetworkMonitor.shared.canPreloadVideo,
+                              primeFirstFrame: (canPrimeReels || (approachingReels && current == .feed &&
+                                  router.tab == .home && router.homePath.isEmpty && scenePhase == .active &&
+                                  !settings.textOnly)) && NetworkMonitor.shared.canPreloadVideo,
                               commentsOpen: $onePostCommentsOpen, showingFeeds: panelBinding(.onePost),
                               close: { move(to: .feed) },
                               onFeedChange: reloadOnePostFeed)
