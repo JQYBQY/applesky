@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Run AppleSky's Swift Testing suites headlessly on an Apple silicon Mac."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,7 +29,6 @@ import Testing
 
 
 def sources(folder):
-    namespace = "AppleSkyTests." + uuid.uuid4().hex
     inputs = []
     for path in sorted((ROOT / "AppleSky").rglob("*.swift")):
         if path.name == "AppleSkyApp.swift":
@@ -39,16 +38,18 @@ def sources(folder):
             services = ("translation",) if path.name == "DeepL.swift" else ("accounts", "shared")
             for service in services:
                 name = '"art.purplesky.applesky.' + service + '"'
-                if name not in text:
+                if text.count(name) != 1:
                     raise ValueError(f"Check test Keychain isolation for {path.name}")
-                text = text.replace(name, f'"{namespace}.{service}"')
+                # Each service is a static let. Generate it once per test process
+                # so even repeated runs of the same binary have separate credentials.
+                text = text.replace(name, f'"AppleSkyTests." + UUID().uuidString + ".{service}"')
             path = folder / path.name
             path.write_text(text)
         inputs.append(path)
     return inputs
 
 
-def main(folder):
+def main(folder, repeat, test_args):
     developer = Path(subprocess.check_output(["xcode-select", "-p"], text=True).strip())
     platform = developer / "Platforms/MacOSX.platform/Developer"
     sdk = Path(subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip())
@@ -77,12 +78,21 @@ def main(folder):
         "-o", "Check", "Runner.swift", *sorted((ROOT / "AppleSkyTests").rglob("*.swift")),
     ], cwd=folder, check=True)
 
-    home = folder / "Home"
-    (home / "Library/Application Support").mkdir(parents=True)
-    env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home))
-    return subprocess.run(["./Check", "--no-parallel", *sys.argv[1:]], cwd=folder, env=env).returncode
+    for run in range(1, repeat + 1):
+        if repeat > 1:
+            print(f"Test pass {run}/{repeat}", flush=True)
+        home = folder / f"Home-{run}"
+        (home / "Library/Application Support").mkdir(parents=True)
+        env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home))
+        result = subprocess.run(["./Check", "--no-parallel", *test_args], cwd=folder, env=env)
+        if result.returncode:
+            return result.returncode
+    return 0
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--repeat", type=int, choices=range(1, 11), default=1)
+    options, test_args = parser.parse_known_args()
     with tempfile.TemporaryDirectory(prefix="AppleSkyTests-") as temp:
-        sys.exit(main(Path(temp).resolve()))
+        sys.exit(main(Path(temp).resolve(), options.repeat, test_args))

@@ -34,7 +34,6 @@ for arg in "$@"; do
 done
 
 BUILD_DIR="build"
-ARCHIVE="$BUILD_DIR/AppleSky.xcarchive"
 
 command -v xcodegen >/dev/null || { echo "error: xcodegen not found (brew install xcodegen)" >&2; exit 1; }
 
@@ -61,8 +60,13 @@ echo "==> Version $CURRENT_VERSION ($CURRENT_BUILD) -> $NEW_VERSION ($NEW_BUILD)
 echo "==> Generating Xcode project"
 xcodegen generate --quiet
 
-rm -rf "$BUILD_DIR"
+# Keep the latest archive (including dSYMs) at its usual path. Only replace
+# that generated artifact, never the discovery catalog or previous IPAs.
 mkdir -p "$BUILD_DIR"
+STAGE=$(mktemp -d "$BUILD_DIR/.ipa.XXXXXX")
+trap 'rm -rf "$STAGE"' EXIT
+ARCHIVE="$BUILD_DIR/AppleSky.xcarchive"
+rm -rf "$ARCHIVE"
 
 echo "==> Archiving (Release, device arm64)"
 SIGN_FLAGS=()
@@ -91,11 +95,10 @@ MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist")
 IPA="$BUILD_DIR/AppleSky-$VERSION-$BUILD.ipa"
 
 echo "==> Packaging IPA"
-rm -rf "$BUILD_DIR/Payload"
-mkdir -p "$BUILD_DIR/Payload"
-cp -R "$APP" "$BUILD_DIR/Payload/"
-(cd "$BUILD_DIR" && zip -qry "$(basename "$IPA")" "Payload")
-rm -rf "$BUILD_DIR/Payload"
+mkdir "$STAGE/Payload"
+cp -R "$APP" "$STAGE/Payload/"
+(cd "$STAGE" && zip -qry package.ipa Payload)
+mv "$STAGE/package.ipa" "$IPA"
 
 echo
 echo "Built $IPA"

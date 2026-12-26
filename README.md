@@ -96,7 +96,9 @@ See [sign-in details](docs/OAUTH.md) for permissions and session storage.
 On an Apple silicon Mac with Xcode 27.3, run `python3 -B scripts/test_catalyst.py`
 to run the Swift unit tests without booting a simulator. The runner builds a temporary
 Mac Catalyst library, isolates test files and Keychain service names, and runs tests
-serially. Use an iOS simulator for the UI suite and for iOS-specific behavior.
+serially. To check for intermittent failures, add `--repeat 10`. This compiles once
+and starts each pass with a fresh process, home directory and Keychain namespace.
+Use an iOS simulator for the UI suite and for iOS-specific behavior.
 
 ## Architecture
 
