@@ -39,13 +39,19 @@ struct PlayerSurface: UIViewRepresentable {
 final class VideoPlayback {
     // Offscreen Flow pages display the bar without allocating a player or starting a stream.
     @ObservationIgnored private var backingPlayer: AVPlayer?
+    @ObservationIgnored private var parkedPosition: Double?
     var hasAllocatedPlayer: Bool { backingPlayer != nil }
     var player: AVPlayer { player(for: nil) }
 
     // SwiftUI may create the layer before load() runs. Both entry points must
     // take the same prepared player when opening a post from a card.
-    func player(for url: URL?) -> AVPlayer {
+    func player(for url: URL?, reel: Bool = false) -> AVPlayer {
         if let backingPlayer { return backingPlayer }
+        if reel, let url, let parked = VideoWarmup.shared.takeParkedReel(for: url) {
+            parkedPosition = parked.position
+            backingPlayer = parked.player
+            return parked.player
+        }
         let created = url.flatMap { VideoWarmup.shared.takePlayer(for: $0) } ?? AVPlayer()
         backingPlayer = created
         return created
@@ -162,7 +168,7 @@ final class VideoPlayback {
     }
 
     func load(url: URL, autoplay: Bool, post: PostView? = nil, reelCaptions: Bool? = nil) {
-        let player = player(for: url)
+        let player = player(for: url, reel: reelCaptions != nil)
         let existing = player.currentItem
         let matches = (existing?.asset as? AVURLAsset)?.url == url && existing?.status != .failed
         if !matches || configuredItem !== existing {
@@ -177,9 +183,12 @@ final class VideoPlayback {
             tracked = post
             owner = ReadingLog.shared.owner
             finished = false
-            checkpoint = 0
-            resume = post.flatMap { ReadingLog.shared.paused ? nil : ReadingLog.shared.records["video" + $0.uri]?.seconds }
-            current = 0
+            let parked = matches ? parkedPosition : nil
+            parkedPosition = nil
+            current = parked ?? 0
+            checkpoint = Int(current)
+            resume = parked == nil && !ReadingLog.shared.paused
+                ? post.flatMap { ReadingLog.shared.records["video" + $0.uri]?.seconds } : nil
             duration = 0
             shortClipReplayed = false
             removeObservers()
@@ -559,15 +568,22 @@ final class VideoPlayback {
         savePosition()
     }
 
-    /// Keep the last control state during a pane swipe, but release the stream and
-    /// decoder. An inactive neighbor may never have owned a player at all.
-    func unloadFlowVideo() {
+    /// Keep the last control state while the page is offscreen. Only an active
+    /// Reels pane can retain the paused stream for a quick return.
+    func unloadFlowVideo(reelScope: UUID? = nil) {
         guard let backingPlayer else { return }
         teardown()
         captionsTask?.cancel()
         captionsTask = nil
+        // All active observers, frame output and audio have been detached.
+        if let reelScope, let item = configuredItem, item === backingPlayer.currentItem,
+           let url = (item.asset as? AVURLAsset)?.url, !seekInFlight {
+            VideoWarmup.shared.parkReel(backingPlayer, url: url, scope: reelScope, position: current)
+        } else {
+            backingPlayer.replaceCurrentItem(with: nil)
+        }
         configuredItem = nil
-        backingPlayer.replaceCurrentItem(with: nil)
+        parkedPosition = nil
         self.backingPlayer = nil
         playing = false
         seekInFlight = false
@@ -688,6 +704,7 @@ struct MinimalVideoPlayer: View {
     var playbackEnabled = true
     var suspended = false
     var primeFirstFrame = false
+    var reelScope: UUID? = nil
     /// The post this video belongs to, so a double tap on the picture can like it.
     var post: PostView? = nil
     /// Thumbnail that stands in until the player has drawn its first frame, so a video
@@ -785,7 +802,7 @@ struct MinimalVideoPlayer: View {
         ActiveVideo.shared.unbind(video)
         if fillsHeight {
             inlineLayer = nil
-            video.unloadFlowVideo()
+            video.unloadFlowVideo(reelScope: reelScope)
         } else {
             video.teardown()
         }
@@ -898,7 +915,7 @@ struct VideoStage: View {
 
     @ViewBuilder
     private var picture: some View {
-        let surface = PlayerSurface(player: pictureBlocked ? nil : video.player(for: inlineZoom?.0), clearLetterbox: isFullScreen) { view in
+        let surface = PlayerSurface(player: pictureBlocked ? nil : video.player(for: inlineZoom?.0, reel: isReel), clearLetterbox: isFullScreen) { view in
             frameReady.watch(view.playerLayer)
             onLayer(view.playerLayer)
         }
@@ -1102,7 +1119,7 @@ private struct VideoProgressFill: View {
 /// grabbable capsule the moment you touch it, and stays anchored to the video's bottom edge.
 enum ReelControlLayout {
     static let actionHeight: CGFloat = 44
-    static let actionPillHeight: CGFloat = 34
+    static let actionPillHeight: CGFloat = 38
     static let gap: CGFloat = 8
     static let trackSpace: CGFloat = 34
     static var trackOffset: CGFloat { gap + actionHeight + trackSpace / 2 }

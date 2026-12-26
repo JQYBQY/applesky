@@ -426,6 +426,9 @@ struct FeedStoreTests {
         #expect(ReelPreload.playlist(after: 1, in: [first, next], allowSensitive: true) == nil)
         post.labels = [ATLabel(val: "graphic-media")]
         let sensitive = FeedViewPost(post: post)
+        #expect(ReelPreload.playlist(after: 1, in: [next, first], allowSensitive: false, backward: true)?.absoluteString == playlist)
+        #expect(ReelPreload.playlist(after: 0, in: [first, next], allowSensitive: true, backward: true) == nil)
+        #expect(ReelPreload.playlist(after: 1, in: [sensitive, first], allowSensitive: false, backward: true) == nil)
         #expect(ReelPreload.playlist(after: 0, in: [first, sensitive], allowSensitive: false) == nil)
         #expect(ReelPreload.playlist(after: 0, in: [first, sensitive], allowSensitive: true) != nil)
         post.embed?.playlist = "file:///private/movie"

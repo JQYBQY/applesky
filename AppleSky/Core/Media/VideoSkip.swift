@@ -45,9 +45,12 @@ enum VideoContext {
 }
 
 enum ReelPreload {
-    static func playlist(after index: Int, in items: [FeedViewPost], allowSensitive: Bool) -> URL? {
-        guard items.indices.contains(index), items.indices.contains(index + 1) else { return nil }
-        let post = items[index + 1].post
+    static func playlist(after index: Int, in items: [FeedViewPost], allowSensitive: Bool,
+                         backward: Bool = false) -> URL? {
+        guard items.indices.contains(index) else { return nil }
+        let neighbor = index + (backward ? -1 : 1)
+        guard items.indices.contains(neighbor) else { return nil }
+        let post = items[neighbor].post
         guard post.uri != items[index].post.uri else { return nil }
         return playlist(for: post, allowSensitive: allowSensitive)
     }

@@ -11,12 +11,54 @@ final class VideoWarmup {
         let player: AVPlayer
         let warmedAt: Date
         var preview: Bool
+        var position: Double?
+        var parked: Bool { position != nil }
     }
 
     private var entries: [URL: Entry] = [:]
     private let maxEntries = 2
 
     private var nextReel: URL?
+    private var reelScope: UUID?
+    var reelDestination: URL?
+
+    func setReelScope(_ scope: UUID?) {
+        guard scope != reelScope else { return }
+        prepareNextReel(nil)
+        discardParkedReels()
+        reelDestination = nil
+        reelScope = scope
+    }
+
+    func discardParkedReels() {
+        for (url, entry) in entries where entry.parked {
+            entries[url] = nil
+            if nextReel == url { nextReel = nil }
+            entry.player.replaceCurrentItem(with: nil)
+        }
+    }
+
+    /// Reuse an already buffered stream for a quick reversal. Unlike a preload
+    /// this never creates a player or requests a second speculative stream.
+    /// The caller has already stopped playback and removed its observers.
+    func parkReel(_ player: AVPlayer, url: URL, scope: UUID, position: Double) {
+        let power = ProcessInfo.processInfo
+        guard reelScope == scope, entries[url] == nil, player.status != .failed,
+              let item = player.currentItem, item.status != .failed,
+              !power.isLowPowerModeEnabled, power.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else {
+            player.replaceCurrentItem(with: nil)
+            return
+        }
+        player.isMuted = true
+        // During a reversal the outgoing page may disappear before the
+        // destination takes its parked player. Retire the old lookahead first.
+        if entries.count == maxEntries, let reelDestination, entries[reelDestination]?.parked == true,
+           nextReel != reelDestination { prepareNextReel(nil) }
+        entries[url] = Entry(player: player, warmedAt: Date(), preview: false, position: position)
+        evict()
+        scheduleExpiry(player, for: url)
+    }
+
     private var tappedAsset: AVURLAsset?
 
     /// Keep the already-loading asset through the navigation transition.
@@ -69,7 +111,7 @@ final class VideoWarmup {
     }
 
     func hasPlayer(for url: URL, asPreview: Bool = false) -> Bool {
-        (!asPreview || nextReel != url) && entries[url] != nil
+        entries[url].map { !asPreview || (nextReel != url && !$0.parked) } ?? false
     }
 
     func warm(_ url: URL, preview: CGSize? = nil) {
@@ -90,11 +132,17 @@ final class VideoWarmup {
         player.isMuted = true
         entries[url] = Entry(player: player, warmedAt: Date(), preview: preview != nil)
         evict()
+        scheduleExpiry(player, for: url)
+    }
+
+    private func scheduleExpiry(_ player: AVPlayer, for url: URL) {
         // A navigation can be cancelled or the post can open behind a blur.
         // Do not pin a paused stream for the rest of the session.
+        let stamp = entries[url]?.warmedAt
         Task { [weak self, weak player, expiry] in
             try? await Task.sleep(for: expiry)
-            guard let self, let player, entries[url]?.player === player else { return }
+            guard let self, let player, entries[url]?.player === player,
+                  entries[url]?.warmedAt == stamp else { return }
             // The active pager releases its one reservation when the
             // target changes, it goes off screen, or the scene deactivates.
             guard nextReel != url else { return }
@@ -103,8 +151,20 @@ final class VideoWarmup {
         }
     }
 
+    /// The player already has the exact playhead. Passing its last clock tick
+    /// back prevents a redundant seek to a rounded history checkpoint.
+    func takeParkedReel(for url: URL) -> (player: AVPlayer, position: Double)? {
+        guard let entry = entries[url], let position = entry.position else { return nil }
+        entries[url] = nil
+        if nextReel == url { nextReel = nil }
+        guard entry.player.status != .failed, let item = entry.player.currentItem, item.status != .failed else { return nil }
+        return (entry.player, position)
+    }
+
     /// Hands over a warmed player, if this URL was warmed and nobody took it yet.
     func takePlayer(for url: URL, asPreview: Bool = false) -> AVPlayer? {
+        // A feed preview or detail view must not inherit a Reel's playhead.
+        if entries[url]?.parked == true { return nil }
         if nextReel == url {
             guard !asPreview else { return nil }
             nextReel = nil

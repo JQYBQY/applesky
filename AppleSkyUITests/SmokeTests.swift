@@ -940,11 +940,15 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(close.waitForExistence(timeout: 10))
         let scrub = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Scrub'")).firstMatch
         guard scrub.waitForExistence(timeout: 8) else { throw XCTSkip("No video on the first guest page") }
-        for (index, x) in [0.50, 0.82, 0.18].enumerated() {
+        let steps: [(CGFloat, CGFloat, Int)] = [
+            (0.50, -115, 2), (0.82, -115, 3), (0.18, -115, 4),
+            (0.50, 115, 3), (0.50, 115, 2), (0.50, -115, 3)
+        ]
+        for (x, distance, page) in steps {
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.53))
-            start.press(forDuration: 0.04, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -115)),
+            start.press(forDuration: 0.04, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
                         withVelocity: .fast, thenHoldForDuration: 0)
-            let reached = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Post \(index + 2)"),
+            let reached = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Post \(page)"),
                                                     object: close)
             XCTAssertEqual(XCTWaiter.wait(for: [reached], timeout: 4), .completed)
         }

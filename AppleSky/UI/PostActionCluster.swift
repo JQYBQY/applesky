@@ -134,11 +134,14 @@ private struct PostActionLayout: Layout {
         let extra = cache.total - 44 * CGFloat(subviews.count)
         let slack = bounds.width - requiredGaps(subviews.count) - cache.total
         let scale = extra > 0 ? min(1, max(0, 1 + slack / extra)) : 1
-        let inset = min(8, max(0, slack / CGFloat(max(1, trailingAction))))
-        let gap = (pills ? 4 : 0) + min(pills ? 8 : 16, max(0, slack - inset) / CGFloat(max(1, trailingAction - 1)))
+        // Give spare width to the four counted capsules instead of growing
+        // the gaps or indenting the row. Share and More keep their own targets.
+        let pillExtra = pills ? max(0, slack) / CGFloat(max(1, trailingAction)) : 0
+        let inset = pills ? 0 : min(8, max(0, slack / CGFloat(max(1, trailingAction))))
+        let gap: CGFloat = pills ? 4 : min(16, max(0, slack - inset) / CGFloat(max(1, trailingAction - 1)))
         var x = bounds.minX + inset
         for i in subviews.indices {
-            let width = 44 + (cache.widths[i] - 44) * scale
+            let width = 44 + (cache.widths[i] - 44) * scale + (i < trailingAction ? pillExtra : 0)
             if i == trailingAction { x = bounds.maxX - width - (showsMore ? 44 : 0) }
             subviews[i].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
                               proposal: ProposedViewSize(width: width, height: bounds.height))
@@ -315,8 +318,8 @@ struct PostActionCluster: View {
         } else if pills {
             InlineActionLabel(system: system, count: count, pill: true)
                 .shadow(color: .black.opacity(0.55), radius: 2)
-                .padding(.horizontal, 3)
-                .frame(minWidth: 44)
+                .padding(.horizontal, 8)
+                .frame(minWidth: 44, maxWidth: .infinity)
                 .reelActionPill()
         } else {
             let side: CGFloat = timeline || comment ? 17 : 19

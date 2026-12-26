@@ -40,6 +40,30 @@ struct FlowPaging: ScrollTargetBehavior {
     }
 }
 
+/// The center ID can cross the halfway mark several times during a single
+/// drag. Keep the outgoing surface and its audio intact until the snap ends.
+struct ReelSwipe {
+    private(set) var moving = false
+    private(set) var candidate: String?
+
+    mutating func begin() { moving = true }
+
+    mutating func track(_ id: String?) {
+        if moving, let id { candidate = id }
+    }
+
+    mutating func finish() -> String? {
+        defer { self = Self() }
+        return candidate
+    }
+}
+
+private struct ReelPreparation: Equatable {
+    let scope: UUID?
+    let moving: Bool
+    let url: URL?
+}
+
 /// Flow pages vertically through full-screen posts. Swipe left from Home to enter.
 /// The pager runs edge to edge under the notch. Only the back button and the post menu are
 /// fixed to the screen corners; the caption, author row and action pills belong to each
@@ -66,8 +90,9 @@ struct ImmersiveFeedPane: View {
     @Environment(Router.self) private var router
     @State private var interactions = InteractionStore.shared
     @Environment(\.scenePhase) private var scenePhase
-    @State private var pagerMoving = false
-    @State private var playbackID: String?
+    @State private var swipe = ReelSwipe()
+    private var pagerMoving: Bool { swipe.moving }
+    @State private var backward = false
     var preload = MediaPreloader()
     @State private var pendingAdvance: String?
     @State private var commentsFor: PostView?
@@ -86,12 +111,14 @@ struct ImmersiveFeedPane: View {
         guard isActive, scenePhase == .active, !settings.textOnly, commentsFor == nil, !showingFeeds,
               NetworkMonitor.shared.canPreloadVideo,
               let id = currentId ?? items.first?.id, let index = store.positions.byID[id] else { return nil }
-        return ReelPreload.playlist(after: index, in: items, allowSensitive: settings.nsfw == .nsfw)
+        return ReelPreload.playlist(after: index, in: items, allowSensitive: settings.nsfw == .nsfw,
+                                    backward: backward)
     }
 
     var body: some View {
         // No speculative stream can start while the pager is moving.
         let next = pagerMoving ? nil : upcomingVideo
+        let reelScope = isActive && !settings.textOnly ? store.packingScope : nil
         GeometryReader { geo in
             let screenHeight = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
             // With the comments open, the post keeps the top of the screen at this height.
@@ -167,14 +194,15 @@ struct ImmersiveFeedPane: View {
             if !open, commentsFor != nil { closeComments() }
         }
         .fullScreenCover(item: $lightbox) { MediaLightbox($0) }
-        .onDisappear { VideoWarmup.shared.prepareNextReel(nil) }
-        .onChange(of: isActive) { _, active in
-            if !active { VideoWarmup.shared.prepareNextReel(nil) }
+        .onChange(of: reelScope, initial: true) { _, scope in
+            VideoWarmup.shared.setReelScope(scope)
+            if scope == nil { swipe = ReelSwipe() }
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { VideoWarmup.shared.prepareNextReel(nil) }
+        .onDisappear { VideoWarmup.shared.setReelScope(nil) }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            VideoWarmup.shared.discardParkedReels()
         }
-        .task(id: next) {
+        .task(id: ReelPreparation(scope: reelScope, moving: pagerMoving, url: next)) {
             // Wait out a fast swipe and let the new foreground player claim
             // its warmed item before recycling the previous reservation.
             guard !pagerMoving else { return }
@@ -197,6 +225,7 @@ struct ImmersiveFeedPane: View {
                 session.viewedSubscription(left.post.uri)
             }
             guard let new, let idx = store.positions.byID[new] else { return }
+            backward = old.flatMap { store.positions.byID[$0] }.map { idx < $0 } ?? false
             TranslationStore.shared.prefetch(items.dropFirst(idx + 1).lazy.map(\.post), allowSensitive: settings.nsfw != .sfw)
             if idx >= items.count - 15 { Task { await store.loadMore() } }
         }
@@ -265,6 +294,7 @@ struct ImmersiveFeedPane: View {
         let pageItems = items
         let mixing = settings.isMixingFeeds(for: .onePost)
         let selectedID = currentId ?? pageItems.first?.id
+        let scope = store.packingScope
         return ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
                 ForEach(pageItems) { item in
@@ -272,8 +302,8 @@ struct ImmersiveFeedPane: View {
                                       // Only the on-screen post — not every lazy neighbor — owns
                                       // players, friend fetches, and autoscroll. Fall back to the
                                       // first item until scrollPosition has a current id.
-                                      isActive: isActive && item.id == selectedID
-                                          && (!pagerMoving || item.id == playbackID),
+                                      isActive: isActive && item.id == selectedID,
+                                      reelScope: scope,
                                       suspended: isPresented && scenePhase != .active && item.id == selectedID,
                                       primeFirstFrame: primeFirstFrame && item.id == selectedID,
                                       bottomInset: bottomInset,
@@ -303,23 +333,24 @@ struct ImmersiveFeedPane: View {
         }
         .environment(\.profileVideos, store.videoSource)
         .scrollTargetBehavior(FlowPaging())
-        .scrollPosition(id: $currentId, anchor: .center)
-        .onScrollPhaseChange { _, phase in
-            if !pagerMoving, phase != .idle { playbackID = selectedID }
-            pagerMoving = phase != .idle
-        }
-        .task(id: pagerMoving && isActive ? selectedID : nil) {
-            guard isActive, pagerMoving, let selectedID, playbackID != selectedID else { return }
-            // Let a passing page draw its poster without setting up an
-            // AVPlayer, audio session, captions and frame output. Settling
-            // the pager bypasses the delay, as does a prewarmed player.
-            if let row = store.shownItem(id: selectedID),
-               let url = PostMedia.source(row.post.embed)?.playlistURL,
-               !VideoWarmup.shared.hasPlayer(for: url) {
-                do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+        // Keep tentative positions local. Publishing each one also rebuilds Home,
+        // marks rows read and starts translation work during the swipe.
+        .scrollPosition(id: Binding<String?>(get: { swipe.candidate ?? currentId }, set: { id in
+            if pagerMoving {
+                swipe.track(id)
+                if isActive, let row = store.shownItem(id: id) {
+                    VideoWarmup.shared.reelDestination = PostMedia.source(row.post.embed)?.playlistURL
+                }
+            } else if let id {
+                currentId = id
             }
-            guard !Task.isCancelled else { return }
-            playbackID = selectedID
+        }), anchor: .center)
+        .onScrollPhaseChange { _, phase in
+            if phase == .idle {
+                if let id = swipe.finish(), store.positions.byID[id] != nil { currentId = id }
+            } else if !pagerMoving, isActive {
+                swipe.begin()
+            }
         }
         // Reading comments, not paging: the post above them stays put.
         .scrollDisabled(commentsFor != nil || (isActive && OnePostImages.shared.zoomedURI != nil))
@@ -521,6 +552,7 @@ private struct ImmersivePostPage: View {
     /// True only for the post currently on screen *and* while Flow is the visible pane —
     /// neighbors in the lazy pager must not spin up players, network, or autoscroll timers.
     let isActive: Bool
+    let reelScope: UUID
     let suspended: Bool
     let primeFirstFrame: Bool
     /// The pane's bottom safe area — the pager ignores it, the control bar does not.
@@ -827,7 +859,7 @@ private struct ImmersivePostPage: View {
                     MinimalVideoPlayer(url: playlist, aspect: first.aspect, playbackEnabled: isActive, suspended: suspended,
                                        primeFirstFrame: primeFirstFrame && ReelPreload.playlist(
                                            for: post, allowSensitive: settings.nsfw == .nsfw) == playlist,
-                                       post: post, posterURL: first.thumbURL,
+                                       reelScope: reelScope, post: post, posterURL: first.thumbURL,
                                        bottomInset: compact || OnePostImages.shared.zoomedURI == post.uri ? 0 : playerInset,
                                        fillsHeight: true,
                                        // Safe area + feed-picker pad (6) + height (40) + gap.

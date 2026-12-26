@@ -119,7 +119,7 @@ struct PostSurfaceTests {
         let session = SessionStore()
         let router = Router()
         // Measure the rendered ink, since a row can fit while a label inside it is truncated.
-        func columns(_ view: some View) throws -> [Int] {
+        func columns(_ view: some View, threshold: UInt8 = 32) throws -> [Int] {
             let renderer = ImageRenderer(content: view)
             renderer.scale = 2
             let image = try #require(renderer.cgImage)
@@ -131,12 +131,19 @@ struct PostSurfaceTests {
                 ctx?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
             }
             return (0..<image.width).map { x in
-                stride(from: x * 4 + 3, to: pixels.count, by: image.width * 4).filter { pixels[$0] > 32 }.count
+                stride(from: x * 4 + 3, to: pixels.count, by: image.width * 4).filter { pixels[$0] > threshold }.count
             }
         }
         for (likes, reposts, replies) in [(512, 79, 2), (5_400, 1_200, 18), (888, 888, 888)] {
             let post = PostView(uri: "at://did:plc:test/app.bsky.feed.post/a", cid: "a", author: author,
                                 replyCount: replies, repostCount: reposts, likeCount: likes, bookmarkCount: reposts)
+            // On a 390pt phone the Reels group gets 317pt after More and margins.
+            // Filter out the translucent pill and measure the first icon at 2x.
+            let reels = PostActionCluster(post: post, onReply: {}, pills: true, showsMore: false)
+                .environment(session).environment(router)
+            let ink = try columns(reels.frame(width: 317), threshold: 180)
+            let leading = try #require(ink.firstIndex(where: { $0 > 0 }))
+            #expect(leading >= 14 && leading < 42)
             for photos in [true, false] {
                 let row = PostActionCluster(post: post, onReply: {}, artFeed: photos)
                     .environment(session).environment(router)
@@ -201,7 +208,7 @@ struct PostSurfaceTests {
         #expect(InlineActionLabel.total(129) == "129")
         for width: CGFloat in [320, 375, 390, 430] {
             // Subtract the row margins, Share and More, the five gaps and each capsule's padding.
-            let available = (width - 28 - 2 * 44 - 5 * 5) / 4 - 6
+            let available = (width - 20 - 44 - 48 - 4 * 4 - 5) / 4 - 16
             for type in [DynamicTypeSize.large, .accessibility3] {
                 for (symbol, count) in [("bubble.left", 16), ("arrow.2.squarepath", 129),
                                         ("heart", 495), ("bookmark", 40), ("heart.fill", 999_900)] {

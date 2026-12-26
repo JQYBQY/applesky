@@ -151,6 +151,74 @@ struct VideoGestureTests {
         #expect(!pool.hasPlayer(for: other))
     }
 
+    @Test func reelSwipeOnlyPublishesTheFinalPosition() {
+        var drag = ReelSwipe()
+        drag.begin()
+        for id in ["next", "start", "previous", "start"] { drag.track(id) }
+        drag.track(nil)
+        #expect(drag.finish() == "start")
+        #expect(!drag.moving && drag.candidate == nil)
+        drag.begin()
+        drag.track("previous")
+        #expect(drag.finish() == "previous")
+        drag.begin()
+        #expect(drag.finish() == nil)
+    }
+
+    @MainActor @Test func reelReversalKeepsTheBufferedItemAndReleasesAudio() throws {
+        let url = try silentClip()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let pool = VideoWarmup.shared
+        let scope = UUID()
+        pool.setReelScope(scope)
+        let video = VideoPlayback(activateAudio: {}, deactivateAudio: {})
+        defer {
+            video.unloadFlowVideo()
+            pool.setReelScope(nil)
+        }
+        video.load(url: url, autoplay: true, reelCaptions: true)
+        let player = video.player
+        let item = try #require(player.currentItem)
+        video.unloadFlowVideo(reelScope: scope)
+        #expect(player.rate == 0 && player.isMuted)
+        #expect(!VideoPlaybackManager.shared.isCurrent(player))
+        #expect(item.outputs.isEmpty)
+        #expect(pool.takePlayer(for: url, asPreview: true) == nil)
+        #expect(pool.takePlayer(for: url) == nil)
+        video.load(url: url, autoplay: true, reelCaptions: true)
+        #expect(video.player === player && video.player.currentItem === item)
+        #expect(video.playing && VideoPlaybackManager.shared.isCurrent(player))
+        video.unloadFlowVideo(reelScope: scope)
+        pool.setReelScope(UUID())
+        #expect(player.currentItem == nil)
+        pool.parkReel(AVPlayer(url: url), url: url, scope: scope, position: 3.25)
+        #expect(!pool.hasPlayer(for: url))
+    }
+
+    @MainActor @Test func bothSwipeDirectionsProtectTheIncomingPlayerBeforeItIsClaimed() async throws {
+        let a = try silentClip(), b = try silentClip(), c = try silentClip()
+        defer { for url in [a, b, c] { try? FileManager.default.removeItem(at: url) } }
+        let scope = UUID()
+        let pool = VideoWarmup(expiry: .milliseconds(80), canPreload: { true })
+        pool.setReelScope(scope)
+        for destination in [a, c] {
+            pool.parkReel(AVPlayer(url: a), url: a, scope: scope, position: 3.25)
+            pool.prepareNextReel(c)
+            pool.reelDestination = destination
+            let outgoing = AVPlayer(url: b)
+            pool.parkReel(outgoing, url: b, scope: scope, position: 3.25)
+            #expect(pool.hasPlayer(for: destination == a ? c : a) == false)
+            if destination == a {
+                #expect(pool.takeParkedReel(for: destination)?.position == 3.25)
+            } else {
+                #expect(pool.takePlayer(for: destination) != nil)
+            }
+            #expect(pool.hasPlayer(for: b))
+            try await Task.sleep(for: .milliseconds(180))
+            #expect(!pool.hasPlayer(for: b) && outgoing.currentItem == nil)
+        }
+    }
+
     private func silentClip() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
