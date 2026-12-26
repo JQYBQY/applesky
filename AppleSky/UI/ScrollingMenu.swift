@@ -246,6 +246,7 @@ final class MenuSource: UIView {
 @MainActor final class OutsideMenuGesture: NSObject, UIGestureRecognizerDelegate {
     private weak var panel: UIView?
     private weak var source: UIView?
+    weak var page: UIView?
     private var close: (() -> Void)?
     private lazy var tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
     private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(dragged))
@@ -274,6 +275,12 @@ final class MenuSource: UIView {
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if let panel, panel.bounds.contains(touch.location(in: panel)) { return false }
         if gesture === tap, let source, source.bounds.contains(touch.location(in: source)) { return false }
+        // WebKit can win recognition before the window tap fires. Observe the
+        // original touch without competing with links or the page's scroll view.
+        if gesture === tap, let page, touch.view?.isDescendant(of: page) == true {
+            DispatchQueue.main.async { [weak self] in self?.close?() }
+            return false
+        }
         return true
     }
 
@@ -285,10 +292,14 @@ final class MenuSource: UIView {
 
 /// The browser already positions its panel above the moving dock.
 struct MenuDismissObserver: UIViewRepresentable {
+    let page: UIView?
     let close: () -> Void
 
     func makeUIView(context: Context) -> Probe { Probe() }
-    func updateUIView(_ view: Probe, context: Context) { view.close = close }
+    func updateUIView(_ view: Probe, context: Context) {
+        view.observer.page = page
+        view.close = close
+    }
     static func dismantleUIView(_ view: Probe, coordinator: ()) { view.observer.detach() }
 
     final class Probe: UIView {

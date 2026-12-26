@@ -508,7 +508,7 @@ private struct BrowserDrawer: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("browser-page-options")
         .background {
-            MenuDismissObserver { showingOptions = false }.allowsHitTesting(false)
+            MenuDismissObserver(page: model.webView) { showingOptions = false }.allowsHitTesting(false)
         }
         .accessibilityAction(.escape) { showingOptions = false }
     }
