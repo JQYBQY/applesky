@@ -83,6 +83,9 @@ enum MatchKey: Hashable {
         let text = post.text
         guard text.utf8.count >= 32 else { return keys }
         if appendPlainCaption(text, to: &keys) { return keys }
+        // Short multilingual captions can clear the byte check but still
+        // have fewer than 32 letters. Each scalar occupies at most four bytes.
+        guard text.utf8.count >= 128 || text.unicodeScalars.count >= 32 else { return keys }
         let words = text.split(whereSeparator: \.isWhitespace)
         var letters = 0
         prose: for word in words where !word.hasPrefix("#") && !word.hasPrefix("@") && !(word.utf8.contains(UInt8(ascii: ":")) && word.contains("://")) {

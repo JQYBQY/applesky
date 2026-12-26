@@ -60,6 +60,19 @@ import Testing
         }
     }
 
+    @Test func shortUnicodeCaptionsPreserveMediaAndCountWholeLetters() throws {
+        var row = post("a", 1, text: String(repeating: "光", count: 31))
+        row.record?.embed = try embed(#"{"$type":"app.bsky.embed.video","video":{"ref":{"$link":"\#(blob)"}}}"#)
+        #expect(MatchKey.keys(row) == [.video(blob)])
+        row.record?.text = String(repeating: "e\u{301}", count: 31)
+        #expect(MatchKey.keys(row) == [.video(blob)])
+        for letter in ["光", "𐐀"] {
+            let text = String(repeating: letter, count: 32)
+            row.record?.text = text
+            #expect(MatchKey.keys(row) == [.video(blob), .text(text)])
+        }
+    }
+
     @Test func linkAndTagWordsDoNotCountAsProseButStayInTheMatchedText() {
         let letters = String(repeating: "a", count: 31)
         for token in ["#hashtag", "@user.test", "https://domain.test/path", letters + "://path"] {
