@@ -267,16 +267,33 @@ struct MediaPreloader: DynamicProperty {
         let layout: MediaWindow.Layout
         let sensitive: Bool
         let wifi: Bool
+        let scope: UUID?
+
+        init(index: Int, count: Int, width: CGFloat, layout: MediaWindow.Layout,
+             sensitive: Bool, wifi: Bool, scope: UUID? = nil) {
+            self.index = index
+            // Count is an exclusive upper bound. Appends beyond it should not
+            // retrigger mounted rows, even in a long Reels feed.
+            self.count = min(count, index + layout.lead(wifi: wifi) + 1)
+            self.width = width
+            self.layout = layout
+            self.sensitive = sensitive
+            self.wifi = wifi
+            self.scope = scope
+        }
+
+        func fits(pageCount: Int, scope: UUID) -> Bool {
+            self.scope == scope && index >= 0 && index < count && count <= pageCount
+        }
     }
 
     func trigger(index: Int, count: Int, width: CGFloat, layout: MediaWindow.Layout,
-                 enabled: Bool = true) -> Trigger? {
+                 scope: UUID? = nil, enabled: Bool = true) -> Trigger? {
         guard enabled, active, phase == .active, !settings.textOnly, width > 0,
               NetworkMonitor.shared.canPreloadImages else { return nil }
         let wifi = NetworkMonitor.shared.canPreloadVideo
-        // Appending beyond the lookahead shouldn't retrigger mounted cells.
-        return Trigger(index: index, count: min(count, index + layout.lead(wifi: wifi) + 1),
-                       width: width, layout: layout, sensitive: settings.nsfw == .nsfw, wifi: wifi)
+        return Trigger(index: index, count: count, width: width, layout: layout,
+                       sensitive: settings.nsfw == .nsfw, wifi: wifi, scope: scope)
     }
 
     func update(_ trigger: Trigger?, lane: Int = 0, post: @escaping (Int) -> PostView) {

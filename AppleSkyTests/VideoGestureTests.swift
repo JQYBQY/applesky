@@ -704,11 +704,20 @@ struct VideoGestureTests {
     }
 
     @Test func flowAdvanceStaysWithItsSourceAfterLoadingMore() {
-        struct Row: Identifiable { let id: Int }
-        let page = [Row(id: 1), Row(id: 2)]
-        #expect(FlowPaging.nextID(after: 2, in: page) == nil)
-        #expect(FlowPaging.nextID(after: 2, in: page + [Row(id: 3)]) == 3)
-        #expect(FlowPaging.nextID(after: 1, in: [Row(id: 2), Row(id: 3)]) == nil)
+        let author = ProfileViewBasic(did: "did:plc:a", handle: "author.test")
+        let rows = ["one", "two", "three"].map {
+            FeedViewPost(post: PostView(uri: $0, cid: $0, author: author))
+        }
+        let page = Array(rows.prefix(2))
+        let source = rows[1].id
+        var positions = FeedPositions(page)
+        #expect(FlowPaging.nextID(after: source, in: page, positions: positions) == nil)
+        positions.append([rows[2]], startingAt: 2)
+        #expect(FlowPaging.nextID(after: source, in: rows, positions: positions) == rows[2].id)
+        let changed = [rows[0], rows[2], rows[1]]
+        #expect(FlowPaging.nextID(after: source, in: changed, positions: positions) == nil)
+        #expect(FlowPaging.nextID(after: source, in: [], positions: positions) == nil)
+        #expect(FlowPaging.nextID(after: source, in: rows, positions: FeedPositions([])) == nil)
     }
 
     @Test func zoomAndGalleryPagingKeepTheirDrags() {

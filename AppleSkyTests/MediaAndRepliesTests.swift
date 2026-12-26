@@ -108,6 +108,30 @@ struct MediaAndRepliesTests {
         #expect(store.published == nil)
     }
 
+    @Test func reelsPreloadThroughoutLongPagesAndHonorFeedChanges() {
+        let scope = UUID()
+        for wifi in [true, false] {
+            func trigger(_ index: Int, count: Int, scope: UUID) -> MediaPreloader.Trigger {
+                .init(index: index, count: count, width: 390, layout: .reels,
+                      sensitive: false, wifi: wifi, scope: scope)
+            }
+            for index in 0..<60 {
+                let request = trigger(index, count: 60, scope: scope)
+                #expect(request.fits(pageCount: 60, scope: scope))
+                #expect(request.count == min(60, index + (wifi ? 3 : 4)))
+            }
+            let first = trigger(0, count: 60, scope: scope)
+            #expect(first == trigger(0, count: 120, scope: scope))
+            #expect(first.fits(pageCount: 120, scope: scope))
+            #expect(!first.fits(pageCount: 1, scope: scope))
+            #expect(!first.fits(pageCount: 0, scope: scope))
+            let replacement = UUID()
+            #expect(first != trigger(0, count: 60, scope: replacement))
+            #expect(!first.fits(pageCount: 60, scope: replacement))
+            #expect(trigger(59, count: 60, scope: scope) != trigger(59, count: 120, scope: scope))
+        }
+    }
+
     @Test func trackClearsActionButtons() {
         #expect(ReelControlLayout.trackOffset - 12 > ReelControlLayout.gap + ReelControlLayout.actionHeight)
     }

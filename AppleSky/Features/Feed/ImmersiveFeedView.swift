@@ -33,9 +33,9 @@ struct FlowPaging: ScrollTargetBehavior {
         return min(max(0, next * height), contentHeight - height)
     }
 
-    static func nextID<Item: Identifiable>(after source: Item.ID, in items: [Item]) -> Item.ID? {
-        guard let index = items.firstIndex(where: { $0.id == source }),
-              items.indices.contains(index + 1) else { return nil }
+    static func nextID(after source: String, in items: [FeedViewPost], positions: FeedPositions) -> String? {
+        guard let index = positions.byID[source], items.indices.contains(index),
+              items[index].id == source, items.indices.contains(index + 1) else { return nil }
         return items[index + 1].id
     }
 }
@@ -108,9 +108,16 @@ struct ImmersiveFeedPane: View {
             }
             .onChange(of: preload.trigger(index: currentId.flatMap { store.positions.byID[$0] } ?? 0,
                                           count: items.count, width: geo.size.width, layout: .reels,
-                                          enabled: isActive && commentsFor == nil && !showingFeeds), initial: true) { _, trigger in
+                                          scope: store.packingScope,
+                                          enabled: isActive && commentsFor == nil && !showingFeeds), initial: true) { old, trigger in
                 let page = items
-                guard trigger?.count == page.count else { preload.stop(); return }
+                guard let trigger, trigger.fits(pageCount: page.count, scope: store.packingScope) else {
+                    preload.stop()
+                    return
+                }
+                // A replacement feed can have the same length and scroll index.
+                // Drop its predecessor's direction, handoff and outstanding work.
+                if let old, old.scope != trigger.scope { preload.stop() }
                 preload.update(trigger) { page[$0].post }
             }
             .onDisappear { preload.stop() }
@@ -216,9 +223,8 @@ struct ImmersiveFeedPane: View {
         }
         guard stillCurrent(), let index = store.positions.byID[source] else { return }
         if index == items.count - 1 { await store.loadMore() }
-        guard stillCurrent(), !busy(), let refreshed = store.positions.byID[source],
-              items.indices.contains(refreshed + 1) else { return }
-        let next = items[refreshed + 1].id
+        guard stillCurrent(), !busy(),
+              let next = FlowPaging.nextID(after: source, in: items, positions: store.positions) else { return }
         withAnimation(.easeInOut(duration: 0.35)) { currentId = next }
     }
 
