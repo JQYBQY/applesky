@@ -50,6 +50,24 @@ struct PostEntrance {
     }
 }
 
+/// The snapshot already contains any outline visible when the card opened.
+/// Only add a newly liked outline, clipped by the viewport rather than
+/// rounding a new corner where the card runs offscreen.
+struct GridLikeOutline {
+    static let radius: CGFloat = 14
+    static let width: CGFloat = 2.5
+    let frame: CGRect
+
+    init?(frame: CGRect, gridLiked: Bool?) {
+        guard gridLiked == false else { return nil }
+        self.frame = frame
+    }
+
+    @MainActor func visibleFrame(for uri: String, in store: InteractionStore) -> CGRect? {
+        store.localLike(for: uri) == true ? frame : nil
+    }
+}
+
 /// A single snapshot at tap time gives the outgoing page something to
 /// reveal while SwiftUI keeps the previous screen off the navigation stack's
 /// visible hierarchy. No duplicate feed, AVPlayers or per-frame rendering.
@@ -59,6 +77,7 @@ final class PostReturnSource {
     weak var card: UIView?
     let background: UIView
     let target: CGRect
+    let outline: GridLikeOutline?
     let size: CGSize
     private var entered = false
     var canEnter: Bool { !entered && !target.isEmpty && previous != nil && previous?.navigationController?.topViewController === previous }
@@ -94,7 +113,7 @@ final class PostReturnSource {
 
     static let entranceKey = "AppleSky.postEntrance"
 
-    init?(card: UIView) {
+    init?(card: UIView, gridLiked: Bool?) {
         guard !UIAccessibility.isReduceMotionEnabled, let previous = card.pushedController,
               let nav = previous.navigationController, nav.topViewController === previous,
               let host = nav.viewIfLoaded, host.window != nil,
@@ -106,7 +125,9 @@ final class PostReturnSource {
         background.isUserInteractionEnabled = false
         background.accessibilityElementsHidden = true
         size = host.bounds.size
-        target = card.convert(card.bounds, to: host).intersection(host.bounds)
+        let frame = card.convert(card.bounds, to: host)
+        target = frame.intersection(host.bounds)
+        outline = GridLikeOutline(frame: frame, gridLiked: gridLiked)
     }
 }
 
@@ -235,7 +256,9 @@ struct PostReturnGesture: UIViewControllerRepresentable {
             page.view.layer.removeAnimation(forKey: PostReturnSource.entranceKey)
             // If a snapshot is unavailable, decline before winning the pan.
             guard let post = host.snapshotView(afterScreenUpdates: false) else { return false }
-            preview = PostReturnPreview(background: source.background, post: post, target: source.target)
+            let outline = source.outline?.visibleFrame(for: uri, in: .shared)
+            preview = PostReturnPreview(background: source.background, post: post, target: source.target,
+                                        likeFrame: outline)
             return true
         }
 
@@ -307,7 +330,7 @@ final class PostReturnPreview: UIView {
     private let post: UIView
     private let target: CGRect
 
-    init(background: UIView, post: UIView, target: CGRect) {
+    init(background: UIView, post: UIView, target: CGRect, likeFrame: CGRect? = nil) {
         self.post = post
         self.target = target
         super.init(frame: CGRect(origin: .zero, size: background.bounds.size))
@@ -315,6 +338,17 @@ final class PostReturnPreview: UIView {
         backgroundColor = .systemBackground
         background.frame = bounds
         addSubview(background)
+        if let likeFrame {
+            // Keep the snapshot immutable. A cancelled drag may be followed by
+            // an unlike and a second drag using the same captured Home view.
+            let outline = CALayer()
+            outline.frame = likeFrame
+            outline.cornerCurve = .continuous
+            outline.cornerRadius = GridLikeOutline.radius
+            outline.borderWidth = GridLikeOutline.width
+            outline.borderColor = UIColor.systemPink.resolvedColor(with: background.traitCollection).cgColor
+            layer.addSublayer(outline)
+        }
         post.frame = bounds
         post.clipsToBounds = true
         post.layer.cornerCurve = .continuous

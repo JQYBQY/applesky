@@ -55,6 +55,28 @@ struct PostReturnTests {
         #expect(requests.take(uri: "one", generation: 2, now: now + .seconds(5)) == nil)
     }
 
+    @MainActor @Test func returnOutlineIsBehindTheMovingPostAndNeverBakedIntoHome() throws {
+        let home = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let post = UIView(frame: home.bounds)
+        let card = CGRect(x: 12, y: -90, width: 180, height: 380)
+        let target = card.intersection(home.bounds)
+        #expect(GridLikeOutline(frame: card, gridLiked: nil) == nil)
+        #expect(GridLikeOutline(frame: card, gridLiked: true) == nil)
+        let preview = PostReturnPreview(background: home, post: post, target: target, likeFrame: card)
+        let layers = try #require(preview.layer.sublayers)
+        let index = try #require(layers.firstIndex { $0.borderWidth == GridLikeOutline.width })
+        #expect(layers.first === home.layer)
+        #expect(layers.last === post.layer)
+        #expect(layers[index].frame == card)
+        #expect(layers[index].animationKeys()?.isEmpty != false)
+        preview.follow(CGPoint(x: 140, y: 0))
+        #expect(layers[index].frame == card)
+        preview.settle(commit: false)
+        let next = PostReturnPreview(background: home, post: UIView(), target: target)
+        #expect(next.layer.sublayers?.contains { $0.borderWidth == GridLikeOutline.width } == false)
+        #expect(home.layer.sublayers?.isEmpty != false)
+    }
+
     @MainActor @Test func onlyThePostPreviewMovesUntilRelease() {
         let stack = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         let home = UIView(frame: stack.bounds)

@@ -292,7 +292,7 @@ private struct RenderedPostCard: View {
                 } else if usesListLayout {
                     listRow
                 } else {
-                    // One reaction snapshot for the border, animation and VoiceOver.
+                    // One reaction snapshot for the border and VoiceOver.
                     let state = interactions.likeState(for: post)
                     let thread = self.thread
                     let label = cardLabel(isLiked: state.liked, thread: thread)
@@ -314,6 +314,7 @@ private struct RenderedPostCard: View {
                         .contextMenu { GridPostActions(post: post) }
                 }
             }
+            .postZoomSource(zoomFrame)
             .onAppear { if !profilePreview { interactions.matches.remember(post) } }
             if settings.cardView != .artOnly && item.reason?.isRepost != true {
                 EarlierPostLink(post: post, compact: true)
@@ -322,7 +323,6 @@ private struct RenderedPostCard: View {
         .background {
             if usesListLayout { Rectangle().fill(cardFill) }
         }
-        .postZoomSource(zoomFrame)
         .sheet(item: $commentsFor) { PostCommentsSheet(post: $0) }
         .fullScreenCover(item: $lightbox) { selection in
             MediaLightbox(selection, post: post)
@@ -342,7 +342,8 @@ private struct RenderedPostCard: View {
     private func openPost() {
         if tracksRead, readBeforeOpen == nil { readBeforeOpen = isRead }
         markRead()
-        zoomFrame.capture(post.uri, direct: cardNamespace != nil && !usesListLayout && !usesArtLayout)
+        let grid = cardNamespace != nil && !usesListLayout && !usesArtLayout
+        zoomFrame.capture(post.uri, gridLiked: grid ? interactions.likeState(for: post).liked : nil)
         router.open(post)
     }
 
@@ -426,11 +427,12 @@ private struct RenderedPostCard: View {
         // Liked: a pink outline around the whole card. Double tap to like, as before.
         .overlay {
             if isLiked {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.pink, lineWidth: 2.5)
+                RoundedRectangle(cornerRadius: GridLikeOutline.radius, style: .continuous)
+                    .strokeBorder(Color.pink, lineWidth: GridLikeOutline.width)
+                    .transition(.identity)
+                    .allowsHitTesting(false)
             }
         }
-        .animation(.snappy(duration: 0.2), value: isLiked)
     }
 
     // Art keeps the canvas separate from its controls so swiping an album

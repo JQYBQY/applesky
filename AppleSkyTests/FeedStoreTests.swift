@@ -893,7 +893,9 @@ struct InteractionStoreTests {
         let post = makePost(uri: "double")
         await store.changeReaction(.like, post: post, addOnly: true) { _ in
             #expect(store.actionState(for: post).likes == 1)
-            #expect(store.likeState(for: post).liked == (store.likeUri(for: post) != nil))
+            #expect(store.likeState(for: post).liked)
+            #expect(store.actionState(for: post).liked)
+            #expect(store.likeUri(for: post) == nil)
             #expect(store.likeState(for: post).likes == 1)
             await store.changeReaction(.like, post: post, addOnly: true) { _ in
                 Issue.record("A pending like should not start a second write")
@@ -954,6 +956,47 @@ struct InteractionStoreTests {
             return nil
         }
         #expect(store.likeUri(for: post) == "new-vote")
+    }
+
+    @Test func likeFromDetailIsVisibleBeforeTheFirstReturnFrame() async throws {
+        let store = InteractionStore()
+        var card = makePost(uri: "home")
+        card.likeCount = 4
+        let frame = CGRect(x: 12, y: -45, width: 180, height: 390)
+        let outline = try #require(GridLikeOutline(frame: frame, gridLiked: store.likeState(for: card).liked))
+        #expect(outline.visibleFrame(for: card.uri, in: store) == nil)
+        let detail = makePost(uri: card.uri)
+        await store.changeReaction(.like, post: detail) { _ in
+            #expect(outline.visibleFrame(for: card.uri, in: store) == frame)
+            #expect(outline.visibleFrame(for: "another", in: store) == nil)
+            #expect(store.likeState(for: card).liked)
+            #expect(store.likeCount(for: card) == 5)
+            return "like"
+        }
+        let refreshed = makePost(uri: card.uri, like: "like")
+        store.reconcile(with: [refreshed])
+        #expect(outline.visibleFrame(for: card.uri, in: store) == frame)
+        #expect(store.likeState(for: card).liked)
+        await store.changeReaction(.like, post: refreshed) { _ in
+            #expect(outline.visibleFrame(for: card.uri, in: store) == nil)
+            #expect(!store.likeState(for: refreshed).liked)
+            return nil
+        }
+        #expect(outline.visibleFrame(for: card.uri, in: store) == nil)
+        #expect(store.likeCount(for: card) == 4)
+    }
+
+    @Test func rejectedLikeDropsBothPreviewAndCardOutline() async throws {
+        let store = InteractionStore()
+        let card = makePost(uri: "failed")
+        let outline = try #require(GridLikeOutline(frame: CGRect(x: 0, y: 0, width: 148, height: 100), gridLiked: false))
+        await store.changeReaction(.like, post: card) { _ in
+            #expect(outline.visibleFrame(for: card.uri, in: store) != nil)
+            throw URLError(.notConnectedToInternet)
+        }
+        #expect(!store.likeState(for: card).liked)
+        #expect(!store.actionState(for: card).liked)
+        #expect(outline.visibleFrame(for: card.uri, in: store) == nil)
     }
 
     @Test func returningFromDetailKeepsReactionsOnOlderCards() {

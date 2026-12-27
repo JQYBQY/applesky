@@ -155,7 +155,7 @@ final class InteractionStore {
         let reposting = pendingReposts[key]?.adding
         let viewer = post.viewer
         return ActionState(
-            liked: liking == nil && (like ?? viewer?.like) != nil,
+            liked: liking ?? ((like ?? viewer?.like) != nil),
             likes: Self.count(post.likeCount, viewer: viewer?.like, pending: liking, value: like),
             reposted: reposting == nil && (repost ?? viewer?.repost) != nil,
             reposts: Self.count(post.repostCount, viewer: viewer?.repost, pending: reposting, value: repost))
@@ -174,12 +174,17 @@ final class InteractionStore {
 
     // Grid cards only show likes. A pending repost should not redraw their media.
     func likeState(for post: PostView) -> LikeState {
-        let key = post.uri
-        let value = overrides[key]?.likeUri ?? confirmed[key]?.like
-        let pending = pendingLikes[key]?.adding
         let viewer = post.viewer?.like
-        return LikeState(liked: pending == nil && (value ?? viewer) != nil,
-                         likes: Self.count(post.likeCount, viewer: viewer, pending: pending, value: value))
+        let liked = localLike(for: post.uri) ?? (viewer != nil)
+        let delta = (liked ? 1 : 0) - (viewer == nil ? 0 : 1)
+        return LikeState(liked: liked, likes: max(0, (post.likeCount ?? 0) + delta))
+    }
+
+    /// The display intent is available before the server assigns a record URI.
+    /// nil means the original card still supplies the viewer's state.
+    func localLike(for uri: String) -> Bool? {
+        if let pending = pendingLikes[uri] { return pending.adding }
+        return (overrides[uri]?.likeUri ?? confirmed[uri]?.like).map { $0 != nil }
     }
 
     func likeCount(for post: PostView) -> Int { likeState(for: post).likes }

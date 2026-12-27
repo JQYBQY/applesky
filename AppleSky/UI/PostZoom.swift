@@ -17,9 +17,9 @@ final class PostZoomAnchors {
     @ObservationIgnored private(set) var returns: [String: PostReturnSource] = [:]
     @ObservationIgnored private var returnOrder: [String] = []
 
-    func captureReturn(_ uri: String, card: UIView) {
+    func captureReturn(_ uri: String, card: UIView, gridLiked: Bool?) {
         returnOrder.removeAll { $0 == uri }
-        returns[uri] = PostReturnSource(card: card)
+        returns[uri] = PostReturnSource(card: card, gridLiked: gridLiked)
         if returns[uri] != nil { returnOrder.append(uri) }
         if returnOrder.count > 2 { returns[returnOrder.removeFirst()] = nil }
     }
@@ -180,10 +180,11 @@ final class PostZoomFrame {
     let cardID = UUID()
     weak var view: UIView?
 
-    func capture(_ uri: String, direct: Bool = false) {
-        PostZoomAnchors.shared.cardSources[uri] = direct ? cardID : nil
+    /// Only grid cards use a direct matched source and a like outline.
+    func capture(_ uri: String, gridLiked: Bool? = nil) {
+        PostZoomAnchors.shared.cardSources[uri] = gridLiked != nil ? cardID : nil
         guard let view, let window = view.window else { return }
-        PostZoomAnchors.shared.captureReturn(uri, card: view)
+        PostZoomAnchors.shared.captureReturn(uri, card: view, gridLiked: gridLiked)
         PostZoomAnchors.shared.report(uri, frame: view.convert(view.bounds, to: window))
     }
 }
