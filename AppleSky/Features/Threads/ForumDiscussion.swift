@@ -71,6 +71,7 @@ private struct ForumReader: View {
     @State private var showingCollection = false
     @State private var contributions: [ThreadContribution] = []
     @State private var selectedKind: ThreadContributionKind?
+    @State private var overview = false
     @State private var draft: String?
     @State private var destination: String?
 
@@ -226,6 +227,27 @@ private struct ForumReader: View {
             }
             .font(.subheadline.weight(.semibold))
             let highlights = visibleContributions
+            if watch.contains(uri) {
+                Picker("Watch", selection: Binding(get: { watch.preference(for: uri) },
+                    set: { watch.setPreference($0, for: uri) })) {
+                    ForEach(ForumWatch.WatchPreference.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.menu).font(.subheadline)
+            }
+            if !highlights.isEmpty {
+                DisclosureGroup("Overview", isExpanded: $overview) {
+                    ForEach(highlights.suffix(4).reversed()) { item in
+                        Button { proxy.scrollTo(item.id, anchor: .center) } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Label("\(item.kind.rawValue) · @\(item.post.author.handle)", systemImage: item.kind.icon)
+                                    .font(.caption.bold())
+                                if !ContentLabels.isNsfw(item.post) {
+                                    Text(item.text).lineLimit(2).foregroundStyle(.primary)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+                        }
+                    }
+                }
+            }
             ScrollView(.horizontal) {
                 HStack {
                     ForEach(ThreadContributionKind.allCases, id: \.self) { kind in

@@ -216,6 +216,10 @@ struct ForumActivity: Codable, Equatable {
         var unread: Bool
         var pinned = false
         var needsBaseline: Bool? = nil
+        var preference: WatchPreference?
+        var weeklyStart: Date?
+        var waitingForDigest: Bool?
+
     }
     // Per-account preferences contain only tag names and post URIs. Posts are
     // hydrated again under the current viewer's moderation rules.
@@ -260,6 +264,35 @@ struct ForumActivity: Codable, Equatable {
     private var entries: [String: Entry]
     private(set) var storageError = false
     private(set) var revision = 0
+    enum WatchPreference: String, Codable, CaseIterable {
+        case all = "Every reply", important = "Important updates", solutions = "Solutions only"
+        case author = "Original author", weekly = "Weekly digest"
+    }
+
+    func preference(for root: String) -> WatchPreference { entries[root]?.preference ?? .all }
+    func setPreference(_ value: WatchPreference, for root: String, now: Date = .now) {
+        guard active, !storageError, var entry = entries[root] else { return }
+        var next = entries
+        entry.preference = value
+        entry.weeklyStart = value == .weekly ? now : nil
+        entry.waitingForDigest = nil
+        next[root] = entry
+        commit(next)
+        revision &+= 1
+        discard(root)
+    }
+
+    func qualifyingReply(_ replies: [ThreadView], root: PostView, viewer: String?, includes: (WatchPreference, PostView) -> Bool) -> Bool? {
+        let mode = preference(for: root.uri)
+        guard mode != .all && mode != .weekly, let previous = entries[root.uri]?.latest else { return nil }
+        for reply in replies {
+            guard let post = reply.post, let date = parseISODate(post.record?.createdAt ?? post.indexedAt ?? "") else { continue }
+            if let last = previous.date, date < last { continue }
+            if !previous.ids.contains(post.uri), post.author.did != viewer, includes(mode, post) { return true }
+        }
+        return false
+    }
+
     func isPinned(_ root: String) -> Bool { entries[root]?.pinned == true }
     func setPinned(_ value: Bool, for root: String) {
         guard active, contains(root) else { return }
@@ -362,11 +395,12 @@ struct ForumActivity: Codable, Equatable {
         let ticket: Ticket
         let activity: ForumActivity
         let ownIDs: Set<String>
+        var qualifying: Bool? = nil
     }
 
     /// Persist one refresh batch in a single write, using current entries so
     /// concurrent pin changes and newer read markers survive.
-    func receive(_ updates: [Update]) {
+    func receive(_ updates: [Update], now: Date = .now) {
         var next = entries
         var changed = false
         for update in updates where current(update.ticket) {
@@ -378,10 +412,20 @@ struct ForumActivity: Codable, Equatable {
             } else {
                 let before = entry.latest
                 entry.latest.merge(update.activity)
-                guard entry.latest != before else { continue }
-                // A new timestamp on an existing reply does not make it unread.
                 let own = update.activity.ids.isSubset(of: update.ownIDs)
-                entry.unread = entry.unread || (!own && !entry.latest.ids.isSubset(of: before.ids))
+                let fresh = entry.latest != before && !entry.latest.ids.isSubset(of: before.ids)
+                let eligible = fresh && (update.qualifying ?? !own)
+                if entry.preference == .weekly {
+                    if eligible { entry.waitingForDigest = true }
+                    if entry.waitingForDigest == true, now.timeIntervalSince(entry.weeklyStart ?? .distantPast) >= 7 * 86400 {
+                        entry.unread = true
+                        entry.waitingForDigest = nil
+                        entry.weeklyStart = now
+                    } else if entry.latest == before { continue }
+                } else {
+                    guard entry.latest != before else { continue }
+                    entry.unread = entry.unread || eligible
+                }
             }
             next[root] = entry
             changed = true
@@ -394,7 +438,9 @@ struct ForumActivity: Codable, Equatable {
         var changed = false
         for s in displayed where current(s.ticket) {
             let id = s.ticket.root
-            guard var entry = next[id], entry.unread, entry.latest == s.activity else { continue }
+            guard var entry = next[id], entry.unread || entry.waitingForDigest == true,
+                  entry.latest == s.activity else { continue }
+            entry.waitingForDigest = nil
             entry.unread = false; next[id] = entry; changed = true
         }
         if changed { commit(next) }

@@ -464,7 +464,7 @@ private struct RenderedPostCard: View {
                     threadLink
                 } else if item.reason?.isPin != true, item.reason?.isRepost != true, let feedSource {
                     HStack(spacing: 4) {
-                        FeedBadge(source: feedSource, size: 11)
+                        TuningBadge(post: post, source: feedSource, size: 11)
                         Text(feedSource.label).font(.caption).lineLimit(1).foregroundStyle(.secondary)
                     }
                 }
@@ -724,7 +724,7 @@ private struct RenderedPostCard: View {
             }
             .buttonStyle(.plain)
             if let feedSource {
-                FeedBadge(source: feedSource, size: 12)
+                TuningBadge(post: post, source: feedSource, size: 12)
             }
             Button(action: openPost) {
                 Text(relativeTime(post.record?.createdAt ?? post.indexedAt))
@@ -842,7 +842,7 @@ private struct RenderedPostCard: View {
             if !settings.cardView.isFull { Spacer(minLength: 0) }
             HStack(spacing: 0) {
                 if let feedSource {
-                    FeedBadge(source: feedSource, size: 12)
+                    TuningBadge(post: post, source: feedSource, size: 12)
                 }
                 SaveToBoardButton(post: post, compact: true)
                 GridMenuButton(post: post)
@@ -907,7 +907,6 @@ struct PostContextMenu: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
     @State private var interactions = InteractionStore.shared
-    @State private var bookmarkOverride: Bool?
 
     private var linkURLs: [URL] { PostLinks.urls(in: post) }
     private var reverseImages: [URL] { PostLinks.reverseImageCandidates(in: post) }
@@ -932,58 +931,27 @@ struct PostContextMenu: View {
         if !compact {
             QuotePostButton(post: post, beforeLogin: beforeLogin)
         }
-        if session.isLoggedIn {
-            ActionSubmenu("Discover", systemImage: "sparkles") {
-                Button("Follow topic", systemImage: "plus.circle") { router.followIdea(Interest.seed(post), literal: true) }
+        ActionSubmenu("Discover", systemImage: "sparkles") {
+            if session.isLoggedIn {
+                Button("Tune Home", systemImage: "slider.horizontal.3") {
+                    router.tuning = TuneRequest(post: post)
+                }
+                Button("More like this", systemImage: "hand.thumbsup") {
+                    DiscoveryLibrary.shared.tune(Interest.seed(post), frequency: 3)
+                }
                 Button("Track project", systemImage: "hammer") {
                     let seed = Interest.seed(post)
                     let link = ProjectLinks.inPost(post).first
                     router.push(.library(.edit(Interest(name: link?.lastPathComponent ?? seed, queries: [seed],
                         project: true, repository: link?.absoluteString, contributors: [post.author.handle], threads: [post.forumRoot]))))
                 }
-                let projects = DiscoveryLibrary.shared.prefs.interests.filter(\.project)
-                if !projects.isEmpty {
-                    ActionSubmenu("Add discussion to project") {
-                        ForEach(projects) { project in
-                            Button(project.name) {
-                                var updated = project
-                                if !updated.threads.contains(post.forumRoot) { updated.threads.append(post.forumRoot) }
-                                DiscoveryLibrary.shared.save(updated)
-                            }.disabled(project.threads.contains(post.forumRoot))
-                        }
-                    }
-                }
-                Button("More like this", systemImage: "hand.thumbsup") {
-                    let seed = Interest.seed(post)
-                    router.push(.library(.edit(Interest(name: seed, queries: [seed], frequency: 3))))
-                }
-                ActionSubmenu("Less like this", systemImage: "hand.thumbsdown") {
-                    ForEach(Interest.hideOptions(post), id: \.self) { term in
-                        Button("Hide “\(term)” from Home") {
-                            let library = DiscoveryLibrary.shared
-                            if !library.prefs.excluded.contains(term) { library.prefs.excluded.append(term); library.revision += 1 }
-                        }
-                    }
-                }
             }
+            exploration
         }
         if session.isLoggedIn {
-            ActionSubmenu("Save", systemImage: "bookmark") {
-                Button(bookmarked ? "Remove from saved posts" : "Save post", systemImage: "bookmark") {
-                    Task { await toggleBookmark() }
-                }
-                Button("Save discussion offline", systemImage: "arrow.down.circle") {
-                    router.push(.library(.download(.thread(post.forumRoot))))
-                }
-                Button("Private note", systemImage: "note.text") { router.push(.library(.note(post.uri, "@" + post.author.handle))) }
-                ActionSubmenu("Remind me", systemImage: "clock") {
-                    Button("Tomorrow") { remind(days: 1) }
-                    Button("Next week") { remind(days: 7) }
-                    Button("When the thread gets a reply") { remind(days: nil) }
-                }
-            }
+            Button("Save options", systemImage: "bookmark") { router.saveOptions = post }
+            Button("Hide post", systemImage: "eye.slash") { interactions.hideWithUndo(post) }
         }
-        ActionSubmenu("Explore", systemImage: "magnifyingglass") { exploration }
         ActionSubmenu("Post tools", systemImage: "wrench") {
             if !post.text.isEmpty {
                 Button("Copy text", systemImage: "doc.on.doc") { UIPasteboard.general.string = post.text }
@@ -1099,34 +1067,6 @@ struct PostContextMenu: View {
             }
         } label: {
             Label("Block @\(post.author.handle)", systemImage: "hand.raised")
-        }
-    }
-
-    private func remind(days: Int?) {
-        let due = days.flatMap { Calendar.current.date(byAdding: .day, value: $0, to: Date()) }
-        let reminder = PostReminder(item: .entry(post), root: post.forumRoot, due: due)
-        let did = session.activeDid
-        Task { if did == Notebook.shared.owner { await Notebook.shared.schedule(reminder) } }
-    }
-
-    /// Bluesky's private bookmark, which is a server-side flag rather than a record — so
-    /// the only local state to keep is whether this session has flipped it.
-    private var bookmarked: Bool { bookmarkOverride ?? (post.viewer?.bookmarked == true) }
-
-    private func toggleBookmark() async {
-        let next = !bookmarked
-        bookmarkOverride = next
-        do {
-            try await session.withAuthRetry { [post] t in
-                if next {
-                    try await BskyAPI.createBookmark(t, uri: post.uri, cid: post.cid)
-                } else {
-                    try await BskyAPI.deleteBookmark(t, uri: post.uri)
-                }
-            }
-        } catch {
-            bookmarkOverride = !next
-            Notebook.shared.message = "Couldn’t update saved posts. Try again."
         }
     }
 

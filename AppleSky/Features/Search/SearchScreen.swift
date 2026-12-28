@@ -9,6 +9,12 @@ private func visibleResults(_ posts: [FeedViewPost], hidden: Set<String>, safeOn
 enum SearchFilter: Hashable {
     case bluesky(PostSearchSort)
     case history
+    case collection(CollectionScope)
+
+    var collection: CollectionScope? {
+        if case .collection(let scope) = self { return scope }
+        return nil
+    }
 
     struct Request: Equatable {
         let query: String
@@ -50,10 +56,13 @@ struct SearchScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if focused || !query.isEmpty || filter == .history {
+            if focused || !query.isEmpty || filter == .history || filter.collection != nil {
                 filterPicker
             }
-            if filter == .history {
+            if let scope = filter.collection {
+                CollectionSearch(scope: scope, query: query)
+                    .id(scope.rawValue + (session.activeDid ?? ""))
+            } else if filter == .history {
                 HistoryResults(query: query).id(ReadingLog.shared.owner)
             } else if remoteRequest == nil {
                 discover
@@ -97,7 +106,7 @@ struct SearchScreen: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField(filter == .history ? "Search history" : "Search Bluesky", text: $query)
+            TextField(filter == .history ? "Search history" : "Search " + (filter.collection?.rawValue ?? "Bluesky"), text: $query)
                 .focused($focused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -110,6 +119,11 @@ struct SearchScreen: View {
                         .frame(width: 36, height: 44)
                 }
                 .accessibilityLabel("Clear search")
+            }
+            if query.isEmpty && session.isLoggedIn {
+                Button { focused = false; router.push(.library(.visual)) } label: {
+                    Image(systemName: "photo.badge.magnifyingglass").frame(width: 40, height: 44)
+                }.accessibilityLabel("Search by image")
             }
             if focused {
                 Button { focused = false } label: {
@@ -181,17 +195,29 @@ struct SearchScreen: View {
     }
 
     private var filterPicker: some View {
-        Picker("Search filter", selection: $filter) {
-            ForEach(PostSearchSort.allCases, id: \.self) { sort in
-                Text(sort.label).tag(SearchFilter.bluesky(sort))
-            }
-            Text("History").tag(SearchFilter.history)
-        }
-        .pickerStyle(.segmented)
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(PostSearchSort.allCases, id: \.self) { sort in
+                    filterButton(sort.label, .bluesky(sort))
+                }
+                filterButton("History", .history)
+                ForEach(CollectionScope.allCases, id: \.self) { scope in
+                    filterButton(scope.rawValue, .collection(scope))
+                }
+            }.padding(.horizontal, 12)
+        }.scrollIndicators(.hidden).fixedSize(horizontal: false, vertical: true)
         .accessibilityIdentifier("Search filter")
-        .padding(.horizontal, 12)
         .padding(.vertical, 6)
     }
+
+    private func filterButton(_ label: String, _ value: SearchFilter) -> some View {
+        Button(label) { filter = value }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.bordered).buttonBorderShape(.capsule)
+            .tint(filter == value ? Color.accentColor : .secondary)
+            .accessibilityAddTraits(filter == value ? .isSelected : [])
+    }
+
 
     // MARK: Discover (empty query)
 

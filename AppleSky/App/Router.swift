@@ -143,6 +143,9 @@ final class Router {
 
     func changeViewer(to did: String?) {
         guard did != viewer else { return }
+        tuning = nil
+        saveOptions = nil
+        UndoCenter.shared.clear()
         let keepLocation = did != nil && switchKeepingLocation == did
         switchKeepingLocation = nil
         let previousViewer = viewer
@@ -225,6 +228,8 @@ final class Router {
     let gridShareDirectory = GridShareDirectory()
     var gridShareRequest: GridShareRequest?
     var postEdit: PostEditPresentation?
+    var tuning: TuneRequest?
+    var saveOptions: PostView?
     var postImageRequest: PostView?
     var postInfoRequest: PostView? = nil
     /// Returning from another screen must leave the saved card and offset intact.
@@ -298,12 +303,24 @@ final class Router {
         push(.related(uri: post.uri, account: account))
     }
 
+    private var activePostPath: [Destination] {
+        switch tab {
+        case .home, .compose, .messages: homePath
+        case .search: searchPath
+        case .notifications: notificationsPath
+        case .profile: profilePath
+        }
+    }
+
     /// Seed the first frame and start fetching replies while the post opens.
     func open(_ post: PostView) {
+        let destination = Destination.post(uri: post.uri)
+        let origin = tab
+        let path = activePostPath
+        guard path.last != destination else { return }
         PostSeed.shared.prepare(post)
         let anchors = PostZoomAnchors.shared
         anchors.pin(post.uri)
-        let destination = Destination.post(uri: post.uri)
         if let source = anchors.returns[post.uri], source.canEnter {
             // The destination is live immediately. Animate its appearance separately
             // so the system push does not lock out scroll, reply and video gestures.
@@ -317,6 +334,7 @@ final class Router {
             // Only a synthetic source needs a layout turn before the push.
             Task { @MainActor in
                 await Task.yield()
+                guard origin == tab, path == activePostPath else { return }
                 push(destination)
             }
         }

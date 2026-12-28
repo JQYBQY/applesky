@@ -3,7 +3,7 @@ import SwiftUI
 enum LibraryRoute: Hashable {
     case boards, smart(UUID), notes, note(String, String), reminders
     case offline, download(DownloadPlan), presets
-    case catchUp
+    case catchUp, timeline(UUID), portfolio(String), visual
     case home, history, drafts, interests, edit(Interest)
 }
 
@@ -18,10 +18,13 @@ struct LibraryView: View {
         case .notes: NotesList()
         case .note(let id, let label): NoteEditor(id: id, label: label)
         case .reminders: RemindersList()
+        case .portfolio(let actor): CreatorPortfolio(actor: actor)
+        case .visual: VisualSearch()
         case .offline: OfflineLibrary()
         case .download(let plan): DownloadView(plan: plan)
         case .presets: PresetsView()
         case .catchUp: CatchUpView()
+        case .timeline(let id): CatchUpView(project: id)
         case .interests: InterestList()
         case .edit(let idea): InterestEditor(idea)
         case .home:

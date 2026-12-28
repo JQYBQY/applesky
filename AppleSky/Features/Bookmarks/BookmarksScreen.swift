@@ -2,10 +2,7 @@ import SwiftUI
 
 /// Bluesky's own private bookmarks.
 ///
-/// These are deliberately *not* artboards. A board is an `app.purplesky.collection` record —
-/// public by default, shared with artsky, curated. A bookmark is a private server-side note
-/// to yourself that no one else can see and nothing else syncs. Both exist here because they
-/// answer different questions: "where do I file this?" and "where was that again?"
+/// Artboards have a separate profile visibility flag and use public records.
 struct BookmarksScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
@@ -17,22 +14,26 @@ struct BookmarksScreen: View {
 
     var body: some View {
         Group {
-            if let error, posts.isEmpty {
+            let visible = posts.filter { InteractionStore.shared.bookmarked($0.post) && !InteractionStore.shared.isHidden($0.post.uri) && !settings.hidesAsNsfw($0.post) }
+            if let error, visible.isEmpty {
                 ErrorRetryView(message: error) { await load(reset: true) }
-            } else if posts.isEmpty && loading {
+            } else if visible.isEmpty && loading {
                 ProgressView()
-            } else if posts.isEmpty {
+            } else if visible.isEmpty, let cursor {
+                Button("Load older bookmarks") { Task { await load(reset: false) } }
+                    .task(id: cursor) { await load(reset: false) }
+            } else if visible.isEmpty {
                 ContentUnavailableView("No bookmarks", systemImage: "bookmark",
                                        description: Text("Bookmarks you make here or in any other Bluesky app show up in this list, privately."))
             } else {
-                MasonryGrid(items: posts,
+                MasonryGrid(items: visible,
                             onReachEnd: { Task { await load(reset: false) } }) { item, width in
                     PostCardView(item: item, width: width)
                 }
                 .refreshable { await load(reset: true) }
             }
         }
-        .navigationTitle("Bookmarks")
+        .navigationTitle("Recently saved")
         .navigationBarTitleDisplayMode(.inline)
         .task { if posts.isEmpty { await load(reset: true) } }
     }
@@ -47,10 +48,15 @@ struct BookmarksScreen: View {
                 try await BskyAPI.bookmarks(t, cursor: cursor)
             }
             // Deleted or blocked bookmarks come back as stubs with no author; drop them.
-            let available = page.bookmarks.compactMap { $0.item?.asPostView }
+            let available: [PostView] = page.bookmarks.compactMap {
+                guard var post = $0.item?.asPostView, !settings.hidesAsNsfw(post) else { return nil }
+                if post.viewer == nil { post.viewer = ViewerState() }
+                post.viewer?.bookmarked = true
+                return post
+            }
             let fresh = index.newPosts(available, reset: reset).map { FeedViewPost(post: $0) }
             if reset { posts = fresh } else { posts += fresh }
-            cursor = page.bookmarks.isEmpty ? nil : page.cursor
+            cursor = page.bookmarks.isEmpty || (!reset && page.cursor == cursor) ? nil : page.cursor
         } catch {
             self.error = friendlyError(error)
         }

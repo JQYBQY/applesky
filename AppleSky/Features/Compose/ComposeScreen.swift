@@ -353,7 +353,12 @@ struct ComposeScreen: View {
                         Text("Public reply in this community’s Bluesky discussion.").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                else { destinationPicker }
+                else {
+                    destinationPicker
+                    if autoThread && current == 0 {
+                        RelatedDraftDiscussions(text: segment.text)
+                    }
+                }
                 if !confirmed.isEmpty {
                     Text("\(confirmed.count) of \(pending.count) published. Resume to send the rest.").font(.callout.bold())
                 }

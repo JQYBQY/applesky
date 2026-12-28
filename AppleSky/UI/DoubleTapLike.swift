@@ -43,7 +43,12 @@ private struct DoubleTapLike: ViewModifier {
     }
 
     private func like(_ location: CGPoint) {
-        guard post != nil else { return }
+        guard let post else { return }
+        if let value = UserDefaults.standard.string(forKey: "postDoubleTap"),
+           let action = PostGestureAction(rawValue: value), action != .like {
+            action.run(post, router: router, session: session)
+            return
+        }
         guard session.isLoggedIn else { router.showingLogin = true; return }
         tapLocation = location
         beats += 1

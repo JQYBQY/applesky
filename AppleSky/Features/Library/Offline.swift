@@ -29,6 +29,17 @@ actor ArchiveFiles {
             .compactMap { PrivateFiles.read(Download.self, at: $0.appending(path: "info.json")) }
             .sorted { $0.date > $1.date }
     }
+    func matchingContents(_ items: [Download], query: String, folder: URL) throws -> Set<UUID> {
+        var hits = Set<UUID>()
+        for item in items {
+            try Task.checkCancellation()
+            guard let pages = try? read(folder.appending(path: item.id.uuidString)) else { continue }
+            if pages.contains(where: { CollectionScope.matches($0.author + " " + $0.text, query) }) {
+                hits.insert(item.id)
+            }
+        }
+        return hits
+    }
     func delete(_ item: Download, from folder: URL) throws {
         try FileManager.default.removeItem(at: folder.appending(path: item.id.uuidString))
     }
@@ -72,6 +83,16 @@ actor ArchiveFiles {
 }
 
 struct OfflineLibrary: View {
+    var query = ""
+    @State private var contentHits = Set<UUID>()
+    @State private var searched = ""
+    private struct Search: Hashable {
+        let term: String
+        let items: [UUID]
+    }
+    private var filtered: [Download] {
+        downloads.filter { CollectionScope.matches($0.title, query) || (query == searched && contentHits.contains($0.id)) }
+    }
     @Environment(SessionStore.self) private var session
     @State private var downloads: [Download] = []
     @State private var error: String?
@@ -79,7 +100,12 @@ struct OfflineLibrary: View {
     var body: some View {
         List {
             if let error { Text(error) }
-            ForEach(downloads) { item in
+            let rows = filtered
+            if rows.isEmpty && !downloads.isEmpty && !query.isEmpty {
+                if searched == query { ContentUnavailableView.search(text: query) }
+                else { ProgressView("Searching copies…") }
+            }
+            ForEach(rows) { item in
                 Button { opened = item } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(item.title).lineLimit(2)
@@ -87,7 +113,7 @@ struct OfflineLibrary: View {
                     }
                 }
             }.onDelete { indices in
-                let files = indices.map { downloads[$0] }
+                let files = indices.map { rows[$0] }
                 let directory = LibraryDownloads.folder(session.activeDid)
                 Task {
                     do {
@@ -105,6 +131,18 @@ struct OfflineLibrary: View {
             }
         }
         .task(id: session.activeDid) { await load() }
+        .task(id: Search(term: query, items: downloads.map(\.id))) {
+            let term = query
+            guard !term.isEmpty, !downloads.isEmpty else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(220))
+                let hits = try await ArchiveFiles.shared.matchingContents(downloads, query: term,
+                    folder: LibraryDownloads.folder(session.activeDid))
+                try Task.checkCancellation()
+                contentHits = hits
+                searched = term
+            } catch { return }
+        }
         .sheet(item: $opened) { item in
             NavigationStack {
                 OfflineReader(item: item, directory: LibraryDownloads.folder(session.activeDid).appending(path: item.id.uuidString))

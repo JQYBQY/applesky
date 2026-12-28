@@ -95,6 +95,8 @@ final class InteractionStore {
         get { overrides.storage }
         set {
             overrides = PostLookup(newValue)
+            bookmarks = PostLookup()
+            savingBookmarks = []
             pendingLikes = PostLookup()
             pendingReposts = PostLookup()
             confirmed = PostLookup()
@@ -351,8 +353,15 @@ final class InteractionStore {
     }
 
     func confirmUnfollow(_ request: UnfollowRequest, session: SessionStore) async {
+        let generation = session.generation
+        guard unfollowRequest(for: request.profile, viewer: session.activeDid)?.id == request.id else { return }
         await confirmUnfollow(request, viewer: session.activeDid) { uri in
             try await session.withAuthRetry { t in try await BskyAPI.deleteRecord(t, atUri: uri) }
+        }
+        guard session.generation == generation, followUri(for: request.profile) == nil else { return }
+        UndoCenter.shared.offer("Unfollowed @\(request.profile.handle)") {
+            guard session.generation == generation, let viewer = session.activeDid else { return }
+            Task { await self.follow(profile: request.profile, viewer: viewer, session: session) }
         }
     }
 
@@ -378,6 +387,57 @@ final class InteractionStore {
             if owner === followOverrides { scheduleSave() }
         } catch {
             owner[subject] = before
+        }
+    }
+
+    private var bookmarks = PostLookup<String, Bool>()
+    @ObservationIgnored private var savingBookmarks = Set<String>()
+
+    func bookmarked(_ post: PostView) -> Bool {
+        bookmarks[post.uri] ?? (post.viewer?.bookmarked == true)
+    }
+
+    func bookmarkCount(_ post: PostView) -> Int? {
+        let delta = (bookmarked(post) ? 1 : 0) - (post.viewer?.bookmarked == true ? 1 : 0)
+        let count = (post.bookmarkCount ?? 0) + delta
+        return count > 0 ? count : nil
+    }
+
+    func toggleBookmark(_ post: PostView, session: SessionStore, offerUndo: Bool = true) async {
+        let owner = bookmarks
+        let generation = session.generation
+        let key = post.uri
+        guard session.activeDid != nil, savingBookmarks.insert(key).inserted else { return }
+        defer { if owner === bookmarks { savingBookmarks.remove(key) } }
+        let prior = owner[key]
+        let next = !bookmarked(post)
+        owner[key] = next
+        do {
+            try await session.withAuthRetry { t in
+                if next { try await BskyAPI.createBookmark(t, uri: key, cid: post.cid) }
+                else { try await BskyAPI.deleteBookmark(t, uri: key) }
+            }
+            guard owner === bookmarks, session.generation == generation, offerUndo else { return }
+            UndoCenter.shared.offer(next ? "Saved privately" : "Bookmark removed") {
+                guard self.bookmarks === owner, session.generation == generation, owner[key] == next else { return }
+                Task { await self.toggleBookmark(post, session: session, offerUndo: false) }
+            }
+        } catch {
+            owner[key] = prior
+            if owner === bookmarks { Notebook.shared.message = "Couldn’t update your bookmark. Try again." }
+        }
+    }
+
+    func hideWithUndo(_ post: PostView) {
+        guard !isHidden(post.uri) else { return }
+        let owner = overrides
+        hide(post.uri)
+        UndoCenter.shared.offer("Post hidden") {
+            guard owner === self.overrides, var value = self[post.uri], value.hidden else { return }
+            value.hidden = false
+            self[post.uri] = value.isEmpty ? nil : value
+            self.matches.remember(post)
+            self.scheduleSave()
         }
     }
 

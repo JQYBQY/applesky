@@ -46,9 +46,8 @@ final class PostSeed {
     private var order: [String] = []
 
     func store(_ post: PostView, warmMedia: Bool = true) {
-        if posts[post.uri] == nil {
-            order.append(post.uri)
-        }
+        if posts[post.uri] != nil { order.removeAll { $0 == post.uri } }
+        order.append(post.uri)
         posts[post.uri] = post
         while order.count > Self.cap {
             posts.removeValue(forKey: order.removeFirst())

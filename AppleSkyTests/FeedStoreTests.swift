@@ -12,6 +12,143 @@ import Synchronization
 
 @MainActor
 struct FeedStoreTests {
+    @Test func downloadsCanBeFoundByAuthorOrSavedText() async throws {
+        let files = ArchiveFiles()
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let copy = Download(title: "Old notes", count: 1)
+        let page = ReadingPage(id: "1", text: "Preserve this port", author: "@dev")
+        try await files.save(copy, pages: [page], folder: folder)
+        let hits = try await files.matchingContents([copy], query: "dev PORT", folder: folder)
+        #expect(hits == [copy.id])
+        #expect(Interest.suggestions("Recompiling old video games, especially GTA").contains("gta recomp"))
+    }
+
+    @Test func notificationGroupingPreservesEachReactionAndReply() throws {
+        let uri = "at://did:plc:me/app.bsky.feed.post/1"
+        let events = ["like", "repost", "reply"].map {
+            NotificationView(uri: "at://sender/\($0)/1", cid: "x", author: makeItem("a").post.author,
+                             reason: $0, reasonSubject: uri)
+        }
+        let raw = NotificationGroup.group(events)
+        let groups = ActivityBundle.make(raw, filter: .everything, roots: [])
+        #expect(groups.count == 1)
+        #expect(groups.first?.detail == "1 like · 1 reply · 1 repost")
+        #expect(ActivityBundle.make(raw, filter: .replies, roots: []).first?.events.count == 1)
+        #expect(ActivityBundle.make(raw, filter: .watched, roots: []).isEmpty)
+    }
+
+    @Test func repeatedNavigationAndScrollWorkStayBounded() {
+        let cache = PostSeed()
+        let rows = (0..<1000).map { i -> FeedViewPost in
+            var row = makeItem("post-\(i)")
+            row.post.embed = EmbedView(type: "app.bsky.embed.video#view", playlist: "https://example.org/\(i).m3u8",
+                                       thumbnail: "https://example.org/\(i).jpg")
+            return row
+        }
+        var hits = 0, windows = 0, clips = 0
+        let clock = ContinuousClock()
+        let duration = clock.measure {
+            for i in rows.indices {
+                cache.store(rows[i].post, warmMedia: false)
+                if cache.post(for: rows[i].post.uri) != nil { hits += 1 }
+                if ReelPreload.playlist(after: i, in: rows, allowSensitive: false) != nil { clips += 1 }
+                let previews = MediaWindow.plan(after: i, count: rows.count, backward: false, width: 320,
+                    layout: .cards, wifi: true, allowSensitive: false, fast: true) { rows[$0].post }
+                windows += previews.pictures.count
+            }
+        }
+        #expect(hits == 1000 && clips == 999 && windows == 9945)
+        #expect(cache.post(for: "post-0") == nil)
+        #expect(duration < .seconds(3))
+        print("1,000 offline post opens, video lookups and scroll windows in \(duration)")
+    }
+
+    @Test func collectionTermsNeverReachPublicSearch() {
+        for scope in CollectionScope.allCases {
+            #expect(SearchFilter.collection(scope).remoteRequest(for: "private project") == nil)
+        }
+        let post = makeItem("recompilation").post
+        #expect(CollectionScope.matches(post, "Author RECOMP"))
+        #expect(!CollectionScope.matches(post, "amiga"))
+    }
+
+    @Test func groupingKeepsDistinctCaptionsAndCanExtendAcrossPages() {
+        var first = makeItem("original")
+        first.post.embed = EmbedView(external: EmbedExternalView(uri: "https://example.org/game?utm_medium=feed"))
+        var second = makeItem("different")
+        second.post.embed = EmbedView(external: EmbedExternalView(uri: "https://example.org/game"))
+        var other = makeItem("third")
+        other.post.embed = EmbedView(external: EmbedExternalView(uri: "https://example.org/other"))
+        var groups = HomeGroups()
+        groups.update([first])
+        groups.update([first, second, other])
+        groups.update([first, second, other])
+        #expect(groups.rows.map(\.id) == [first.id, other.id])
+        #expect(groups.groups[first.id]?.map(\.text) == [second.post.text])
+        #expect(groups.positions.byID[other.id] == 1)
+        #expect(CreatorPortfolio.Filter.links.includes(first.post))
+        #expect(!CreatorPortfolio.Filter.images.includes(other.post))
+    }
+
+    @Test func fastSwipesWarmOnePreviewPerPostWithoutStartingAStream() {
+        var photos = (0...12).map { n -> PostView in
+            var post = makeItem("photo-\(n)").post
+            post.embed = EmbedView(images: (0...3).map { EmbedImageView(thumb: "https://test.example/\(n)/\($0)") })
+            return post
+        }
+        photos[2].embed = EmbedView(type: "app.bsky.embed.video#view", playlist: "https://test.example/clip.m3u8", thumbnail: "https://test.example/2/0")
+        let window = MediaWindow.plan(after: 0, count: photos.count, backward: false, width: 330,
+                                      layout: .cards, wifi: true, allowSensitive: false, fast: true) { photos[$0] }
+        #expect(window.clip == nil)
+        #expect(window.pictures.map(\.url.path) == (1...10).map { "/\($0)/0" })
+    }
+
+    @Test func relatedAutoplayLooksForwardOnlyAndSkipsNonVideoItems() {
+        var rows = ["a","b","c","d"].map { makeItem($0) }
+        for i in [0, 1, 3] { rows[i].post.embed = EmbedView(type: "app.bsky.embed.video#view", playlist: "https://media.example/\(i).m3u8") }
+        #expect(ReelPreload.related(after: 1, in: rows, allowSensitive: false) == 3)
+        #expect(ReelPreload.related(after: 3, in: rows, allowSensitive: false) == nil)
+        #expect(ReelPreload.related(after: 2, in: rows, allowSensitive: false) == nil)
+    }
+
+    @Test func oldUndoCannotAffectANewerAction() throws {
+        let center = UndoCenter()
+        var count = 0
+        center.offer("a") { count += 1 }
+        let old = try #require(center.current?.id)
+        center.offer("b") { count += 2 }
+        center.undo(old)
+        let new = try #require(center.current?.id)
+        center.undo(new)
+        center.undo(new)
+        #expect(count == 2)
+    }
+
+    @Test func forumDraftSuggestionsStayOnTopic() async {
+        let posts = ["Game console recompilation", "Console repair", "Sailing"].map { makeItem($0).post }
+        let matches = await DiscussionMatch.suggestions("console recompilation", posts: posts)
+        #expect(matches.map(\.uri) == [posts[0].uri])
+    }
+
+    @Test func weeklyThreadActivityWaitsForNextDigestAndSurvivesRestart() throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let watch = ForumWatch(account: "viewer", defaults: defaults)
+        let start = Date(timeIntervalSince1970: 1000)
+        watch.setWatched(true, for: watch.ticket("thread"))
+        #expect(watch.preference(for: "thread") == .all)
+        watch.setPreference(.weekly, for: "thread", now: start)
+        let reply = ForumActivity(reply: "reply", at: start.addingTimeInterval(600))
+        watch.receive([.init(ticket: watch.ticket("thread"), activity: reply, ownIDs: [])], now: start.addingTimeInterval(660))
+        #expect(!watch.isUnread("thread"))
+        let restored = ForumWatch(account: "viewer", defaults: defaults)
+        #expect(restored.preference(for: "thread") == .weekly)
+        restored.receive([.init(ticket: restored.ticket("thread"), activity: reply, ownIDs: [])], now: start.addingTimeInterval(604800))
+        #expect(restored.isUnread("thread"))
+    }
+
     @Test func tentativeReelIDsDoNotInvalidateMotionObservers() {
         let swipe = ReelSwipe()
         swipe.begin()

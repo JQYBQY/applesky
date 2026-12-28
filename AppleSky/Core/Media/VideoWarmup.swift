@@ -136,8 +136,14 @@ final class VideoWarmup {
         guard nextReel != url else { return }
         let previous = nextReel
         nextReel = nil
-        if let previous, let old = entries.removeValue(forKey: previous) {
-            old.player.replaceCurrentItem(with: nil)
+        if let previous, let old = entries[previous] {
+            if old.parked && url != nil {
+                // Direction changed. Keep the recently viewed player for a reversal.
+                scheduleExpiry(old.player, for: previous)
+            } else {
+                entries[previous] = nil
+                old.player.replaceCurrentItem(with: nil)
+            }
         }
         guard let url, canPreload() else { return }
         // Promote an existing preview too, so scrolling another grid cannot

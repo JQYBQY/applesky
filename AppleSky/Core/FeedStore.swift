@@ -685,6 +685,19 @@ final class FeedStore {
 
     @ObservationIgnored private var positionCache: (hidden: Set<String>, index: FeedPositions)?
 
+    @ObservationIgnored private var collapsed: HomeGroups?
+    @ObservationIgnored private var collapsedScope: UUID?
+    var groupedHome: HomeGroups {
+        let rows = shownItems
+        let scope = packingScope
+        if collapsedScope != scope {
+            collapsed = HomeGroups()
+            collapsedScope = scope
+        }
+        collapsed?.update(rows)
+        return collapsed ?? HomeGroups()
+    }
+
     var positions: FeedPositions {
         guard isCurrentViewer else { return FeedPositions([]) }
         // Register both observable inputs even when the lookup is already built.

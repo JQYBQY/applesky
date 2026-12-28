@@ -129,7 +129,19 @@ struct NotebookData: Codable {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: ids)
         center.removeDeliveredNotifications(withIdentifiers: ids)
+        let removed = offsets.map { data.reminders[$0] }
         data.reminders.remove(atOffsets: offsets)
+        guard let viewer = owner else { return }
+        UndoCenter.shared.offer("Reminder removed") {
+            Task {
+                for entry in removed {
+                    guard self.owner == viewer else { return }
+                    if self.data.reminders.contains(where: { $0.id == entry.id }) { continue }
+                    if let due = entry.due, due > .now { await self.schedule(entry) }
+                    else { self.data.reminders.append(entry) }
+                }
+            }
+        }
     }
 }
 

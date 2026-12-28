@@ -21,6 +21,45 @@ final class SmokeTests: XCTestCase {
         app.launch()
     }
 
+    /// Run on a stable device with representative feed data. Network wait for the
+    /// initial cards is outside the measurement. Keep XCTest baselines per device.
+    func testHomeScrollingPerformance() throws {
+        guard app.buttons["feed-card"].firstMatch.waitForExistence(timeout: 30) else { throw XCTSkip("No feed fixture") }
+        measure(metrics: [XCTOSSignpostMetric.scrollDecelerationMetric]) {
+            app.swipeUp()
+            app.swipeDown()
+        }
+    }
+
+    func testOpenPostPerformance() throws {
+        let card = app.buttons["feed-card"].firstMatch
+        guard card.waitForExistence(timeout: 30) else { throw XCTSkip("No feed fixture") }
+        let options = XCTMeasureOptions()
+        options.invocationOptions = [.manuallyStart, .manuallyStop]
+        options.iterationCount = 3
+        measure(metrics: [XCTClockMetric()], options: options) {
+            startMeasuring()
+            card.tap()
+            XCTAssertTrue(openedPostWatch.waitForExistence(timeout: 10))
+            stopMeasuring()
+            app.buttons["Home"].firstMatch.tap()
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+        }
+    }
+
+    func testFirstReelFramePerformance() throws {
+        guard app.buttons["feed-card"].firstMatch.waitForExistence(timeout: 30) else { throw XCTSkip("No feed fixture") }
+        let start = ContinuousClock.now
+        app.swipeLeft()
+        let ready = app.descendants(matching: .any)["reel-ready"].firstMatch
+        guard ready.exists || app.descendants(matching: .any)["reel-loading"].firstMatch.waitForExistence(timeout: 2) || ready.exists
+            else { throw XCTSkip("First page is not a playable video") }
+        XCTAssertTrue(ready.waitForExistence(timeout: 8))
+        let time = start.duration(to: .now)
+        print("Swipe to first displayed frame including gesture and test harness: \(time)")
+        XCTAssertLessThan(time, .seconds(10))
+    }
+
     /// The bottom bar: Home, Search, New post, Notifications and Profile. Boards stays behind
     /// the account button.
     func testTabsExistAndSwitch() {
@@ -493,7 +532,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertGreaterThan(openedPostWatch.frame.midX, app.frame.width * 0.8)
         XCTAssertLessThan(openedPostWatch.frame.midY, more.frame.minY)
         let share = app.buttons["Share"].firstMatch
-        let bookmark = app.buttons["Save to board"].firstMatch
+        let bookmark = app.buttons["post-bookmark"].firstMatch
         XCTAssertTrue(share.exists && bookmark.exists)
         XCTAssertEqual(more.frame.midY, share.frame.midY, accuracy: 2)
         XCTAssertGreaterThan(more.frame.midX, share.frame.midX)
@@ -741,11 +780,11 @@ final class SmokeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(dock.frame.width, app.frame.width - 2)
         XCTAssertGreaterThan(web.frame.maxY, previewBottom)
         XCTAssertEqual(web.frame.maxY, dock.frame.minY, accuracy: 2)
-        for name in ["Comments", "Repost", "Like", "Save to board", "Share", "More"] {
+        for name in ["Comments", "Repost", "Like", "post-bookmark", "Share", "More"] {
             XCTAssertGreaterThanOrEqual(dock.buttons[name].firstMatch.frame.height, 44)
         }
 
-        XCTAssertLessThan(dock.buttons["Save to board"].firstMatch.frame.midX,
+        XCTAssertLessThan(dock.buttons["post-bookmark"].firstMatch.frame.midX,
                           dock.buttons["Share"].firstMatch.frame.midX)
 
         // Pull all the way from the action row without lifting the bottom
@@ -799,7 +838,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(author.waitForExistence(timeout: 5))
         checkHeader()
         // Pull from the action row, pause with the drawer high up, then let go.
-        let save = dock.buttons["Save to board"].firstMatch
+        let save = dock.buttons["post-bookmark"].firstMatch
         let origin = save.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         origin.press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: 6, dy: -280)),
                      withVelocity: .slow, thenHoldForDuration: 0.35)
@@ -876,14 +915,14 @@ final class SmokeTests: XCTestCase {
                       "Swiping left should land on Reels")
         XCTAssertFalse(app.staticTexts["Nothing to show"].exists, "First entry must not flash the empty feed")
         XCTAssertTrue(app.buttons["Reply"].firstMatch.waitForExistence(timeout: 10))
-        for label in ["Reply", "Repost", "Like", "Save to board", "Share"] {
+        for label in ["Reply", "Repost", "Like", "post-bookmark", "Share"] {
             let action = app.buttons[label].firstMatch
             XCTAssertTrue(action.exists, "Missing action: " + label)
             XCTAssertGreaterThanOrEqual(action.frame.height, 44)
             XCTAssertGreaterThanOrEqual(action.frame.width, 44)
         }
         let reply = app.buttons["Reply"].firstMatch.frame
-        let save = app.buttons["Save to board"].firstMatch.frame
+        let save = app.buttons["post-bookmark"].firstMatch.frame
         let share = app.buttons["Share"].firstMatch.frame
         XCTAssertLessThanOrEqual(reply.maxX, save.minX + 1)
         XCTAssertLessThanOrEqual(save.maxX, share.minX + 1)

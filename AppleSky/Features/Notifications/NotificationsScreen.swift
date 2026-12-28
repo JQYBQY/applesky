@@ -189,6 +189,7 @@ private struct NotificationList: View {
     @State private var requestID = UUID()
     @State private var olderRequest: String?
     @State private var needsFill = false
+    @State private var activityFilter = ActivityFilter.everything
     @State private var pendingSeenAt: String?
 
     // Keep the original unread flags on pages that are part of the initial fill.
@@ -197,7 +198,8 @@ private struct NotificationList: View {
     }
 
     private var fillCursor: String? {
-        guard active, error == nil, olderRequest == nil, needsFill || index.groups.isEmpty else { return nil }
+        guard active, error == nil, olderRequest == nil, needsFill || index.groups.isEmpty,
+              activityFilter == .everything || index.groups.isEmpty else { return nil }
         return cursor
     }
 
@@ -221,9 +223,23 @@ private struct NotificationList: View {
                 }
             } else {
                 List {
-                    NotificationRows(groups: index.groups, subjects: data.subjects,
-                                     bundlePosts: stream == .all) { router.push($0) }
-                        .environment(\.feedPlaybackActive, active && playbackActive)
+                    if stream == .all {
+                        Picker("Activity", selection: $activityFilter) {
+                            ForEach(ActivityFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.menu)
+                        if activityFilter == .watched {
+                            Button("Open watched discussions") { router.openForum(.watched) }
+                        }
+                        ActivityBreakdown(groups: index.groups, subjects: data.subjects, filter: activityFilter)
+                            .environment(\.feedPlaybackActive, active && playbackActive)
+                        if activityFilter != .everything, cursor != nil, !loading {
+                            Button("Load older activity") { Task { await load(reset: false) } }
+                        }
+                    } else {
+                        NotificationRows(groups: index.groups, subjects: data.subjects,
+                                         bundlePosts: false) { router.push($0) }
+                            .environment(\.feedPlaybackActive, active && playbackActive)
+                    }
                     if let error {
                         Button("Retry: \(error)") { Task { await load(reset: retryFromStart) } }
                     } else if loading, olderRequest != nil {

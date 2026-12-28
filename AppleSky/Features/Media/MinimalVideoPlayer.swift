@@ -469,6 +469,17 @@ final class VideoPlayback {
         play()
     }
 
+    func stepFrame(_ direction: Int) {
+        guard pausedByUser, !playing, !scrubbing, let item = backingPlayer?.currentItem else { return }
+        resume = nil
+        if direction > 0 ? item.canStepForward : item.canStepBackward {
+            item.step(byCount: direction)
+        } else {
+            // Some adaptive streams don't expose sample stepping.
+            seek(to: current + Double(direction) / 30)
+        }
+    }
+
     func seek(to seconds: Double) {
         guard duration > 0 else { return }
         current = min(max(seconds, 0), duration)
@@ -865,6 +876,7 @@ struct VideoStage: View {
     /// of it lands on the black bar rather than stealing taps from the picture.
     private static let scrubZoneHeight = ReelControlLayout.trackSpace
     private var isReel: Bool { fillsHeight && !isFullScreen }
+    private var clean: Bool { isReel && OnePostImages.shared.cleanPlayer == ObjectIdentifier(video) }
 
     private var scrubPadding: CGFloat {
         if fillsHeight {
@@ -889,7 +901,7 @@ struct VideoStage: View {
                 }
                 if bottomInset > 0 { Color.black.frame(height: bottomInset) }
             }
-            if !fillsHeight || !video.zoomed {
+            if !fillsHeight || (!video.zoomed && !clean) {
                 Group {
                     if isReel && !playbackEnabled {
                         ParkedReelTrack(fraction: video.fraction)
@@ -898,6 +910,7 @@ struct VideoStage: View {
                             .accessibilityHidden(true)
                     } else {
                         VideoScrubBar(video: video, zoneHeight: Self.scrubZoneHeight)
+                            .accessibilityIdentifier(isReel ? (frameReady.ready ? "reel-ready" : "reel-loading") : "video-scrubber")
                     }
                 }
                     .padding(.bottom, scrubPadding)
@@ -906,7 +919,7 @@ struct VideoStage: View {
         }
         .overlay(alignment: .top) {
             if fillsHeight {
-                if (isFullScreen || reelActionsVisible) && playbackEnabled {
+                if (isFullScreen || reelActionsVisible) && playbackEnabled && !clean {
                     ReelPlaybackIndicators(video: video)
                         .padding(.top, isFullScreen ? 64 : boostTopInset)
                         .opacity(motion?.controlsOpacity ?? 1)
@@ -961,11 +974,12 @@ struct VideoStage: View {
                 surface
                     .frame(width: geo.size.width, height: geo.size.height)
                     .overlay { poster }
+                    .transaction { $0.animation = nil } // Keep poster and layer on the same visible bounds during paging.
                     .modifier(ReelPictureTransform())
                     .clipped()
                     .background(.black)
                     .overlay { VideoPictureTaps(video: video, post: post, collapseCaption: collapseCaption) }
-                    .modifier(VideoSpeedZones(video: video, reel: true, top: boostTopInset,
+                    .modifier(VideoSpeedZones(video: video, reel: true, supportsClean: playbackEnabled && reelActionsVisible, top: boostTopInset,
                                               bottom: reelActionsVisible ? ReelControlLayout.trackOffset + 24 : 0))
             }
             .inlineVideoSource(inlineZoom)
@@ -1024,7 +1038,7 @@ struct VideoStage: View {
     /// mute sits under it, not under the finger that just tapped.
     @ViewBuilder
     private var pauseChrome: some View {
-        if video.pausedByUser, !video.playing, !video.scrubbing {
+        if video.pausedByUser, !video.playing, !video.scrubbing, !clean {
             VStack(spacing: 16) {
                 Image(systemName: "pause.fill")
                     .font(.system(size: 52, weight: .semibold))
@@ -1032,20 +1046,34 @@ struct VideoStage: View {
                     .shadow(color: .black.opacity(0.45), radius: 10)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-                Button {
-                    video.toggleMuted()
-                } label: {
-                    Image(systemName: video.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
+                HStack(spacing: 14) {
+                    if fillsHeight { stepButton(-1) }
+                    Button {
+                        video.toggleMuted()
+                    } label: {
+                        Image(systemName: video.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel(video.muted ? "Unmute" : "Mute")
+                    if fillsHeight { stepButton(1) }
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel(video.muted ? "Unmute" : "Mute")
             }
         }
+    }
+
+    private func stepButton(_ delta: Int) -> some View {
+        Button { video.stepFrame(delta) } label: {
+            Image(systemName: delta < 0 ? "backward.frame.fill" : "forward.frame.fill")
+                .foregroundStyle(.white).frame(width: 44, height: 44).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel(delta < 0 ? "Previous frame" : "Next frame")
     }
 
     /// Hold-to-speed badge. In one-post mode it sits under the feed picker so it never
@@ -1409,6 +1437,7 @@ private struct ZoomableVideoPicture<Picture: View, Touches: View>: View {
 private struct VideoSpeedZones: ViewModifier {
     let video: VideoPlayback
     var reel = false
+    var supportsClean = false
     var top: CGFloat = 0
     var bottom: CGFloat = 0
 
@@ -1421,9 +1450,13 @@ private struct VideoSpeedZones: ViewModifier {
                 GeometryReader { geo in
                     let width = geo.size.width * (reel ? 0.25 : 0.4)
                     HStack(spacing: 0) {
-                        HoldSpeedZone(video: video, reel: reel).frame(width: width)
-                        Spacer(minLength: 0)
-                        HoldSpeedZone(video: video, reel: reel).frame(width: width)
+                        HoldSpeedZone(video: video, reel: reel, supportsClean: supportsClean).frame(width: width)
+                        if supportsClean {
+                            HoldSpeedZone(video: video, reel: reel, center: true, supportsClean: true)
+                        } else {
+                            Spacer(minLength: 0)
+                        }
+                        HoldSpeedZone(video: video, reel: reel, supportsClean: supportsClean).frame(width: width)
                     }
                     .padding(.top, top)
                     .padding(.bottom, bottom)
@@ -1488,6 +1521,9 @@ private struct ReelPlaybackIndicators: View {
 private struct HoldSpeedZone: View {
     let video: VideoPlayback
     let reel: Bool
+    var center = false
+    var supportsClean = false
+    @State private var hiding = false
     @State private var hold: ReelSpeedHold?
     @State private var selection: Float?
 
@@ -1496,7 +1532,17 @@ private struct HoldSpeedZone: View {
             .background(HoldPress { state, translation in
                 switch state {
                 case .began:
-                    guard hold == nil, video.playing, !video.zoomed, !video.scrubbing, !video.boosting else { return }
+                    guard hold == nil, !video.zoomed, !video.scrubbing, !video.boosting else { return }
+                    if supportsClean {
+                        let choice = ReelHoldAction(rawValue: UserDefaults.standard.string(forKey: "reelHold") ?? "") ?? .center
+                        if choice == .anywhere || (center && choice == .center) {
+                            hiding = true
+                            OnePostImages.shared.cleanPlayer = ObjectIdentifier(video)
+                            return
+                        }
+                        if center && choice != .speed { return }
+                    }
+                    guard video.playing else { return }
                     hold = ReelSpeedHold(original: video.speed)
                     selection = nil
                     video.boosting = true
@@ -1528,6 +1574,10 @@ private struct HoldSpeedZone: View {
     }
 
     private func finish(cancelled: Bool) {
+        if hiding {
+            hiding = false
+            if OnePostImages.shared.cleanPlayer == ObjectIdentifier(video) { OnePostImages.shared.cleanPlayer = nil }
+        }
         guard let hold else { return }
         self.hold = nil
         let rate = hold.released(selection: selection, cancelled: cancelled || !video.boosting, inReel: reel)

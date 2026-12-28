@@ -66,7 +66,7 @@ struct MediaWindow {
 
     static func plan(after index: Int, count: Int, backward: Bool, width: CGFloat,
                      layout: Layout, wifi: Bool, allowSensitive: Bool,
-                     parse: (String) -> URL? = { URL(string: $0) },
+                     fast: Bool = false, parse: (String) -> URL? = { URL(string: $0) },
                      post: (Int) -> PostView) -> Self {
         var result = Self()
         guard width > 0, (0..<count).contains(index) else { return result }
@@ -79,7 +79,7 @@ struct MediaWindow {
             guard i >= 0, i < count, result.pictures.count < budget else { break }
             let row = post(i)
             guard eligible(row, allowSensitive: allowSensitive) else { continue }
-            if layout == .cards || layout == .photos, step <= (wifi ? 5 : 2),
+            if !fast, layout == .cards || layout == .photos, step <= (wifi ? 5 : 2),
                let raw = row.author.avatar, let url = parse(raw), url.scheme == "https" {
                 // Card avatars share the smallest decode bucket (under 64 points).
                 avatars.append(Picture(url: url, width: 44))
@@ -97,7 +97,7 @@ struct MediaWindow {
                 if let poster = source.preview(at: 0, parse: parse) {
                     result.pictures.append(Picture(url: poster, width: layout == .reels ? 600 : width))
                 }
-                if wifi, layout != .profile, layout != .reels, step <= 4, result.clip == nil,
+                if !fast, wifi, layout != .profile, layout != .reels, step <= 4, result.clip == nil,
                    let url = parse(playlist), url.scheme?.lowercased() == "https", url.host != nil {
                     result.clip = Clip(url: url, width: width, aspect: aspect)
                 }
@@ -107,13 +107,13 @@ struct MediaWindow {
             let carousel = layout == .photos || layout == .reels
             let forumAlbum = layout == .forum && source.count > 1
             let previewWidth = forumAlbum ? ForumAlbumLayout.slideWidth(width) : width
-            let shown = min(source.count, carousel || forumAlbum ? 2 : 4, budget - result.pictures.count)
+            let shown = min(source.count, fast ? 1 : (carousel || forumAlbum ? 2 : 4), budget - result.pictures.count)
             for slide in 0..<shown {
                 guard let url = source.preview(at: slide, parse: parse) else { continue }
                 result.pictures.append(Picture(url: url, width: previewWidth))
             }
             // Only the nearest carousel's first slide gets a full decode.
-            if carousel, wifi, step == 1, result.pictures.count < budget, width <= 500, let first = source.first, !first.isGIF,
+            if !fast, carousel, wifi, step == 1, result.pictures.count < budget, width <= 500, let first = source.first, !first.isGIF,
                let full = first.fullURL, full != first.thumbURL || layout == .reels {
                 result.pictures.append(Picture(url: full, width: width * 2))
             }
@@ -161,7 +161,7 @@ final class LookaheadBatch {
 final class MediaLookahead {
     private typealias Picture = MediaWindow.Picture
     private var urls = PreviewURLs()
-    private var anchors: [Int: Int] = [:]
+    private var anchors: [Int: (index: Int, time: TimeInterval, backward: Bool)] = [:]
     private var windows: [Int: MediaWindow] = [:]
     private var pending: [Picture] = []
     private var handoff: [Int: [Picture]] = [:]
@@ -174,10 +174,18 @@ final class MediaLookahead {
               allowSensitive: Bool, scale: CGFloat, isLast: Bool, post: (Int) -> PostView) {
         let network = NetworkMonitor.shared
         guard network.canPreloadImages else { stop(); return }
-        let previous = anchors.updateValue(index, forKey: lane)
-        let plan = MediaWindow.plan(after: index, count: count, backward: index < (previous ?? index),
+        let now = ProcessInfo.processInfo.systemUptime
+        let oldAnchor = anchors[lane]
+        let previous = oldAnchor?.index
+        let distance = index - (previous ?? index)
+        let backward = distance == 0 ? oldAnchor?.backward ?? false : distance < 0
+        let fast = layout != .reels && distance != 0 &&
+            now - (oldAnchor?.time ?? now) < 0.10 * Double(min(4, abs(distance)))
+        if distance != 0 || previous == nil { anchors[lane] = (index, now, backward) }
+        // At speed, spend the same byte/request budget on more first frames.
+        let plan = MediaWindow.plan(after: index, count: count, backward: backward,
                                     width: width, layout: layout, wifi: network.canPreloadVideo,
-                                    allowSensitive: allowSensitive, parse: urls.resolve, post: post)
+                                    allowSensitive: allowSensitive, fast: fast, parse: urls.resolve, post: post)
         // LazyVStack can mount several rows in one turn. Let their image
         // views join work from the previous window before dropping it.
         let old = windows.updateValue(plan, forKey: lane)

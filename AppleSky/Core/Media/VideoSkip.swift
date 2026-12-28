@@ -43,6 +43,17 @@ enum VideoContext {
 }
 
 enum ReelPreload {
+    static func related(after index: Int, in items: [FeedViewPost], allowSensitive: Bool) -> Int? {
+        guard items.indices.contains(index), PostMedia.source(items[index].post.embed)?.isVideo == true else { return nil }
+        let source = items[index].post
+        let tags = Set(ForumCommunity.tags(source))
+        return items.indices.dropFirst(index + 1).prefix(8).first { i in
+            let post = items[i].post
+            return post.uri != source.uri && playlist(for: post, allowSensitive: allowSensitive) != nil &&
+                (source.author.did == post.author.did || !tags.isDisjoint(with: ForumCommunity.tags(post)))
+        }
+    }
+
     static func playlist(after index: Int, in items: [FeedViewPost], allowSensitive: Bool,
                          backward: Bool = false) -> URL? {
         guard items.indices.contains(index) else { return nil }

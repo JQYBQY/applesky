@@ -116,12 +116,19 @@ struct ImmersiveFeedPane: View {
         store.shownItem(id: currentId)?.post ?? items.first?.post
     }
 
+    @AppStorage("relatedVideo") private var related = false
+    private func relatedIndex(_ index: Int) -> Int? {
+        guard related && settings.videoAutoscroll && !settings.textOnly else { return nil }
+        return ReelPreload.related(after: index, in: items, allowSensitive: settings.nsfw == .nsfw)
+    }
+
     private var upcomingVideo: URL? {
         guard isActive, scenePhase == .active, !settings.textOnly, commentsFor == nil, !showingFeeds,
               NetworkMonitor.shared.canPreloadVideo,
               let id = currentId ?? items.first?.id, let index = store.positions.byID[id] else { return nil }
+        if let next = relatedIndex(index) { return PostMedia.source(items[next].post.embed)?.playlistURL }
         return ReelPreload.playlist(after: index, in: items, allowSensitive: settings.nsfw == .nsfw,
-                                    backward: backward)
+                                    backward: backward && !settings.videoAutoscroll)
     }
 
     var body: some View {
@@ -173,8 +180,8 @@ struct ImmersiveFeedPane: View {
                 topTrailingChrome
             }
             .homeSideControls()
-            .opacity(commentsFor == nil && !OnePostImages.shared.fullscreenVideo ? 1 : 0)
-            .allowsHitTesting(commentsFor == nil && !OnePostImages.shared.fullscreenVideo)
+            .opacity(commentsFor == nil && !OnePostImages.shared.hideControls ? 1 : 0)
+            .allowsHitTesting(commentsFor == nil && !OnePostImages.shared.hideControls)
         }
         .overlay(alignment: .top) { feedPanelLayer }
         .overlay(alignment: .bottom) { saveToastBanner }
@@ -207,7 +214,11 @@ struct ImmersiveFeedPane: View {
             VideoWarmup.shared.setReelScope(scope)
             if scope == nil { swipe = ReelSwipe() }
         }
-        .onDisappear { VideoWarmup.shared.setReelScope(nil) }
+        .onDisappear {
+            OnePostImages.shared.cleanPlayer = nil
+            VideoWarmup.shared.setReelScope(nil)
+        }
+        .onChange(of: isActive) { if !isActive { OnePostImages.shared.cleanPlayer = nil } }
         .task(id: ReelPreparation(scope: reelScope, moving: pagerMoving, url: next)) {
             // Let the incoming view claim its reservation in this update.
             guard !pagerMoving else { return }
@@ -259,7 +270,8 @@ struct ImmersiveFeedPane: View {
         if index == items.count - 1 { await store.loadMore() }
         guard stillCurrent(), !busy(),
               let next = FlowPaging.nextID(after: source, in: items, positions: store.positions) else { return }
-        withAnimation(.easeInOut(duration: 0.35)) { currentId = next }
+        let target = store.positions.byID[source].flatMap(relatedIndex).map { items[$0].id } ?? next
+        withAnimation(.easeInOut(duration: 0.35)) { currentId = target }
     }
 
     /// Opening comments uses the system sheet animation.
@@ -657,7 +669,12 @@ private struct ImmersivePostPage: View {
                                                  })
                             .padding(.bottom, 2)
                         }
-                        if let feedSource { feedTag(feedSource) }
+                        if let feedSource {
+                            Button {
+                                if session.isLoggedIn { router.tuning = TuneRequest(post: post, source: feedSource) }
+                                else { router.showingLogin = true }
+                            } label: { feedTag(feedSource) }.buttonStyle(.plain)
+                        }
                         if let context = item.threadContext(roots: threadRoots) {
                             Button {
                                 leave(.post(uri: context.parentURI ?? post.uri))
@@ -676,8 +693,8 @@ private struct ImmersivePostPage: View {
                     .padding(.horizontal, 14)
                     .padding(.bottom, overlayBottom)
                 }
-                .opacity(compact || zoomed || scrubbing ? 0 : 1)
-                .allowsHitTesting(!compact && !zoomed && !scrubbing)
+                .opacity(compact || zoomed || scrubbing || OnePostImages.shared.cleanPlayer != nil ? 0 : 1)
+                .allowsHitTesting(!compact && !zoomed && !scrubbing && OnePostImages.shared.cleanPlayer == nil)
             }
             .modifier(ReelZoomGesture(uri: post.uri, media: media, video: hasVideoControls,
                                       active: isActive && !blurred, compact: compact,
@@ -968,6 +985,8 @@ final class OnePostImages {
 
     var zoomedURI: String?
     var fullscreenVideo = false
+    var cleanPlayer: ObjectIdentifier?
+    var hideControls: Bool { fullscreenVideo || cleanPlayer != nil }
     private let positions = PostLookup<String, Int>()
 
     func position(for uri: String?) -> Int {

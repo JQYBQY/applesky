@@ -1068,7 +1068,8 @@ private struct ForumPane: View {
                     return p.uri
                 })
                 Notebook.shared.receivedReply(root: root, date: summary.activity.date, viewer: session.activeDid)
-                let update = ForumWatch.Update(ticket: ticket, activity: summary.activity, ownIDs: ownIDs)
+                let update = ForumWatch.Update(ticket: ticket, activity: summary.activity, ownIDs: ownIDs,
+                    qualifying: watch.qualifyingReply(summary.newestFirst, root: post, viewer: session.activeDid) { $0.includes($1, root: post) })
                 staged.append((update, SavedThread(root: post, summary: summary), tree, hidden))
                 if staged.count >= 4 { publishBatch() }
             }

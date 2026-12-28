@@ -49,7 +49,7 @@ struct HomePager: View {
     private var zoomingMedia: Bool { current == .immersive && OnePostImages.shared.zoomedURI != nil }
 
     private var hideReelChrome: Bool {
-        onePostCommentsOpen || (current == .immersive && OnePostImages.shared.fullscreenVideo)
+        onePostCommentsOpen || (current == .immersive && OnePostImages.shared.hideControls)
     }
 
     /// Whichever feed one-post mode is reading right now.
@@ -133,7 +133,7 @@ struct HomePager: View {
         .toolbar(.hidden, for: .navigationBar)
         // The comments panel runs to the bottom of the screen, where the tab bar would sit on it.
         .toolbar(hideReelChrome ? .hidden : .visible, for: .tabBar)
-        .statusBarHidden(current == .immersive && OnePostImages.shared.fullscreenVideo)
+        .statusBarHidden(current == .immersive && OnePostImages.shared.hideControls)
         .ignoresSafeArea(edges: .horizontal)
         .onAppear {
             guard !restoredPane else { return }

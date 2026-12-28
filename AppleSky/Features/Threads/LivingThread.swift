@@ -215,3 +215,16 @@ struct LivingThread: View {
         }.buttonStyle(.borderless).padding(.vertical, 5)
     }
 }
+
+extension ForumWatch.WatchPreference {
+    func includes(_ post: PostView, root: PostView) -> Bool {
+        switch self {
+        case .all, .weekly: return true
+        case .author: return post.author.did == root.author.did
+        case .important, .solutions:
+            let entry = ThreadContribution.collect(root: root.uri, posts: [post]).first
+            return self == .solutions ? entry?.categories.contains(.solution) == true :
+                (post.author.did == root.author.did || entry != nil)
+        }
+    }
+}

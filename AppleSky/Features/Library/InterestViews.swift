@@ -10,6 +10,8 @@ struct InterestEditor: View {
     @State private var terms: String
     @State private var sample: [PostView] = []
     @State private var status = ""
+    @State private var communities: [ForumSpace] = []
+    @Environment(Router.self) private var router
     @State private var loading = false
     @State private var previewTask: Task<Void, Never>?
     private let editing: Bool
@@ -32,6 +34,10 @@ struct InterestEditor: View {
                 }.disabled(idea.name.isEmpty)
             }
             Section {
+                if searches.isEmpty && !editing && !idea.name.isEmpty {
+                    Text("Suggested searches · " + Interest.suggestions(idea.name).joined(separator: ", "))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 TextField("GTA recomp, GTA native port", text: $terms, axis: .vertical)
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
                 Picker("Show in Home", selection: $idea.frequency) {
@@ -61,7 +67,8 @@ struct InterestEditor: View {
                 if idea.project { Text("Catch Up checks recent posts by these contributors, GitHub releases, Tangled issues and pull requests, or Bluesky mentions for other repository links.") }
             }
             Section {
-                Button("Preview matches", systemImage: "magnifyingglass") {
+                Button("Find posts and projects", systemImage: "magnifyingglass") {
+                    if searches.isEmpty { terms = Interest.suggestions(idea.name).joined(separator: ", ") }
                     previewTask?.cancel()
                     let queries = searches
                     previewTask = Task {
@@ -71,36 +78,89 @@ struct InterestEditor: View {
                         var seen = Set<String>()
                         for q in queries.prefix(4) {
                             do {
-                                let found = try await DiscoverySearch.posts(q, session: session, settings: settings)
-                                sample += found.filter { seen.insert($0.uri).inserted }.prefix(3)
+                                for sort in ["latest", "top"] {
+                                    let found = try await DiscoverySearch.posts(q, session: session, settings: settings, sort: sort)
+                                    try Task.checkCancellation()
+                                    for post in found.filter({ !seen.contains($0.uri) }).prefix(3) where seen.insert(post.uri).inserted {
+                                        sample.append(post)
+                                    }
+                                }
                             } catch { if !Task.isCancelled { status = "Some searches failed. Try again." } }
                             if Task.isCancelled { return }
                         }
                         if sample.isEmpty && status.isEmpty { status = "No matches yet. Try a shorter phrase." }
                         loading = false
                     }
-                }.disabled(searches.isEmpty || loading)
+                }.disabled((searches.isEmpty && idea.name.isEmpty) || loading)
                 if loading { ProgressView() }
                 if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
                 ForEach(sample) { VisitRow(item: .entry($0)) }
             }
+            if !sample.isEmpty {
+                let picks = sample.filter { !ContentLabels.isNsfw($0) }
+                Section("Include in this project") {
+                    let handles = Interest.unique(picks.map(\.author.handle))
+                    ForEach(handles.prefix(5), id: \.self) { handle in
+                        Button("Posts by @\(handle)", systemImage: "person.badge.plus") {
+                            idea.project = true
+                            people = Interest.unique(people.components(separatedBy: ",") + [handle]).joined(separator: ", ")
+                        }.disabled(people.components(separatedBy: ", ").contains(handle))
+                    }
+                    let links = Interest.unique(picks.flatMap { ProjectLinks.inPost($0).map(\.absoluteString) })
+                    ForEach(links.prefix(4), id: \.self) { url in
+                        Button(url, systemImage: "hammer") { idea.project = true; repository = url }
+                            .disabled(url == repository)
+                    }
+                    ForEach(picks.filter { ($0.replyCount ?? 0) > 0 }.prefix(4)) { post in
+                        Button("Discussion · " + post.forumSubject, systemImage: "bubble.left.and.bubble.right") {
+                            idea.project = true
+                            idea.threads.append(post.forumRoot)
+                        }.disabled(idea.threads.contains(post.forumRoot)).lineLimit(2)
+                    }
+                }
+            }
+            if let term = searches.first {
+                Section {
+                    Button("Find related communities", systemImage: "person.3") {
+                        Task {
+                            do {
+                                let found = try await ForumDirectory.load(.coves, query: term)
+                                if searches.first == term {
+                                    communities = Array(found.prefix(6))
+                                    if found.isEmpty { status = "No community matches yet." }
+                                }
+                            } catch { status = "Community search unavailable." }
+                        }
+                    }
+                    ForEach(communities) { space in
+                        Button(space.title) { router.openBrowser(url: space.url, post: nil) }
+                    }
+                } footer: { Text("This sends the first search term to the public Coves directory.") }
+            }
         }
-        .navigationTitle(editing ? "Edit interest" : "Follow an idea")
+        .navigationTitle(editing ? "Edit interest" : "Follow anything")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: terms) { previewTask?.cancel(); sample = []; status = ""; loading = false }
+        .onChange(of: terms) { old, _ in
+            if !old.isEmpty { previewTask?.cancel(); sample = []; status = ""; loading = false }
+            communities = []
+        }
         .onDisappear { previewTask?.cancel(); loading = false }
         .toolbar {
             Button(editing ? "Save" : "Follow") {
                 idea.repository = idea.project ? normalizedRepository : nil
                 idea.contributors = idea.project ? Interest.unique(people.replacingOccurrences(of: "@", with: "").components(separatedBy: ",")) : []
                 if !idea.project { idea.threads = [] }
-                idea.queries = searches
+                idea.queries = effectiveQueries
                 if idea.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { idea.name = searches.first ?? idea.repository ?? "Project" }
                 DiscoveryLibrary.shared.save(idea)
                 dismiss()
-            }.disabled((searches.isEmpty && (!idea.project || normalizedRepository == nil)) ||
+            }.disabled((effectiveQueries.isEmpty && (!idea.project || normalizedRepository == nil)) ||
                         (idea.project && !repository.isEmpty && normalizedRepository == nil))
         }
+    }
+
+    private var effectiveQueries: [String] {
+        searches.isEmpty && !editing && normalizedRepository == nil ? Interest.suggestions(idea.name) : searches
     }
 
     private var normalizedRepository: String? {
@@ -119,9 +179,11 @@ struct InterestList: View {
         @Bindable var library = library
         List {
             Section {
-                Button("Follow an idea", systemImage: "plus.circle") { router.followIdea() }
+                Button("Follow anything", systemImage: "plus.circle") { router.followIdea() }
                 Toggle("Mix discoveries into Home", isOn: $library.prefs.mixIn)
                     .onChange(of: library.prefs.mixIn) { library.revision += 1 }
+                Toggle("Group repeated links and media", isOn: Binding(
+                    get: { library.prefs.collapseCopies == true }, set: { library.prefs.collapseCopies = $0 }))
                 Picker("Discovery frequency", selection: $library.prefs.strength) {
                     Text("Light").tag(1)
                     Text("Balanced").tag(2)
@@ -130,12 +192,17 @@ struct InterestList: View {
             } footer: { Text("Changes apply to AppleSky’s Home mix for this account. Your original feeds stay intact.") }
             Section("Interests") {
                 ForEach(library.prefs.interests) { idea in
-                    Button { router.push(.library(.edit(idea))) } label: {
+                    HStack {
+                        Button { router.push(.library(.edit(idea))) } label: {
                         VStack(alignment: .leading) {
                             Text(idea.name)
                             Text(idea.queries.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                         }
-                    }
+                        }
+                        Spacer()
+                        Button("Timeline", systemImage: "clock") { router.push(.library(.timeline(idea.id))) }
+                            .font(.caption)
+                    }.buttonStyle(.borderless)
                 }.onDelete { library.prefs.interests.remove(atOffsets: $0); library.revision += 1 }
             }
             Section("Hide from Home") {

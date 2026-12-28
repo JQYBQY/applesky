@@ -28,6 +28,11 @@ struct SettingsScreen: View {
                 }
             }
 
+            Section {
+                NavigationLink { GestureSettings() } label: {
+                    Label("Gestures & playback", systemImage: "hand.tap")
+                }
+            }
             Section("Appearance") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Theme").accessibilityHidden(true)

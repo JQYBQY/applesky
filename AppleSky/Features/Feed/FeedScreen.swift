@@ -118,7 +118,8 @@ struct FeedScreen: View {
     @ViewBuilder
     private func content(topSpacing: CGFloat) -> some View {
         @Bindable var router = router
-        let items = store.shownItems
+        let grouped = DiscoveryLibrary.shared.prefs.collapseCopies == true ? store.groupedHome : nil
+        let items = grouped?.rows ?? store.shownItems
         let mixing = settings.isMixingFeeds() || !DiscoveryLibrary.shared.prefs.interests.isEmpty
         // Keep the pull gesture's scroll view mounted when the last visible
         // posts are filtered out locally, or SwiftUI cancels the network task.
@@ -136,8 +137,8 @@ struct FeedScreen: View {
         } else {
             MasonryGrid(items: items,
                         onReachEnd: { Task { await store.loadMore() } },
-                        threadRoots: store.positions.roots,
-                        appendScope: store.packingScope, trustedPrefix: true,
+                        threadRoots: grouped?.positions.roots ?? store.positions.roots,
+                        appendScope: grouped?.scope ?? store.packingScope, trustedPrefix: true,
                         backdrop: .homeBackdrop,
                         viewSettings: $router.showingQuickSettings,
                         topSpacing: topSpacing,
@@ -148,12 +149,15 @@ struct FeedScreen: View {
                             return router.pendingFeedItem
                         },
                         layoutAnchor: {
-                            let positions = store.positions
+                            let positions = grouped?.positions ?? store.positions
                             return positions.firstVisible(in: visible.uris) ?? router.feedItem.flatMap { positions.byID[$0] }
                         }) { item, width in
-                PostCardView(item: item, width: width, visible: visible,
-                             feedSource: mixing ? store.source(of: item) : nil,
-                             tracksRead: true)
+                VStack(spacing: 0) {
+                    PostCardView(item: item, width: width, visible: visible,
+                                 feedSource: mixing ? store.source(of: item) : nil,
+                                 tracksRead: true)
+                    if let others = grouped?.groups[item.id] { MoreCaptions(posts: others) }
+                }
                     // With the feed panel open a tap on a card only closes the panel; the feed
                     // still scrolls underneath.
                     .allowsHitTesting(!showingFeeds)

@@ -182,7 +182,6 @@ struct PostActionCluster: View {
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
     @State private var interactions = InteractionStore.shared
-    @State private var boards = BoardsStore.shared
     @State private var showingSave = false
 
     var body: some View {
@@ -247,14 +246,19 @@ struct PostActionCluster: View {
     }
 
     private var bookmarkItem: some View {
-        let isSaved = boards.membership.contains(post.uri)
-        return item(isSaved ? "bookmark.fill" : "bookmark",
-             count: post.visibleBookmarkCount,
-             tint: isSaved ? Color.accentColor : nil,
-             label: isSaved ? "Saved to board" : "Save to board") {
+        let saved = interactions.bookmarked(post)
+        let count = interactions.bookmarkCount(post)
+        return SaveGesture(saved: saved, tap: {
+            guard signedIn else { return }
+            Task { await interactions.toggleBookmark(post, session: session) }
+        }, hold: {
             guard signedIn else { return }
             showingSave = true
+        }) {
+            itemLabel(saved ? "bookmark.fill" : "bookmark", count: count)
+                .foregroundStyle(saved ? AnyShapeStyle(Color.accentColor) : restingStyle)
         }
+        .accessibilityValue(count.map { String($0) } ?? "")
     }
 
     /// Keep the confirmation step for public reposts.

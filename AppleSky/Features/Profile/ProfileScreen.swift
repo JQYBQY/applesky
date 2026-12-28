@@ -1000,6 +1000,7 @@ struct ProfileScreen: View {
 
     @ViewBuilder
     private func profileMenu(_ p: ProfileViewDetailed) -> some View {
+        Button("Portfolio & search", systemImage: "rectangle.grid.2x2") { router.push(.library(.portfolio(p.did))) }
         if isMe {
             Button("Private library", systemImage: "books.vertical") { router.push(.library(.home)) }
             Divider()

@@ -163,10 +163,11 @@ private struct InteractiveProfilePushModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppSettings.self) private var settings
 
+    @AppStorage("postSwipeLeft") private var action = PostGestureAction.profile
     @State private var prepared: ProfileArrival?
 
     private var preparationKey: ProfileArrivalKey? {
-        guard let slide, slide.arrival == nil, let post else { return nil }
+        guard action == .profile, let slide, slide.arrival == nil, let post else { return nil }
         return ProfileArrivalKey(postURI: post.uri, author: post.author.did, viewer: session.active?.did)
     }
 
@@ -177,7 +178,7 @@ private struct InteractiveProfilePushModifier: ViewModifier {
                                      reservingLeadingEdge: reservingLeadingEdge,
                                      width: slide.width,
                                      onBegan: { height in
-                                         guard let post, !slide.landed else { return }
+                                         guard action == .profile, let post, !slide.landed else { return }
                                          let entry = prepared
                                          prepared = nil // ownership moves to the slide, even mid-request
                                          slide.begin(post, session: session, mode: settings.mediaMode, safeOnly: settings.nsfw == .sfw,
@@ -185,7 +186,11 @@ private struct InteractiveProfilePushModifier: ViewModifier {
                                      },
                                      onChanged: slide.track,
                                      onEnded: { p, v in
-                                         slide.end(p, velocity: v, router: router, reduceMotion: reduceMotion)
+                                         if action == .profile {
+                                             slide.end(p, velocity: v, router: router, reduceMotion: reduceMotion)
+                                         } else if let post, ProfileSwipeMotion.commits(progress: p, velocity: v, width: slide.width) {
+                                             action.run(post, router: router, session: session)
+                                         }
                                      },
                                      onCancel: {
                                          slide.end(slide.progress, velocity: 0, router: router,

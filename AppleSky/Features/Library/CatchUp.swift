@@ -103,6 +103,13 @@ struct CatchUpView: View {
     @Environment(Router.self) private var router
     @State private var library = DiscoveryLibrary.shared
     @State private var entries: [Visit] = []
+    @State private var origins: [String: Set<UpdateSource>] = [:]
+    @State private var oldestFirst = false
+    init(project: UUID? = nil) {
+        _selected = State(initialValue: project)
+        _allDates = State(initialValue: project != nil)
+        _oldestFirst = State(initialValue: project != nil)
+    }
     @State private var sources: [UpdateSource] = []
     @State private var busy = false
     @State private var failed: [UpdateSource] = []
@@ -114,7 +121,8 @@ struct CatchUpView: View {
 
     var body: some View {
         let since = library.prefs.caughtUp ?? .distantPast
-        let visible = entries.filter { allDates || $0.date > since }
+        let groups = sections(since: since)
+        let current = library.prefs.interests.first { $0.id == selected }
         List {
             Section {
                 Button("Track a project", systemImage: "plus.circle") { router.push(.library(.edit(Interest(name: "", queries: [], project: true)))) }
@@ -123,6 +131,7 @@ struct CatchUpView: View {
                     ForEach(library.prefs.interests) { idea in Text(idea.name).tag(Optional(idea.id)) }
                 }
                 Toggle("Include earlier activity", isOn: $allDates)
+                Toggle("Oldest first", isOn: $oldestFirst)
             } footer: {
                 Text("Checks recent Bluesky posts, linked discussions, GitHub releases and Tangled activity when you open this page. Each source returns a limited recent sample.")
             }
@@ -142,22 +151,69 @@ struct CatchUpView: View {
                 }.disabled(busy)
             }
             Section(allDates ? "Recent activity" : "Since last catch-up") {
-                if visible.isEmpty && !busy {
+                if groups.isEmpty && !busy {
                     Text(sources.isEmpty ? "Follow an idea or watch a discussion to get started." : "No new items from checked sources.")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(visible) { VisitRow(item: $0) }
+                ForEach(groups) { group in
+                    if selected != nil {
+                        ForEach(group.rows) { VisitRow(item: $0) }
+                    } else {
+                        DisclosureGroup {
+                            ForEach(group.rows) { VisitRow(item: $0) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(group.name) · \(group.rows.count)").bold()
+                                if let latest = group.rows.first {
+                                    Text(latest.title + "  " + latest.detail).font(.subheadline)
+                                        .lineLimit(2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
                 if busy { ProgressView("Checking sources…") }
                 else if next < sources.count {
                     Button("Check more sources (\(sources.count - next) left)") { Task { await check() } }
-                } else if selected == nil && failed.isEmpty && !visible.isEmpty && !allDates {
-                    Button("Mark caught up", systemImage: "checkmark") { library.prefs.caughtUp = started }
+                } else if failed.isEmpty && !groups.isEmpty && !allDates {
+                    Button("Mark caught up", systemImage: "checkmark") {
+                        if let selected {
+                            var markers = library.prefs.topicReadThrough ?? [:]
+                            markers[selected.uuidString] = started
+                            library.prefs.topicReadThrough = markers
+                        } else { library.prefs.caughtUp = started }
+                    }
                 }
             }
         }
-        .navigationTitle("Catch Up")
+        .navigationTitle(current?.name ?? "Catch Up")
         .task(id: [selected?.uuidString, session.activeDid, String(library.revision), settings.nsfw.rawValue]) { await reload() }
         .refreshable { await reload() }
+    }
+
+    private struct TopicUpdates: Identifiable {
+        let id: String
+        let name: String
+        let rows: [Visit]
+    }
+
+    private func sections(since: Date) -> [TopicUpdates] {
+        var groups: [TopicUpdates] = []
+        var used = Set<String>()
+        let sorted = oldestFirst ? Array(entries.reversed()) : entries
+        for idea in library.prefs.interests where selected == nil || idea.id == selected {
+            let sources = Set(UpdateSource.sources([idea], watched: []))
+            let boundary = max(since, library.prefs.topicReadThrough?[idea.id.uuidString] ?? .distantPast)
+            let hits = sorted.filter { item in
+                guard let matches = origins[item.id], !matches.isDisjoint(with: sources) else { return false }
+                used.insert(item.id)
+                return allDates || item.date > boundary
+            }
+            if !hits.isEmpty { groups.append(TopicUpdates(id: idea.id.uuidString, name: idea.name, rows: hits)) }
+        }
+        let rest = sorted.filter { !used.contains($0.id) && (allDates || $0.date > since) }
+        if !rest.isEmpty { groups.append(TopicUpdates(id: "watch", name: "Watched discussions", rows: rest)) }
+        return groups
     }
 
     private func reload() async {
@@ -166,7 +222,7 @@ struct CatchUpView: View {
         let pending = Notebook.shared.data.reminders.filter { $0.due == nil }.map(\.root)
         let watched = selected == nil ? pending + Array(session.forum?.roots ?? []).sorted() : []
         sources = UpdateSource.sources(library.prefs.interests.filter { selected == nil || $0.id == selected }, watched: watched)
-        entries = []; failed = []; next = 0; busy = false
+        entries = []; origins = [:]; failed = []; next = 0; busy = false
         await check()
     }
 
@@ -181,8 +237,11 @@ struct CatchUpView: View {
             do {
                 let found = try await source.load(session: session, settings: settings)
                 guard token == request, session.activeDid == viewer, !Task.isCancelled else { return }
-                entries += found.filter { seen.insert($0.id).inserted }
-                entries.sort { $0.date > $1.date }
+                for item in found {
+                    origins[item.id, default: []].insert(source)
+                    if seen.insert(item.id).inserted { entries.append(item) }
+                }
+                entries.sort { ($0.date, $0.id) > ($1.date, $1.id) }
             } catch {
                 guard token == request, !Task.isCancelled else { return }
                 failed.append(source)

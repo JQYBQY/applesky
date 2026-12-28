@@ -169,7 +169,8 @@ struct FeedMixPanel: View {
             }
             Divider()
             if session.isLoggedIn && !onePostMode {
-                extraRow("Follow an idea", "sparkles") { close(); router.followIdea() }
+                extraRow("Catch Up", "clock.badge.checkmark") { close(); router.push(.library(.catchUp)) }
+                extraRow("Follow anything", "sparkles") { close(); router.followIdea() }
                 extraRow("Tune Home", "slider.horizontal.3") { close(); router.push(.library(.interests)) }
                 Divider()
             }

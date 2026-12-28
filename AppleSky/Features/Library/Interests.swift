@@ -13,8 +13,9 @@ struct Interest: Identifiable, Codable, Hashable, Sendable {
 
     // Plain-language input stays on device. Let the reader correct the proposed searches.
     static func suggestions(_ input: String) -> [String] {
-        let stop = Set("i me my want to see show more posts about new things like follow looking for interested in updates on people are making projects that and the of a an is please start from keep up with".split(separator: " ").map(String.init))
+        let stop = Set("i me my want to see show more posts about new things like follow looking for interested in updates on people are making projects that and the of a an is please start from keep up with especially being developed developing discover for it".split(separator: " ").map(String.init))
         var result = [String]()
+        let recompilation = input.localizedCaseInsensitiveContains("recompil")
         for part in input.lowercased().replacingOccurrences(of: " and ", with: ",").components(separatedBy: CharacterSet(charactersIn: ",;\n")) {
             let words = part.split { !$0.isLetter && !$0.isNumber && !"#.-'".contains($0) }
                 .map(String.init).filter { !stop.contains($0) }
@@ -24,7 +25,9 @@ struct Interest: Identifiable, Codable, Hashable, Sendable {
             if term.contains("recompil") {
                 let subject = words.filter { !$0.contains("recompil") }.joined(separator: " ")
                 result.append(subject.isEmpty ? "static recompilation" : subject + " recomp")
-                if subject == "game" { result.append("native PC port") }
+                if subject == "game" || subject.contains("games") { result.append("native PC port") }
+            } else if recompilation && words.count == 1 {
+                result.insert(term + " recomp", at: 0)
             }
             if term.contains("annas archive") { result.append("Anna's Archive") }
         }
@@ -55,9 +58,11 @@ struct Preferences: Codable, Sendable {
     var interests: [Interest] = []
     var presets: [FeedPreset]?
     var caughtUp: Date?
+    var topicReadThrough: [String: Date]?
     var saved: [String] = []
     var excluded: [String] = []
     var mixIn = true
+    var collapseCopies: Bool?
     var strength = 1
 }
 

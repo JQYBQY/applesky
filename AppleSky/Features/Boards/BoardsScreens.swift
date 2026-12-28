@@ -28,7 +28,6 @@ struct BoardsScreen: View {
     @State private var covers: [String: URL] = [:]   // board uri → cover thumb
     @State private var showingNew = false
     @State private var newTitle = ""
-    @State private var newPrivate = false
 
     private var creationPresented: Binding<Bool> { newBoard ?? $showingNew }
     private var isMine: Bool { actor == nil }
@@ -61,13 +60,11 @@ struct BoardsScreen: View {
         }
         .alert("New board", isPresented: creationPresented) {
             TextField("Board name", text: $newTitle)
-            Button("Create") {
-                Task {
-                    _ = try? await boards.create(title: newTitle, isPrivate: false, session: session)
-                    newTitle = ""
-                }
-            }
+            Button("Create hidden board") { create(hidden: true) }
+            Button("Create public board") { create(hidden: false) }
             Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Hidden boards stay off your profile. Board names and post links are public records. Use bookmarks for private saves.")
         }
         .task(id: "\(session.generation)-\(isActive)") {
             guard isActive, !isMine || session.isLoggedIn else { return }
@@ -75,8 +72,25 @@ struct BoardsScreen: View {
         }
     }
 
+    private func create(hidden: Bool) {
+        let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        Task {
+            do {
+                _ = try await boards.create(title: title, isPrivate: hidden, session: session)
+                newTitle = ""
+            } catch { Notebook.shared.message = "Couldn’t create board. Try again." }
+        }
+    }
+
     private var boardContent: some View {
-        Group {
+        VStack(spacing: 0) {
+            if isMine && session.isLoggedIn {
+                Button { router.push(.bookmarks) } label: {
+                    Label("Recently saved", systemImage: "bookmark.fill")
+                        .font(.subheadline.bold()).frame(maxWidth: .infinity, alignment: .leading).padding()
+                }
+            }
             if isMine && !session.isLoggedIn {
                 SignInPrompt(feature: "Artboards")
             } else if shownBoards.isEmpty && (boards.isLoading || loadingOther) {
@@ -125,7 +139,7 @@ struct BoardsScreen: View {
                                 }
                             }
                             HStack(spacing: 4) {
-                                if board.isPrivate { Image(systemName: "lock.fill").font(.caption2) }
+                                if board.isPrivate { Image(systemName: "eye.slash").font(.caption2) }
                                 Text(board.title).font(.subheadline.weight(.medium)).lineLimit(1)
                             }
                             Text("\(board.items.count) posts")
@@ -147,7 +161,7 @@ struct BoardsScreen: View {
         Button(settings.activeBoardUri == board.uri ? "Active board ✓" : "Set as active board") {
             settings.activeBoardUri = board.uri
         }
-        Button(board.isPrivate ? "Make public" : "Make private", systemImage: board.isPrivate ? "lock.open" : "lock") {
+        Button(board.isPrivate ? "Show on profile" : "Hide from profile", systemImage: board.isPrivate ? "eye" : "eye.slash") {
             Task { await boards.setPrivacy(board, isPrivate: !board.isPrivate, session: session) }
         }
         Button(role: .destructive) {
@@ -197,6 +211,7 @@ struct BoardDetailScreen: View {
     @State private var board: Artboard?
     @State private var posts: [FeedViewPost] = []
     @State private var loadedCount = 0
+    @State private var boardQuery = ""
     @State private var loading = false
     @State private var error: String?
     @State private var renaming = false
@@ -215,13 +230,23 @@ struct BoardDetailScreen: View {
                                        description: Text("Save posts from the feed to see them here."))
                     .scrollablePlaceholder()
             } else {
-                MasonryGrid(items: posts,
+                let results = boardQuery.isEmpty ? posts : posts.filter { CollectionScope.matches($0.post, boardQuery) }
+                if results.isEmpty {
+                    ContentUnavailableView.search(text: boardQuery)
+                    if loading { ProgressView() }
+                    else if loadedCount < (board?.items.count ?? 0) {
+                        Button("Search more posts") { Task { await loadMorePosts() } }
+                    }
+                } else {
+                MasonryGrid(items: results,
                             onReachEnd: { Task { await loadMorePosts() } }) { item, width in
                     PostCardView(item: item, width: width)
                 }
                 .refreshable { await load() }
+                }
             }
         }
+        .searchable(text: $boardQuery, prompt: "Search this board")
         .navigationTitle(board?.title ?? "Board")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -240,8 +265,8 @@ struct BoardDetailScreen: View {
                             renameText = board.title
                             renaming = true
                         }
-                        Button(board.isPrivate ? "Make public" : "Make private",
-                               systemImage: board.isPrivate ? "lock.open" : "lock") {
+                        Button(board.isPrivate ? "Show on profile" : "Hide from profile",
+                               systemImage: board.isPrivate ? "eye" : "eye.slash") {
                             Task {
                                 await boards.setPrivacy(board, isPrivate: !board.isPrivate, session: session)
                                 self.board?.isPrivate.toggle()

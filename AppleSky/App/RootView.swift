@@ -71,6 +71,13 @@ struct RootView: View {
             if scenePhase == .active { Task { await refreshUnreadMessages() } }
         }
         .overlay(alignment: .top) { OfflineBanner() }
+        .overlay(alignment: .bottom) { UndoBanner().padding(.bottom, 82) }
+        .sheet(item: $router.tuning) { request in
+            TunePost(request: request).presentationDetents([.medium, .large])
+        }
+        .sheet(item: $router.saveOptions) { post in
+            SaveToBoardSheet(post: post).presentationDetents([.medium, .large])
+        }
         .overlay { AccountSwitchFeedback(switchedTo: $switchedTo) }
         .onChange(of: ActivityAlerts.shared.openFor, initial: true) { _, did in
             guard let did else { return }
