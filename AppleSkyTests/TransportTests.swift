@@ -19,8 +19,9 @@ private final class ThrottleFixture: URLProtocol, @unchecked Sendable {
         }
         let short = url.lastPathComponent == "short"
         let status = short && attempt == 1 ? 429 : (Int(url.lastPathComponent) ?? 200)
-        let headers = status == 500 ? [:] : ["Retry-After": short ? "0.05" : "60"]
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+        let generator = url.lastPathComponent == "app.bsky.feed.getFeed"
+        let headers = status == 500 || generator ? [:] : ["Retry-After": short ? "0.05" : "60"]
+        let response = HTTPURLResponse(url: url, statusCode: generator ? 503 : status, httpVersion: nil,
                                        headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data("{}".utf8))
@@ -97,6 +98,23 @@ struct TransportTests {
             $0.filter { $0.key.host == service.host }.values.reduce(0, +)
         }
         #expect(count == 1)
+    }
+
+    @Test func bareGeneratorFailureDoesNotThrottleFollowingOnSameProxy() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ThrottleFixture.self]
+        let service = URL(string: "https://\(UUID().uuidString).example.com")!
+        var transport = XRPCTransport(service: service)
+        transport.session = URLSession(configuration: configuration)
+        defer { transport.session.invalidateAndCancel() }
+        await #expect(throws: XRPCError.self) {
+            _ = try await transport.forFeedPage.get("app.bsky.feed.getFeed", as: EmptyResponse.self)
+        }
+        _ = try await transport.forFeedPage.get("app.bsky.feed.getTimeline", as: EmptyResponse.self)
+        let count = ThrottleFixture.sends.withLock {
+            $0.filter { $0.key.host == service.host }.values.reduce(0, +)
+        }
+        #expect(count == 2)
     }
 
     @Test func safeReadWaitsThenRetriesOnce() async throws {

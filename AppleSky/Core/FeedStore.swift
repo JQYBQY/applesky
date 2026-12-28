@@ -12,9 +12,30 @@ struct FeedLoadError: LocalizedError {
 private struct SourceFetch: Sendable {
     var key: String
     var page: BskyAPI.FeedPage?
-    /// A missing page and message means the individual request was cancelled.
-    var message: String?
-    var paused = false
+    var error: Error?
+}
+
+/// Failed reads keep their original cursor. Only transient failures get a timer.
+struct FeedFailure {
+    let message: String
+    let attempts: Int
+    let retryAt: ContinuousClock.Instant?
+
+    init?(error: Error, previous: FeedFailure?, now: ContinuousClock.Instant = .now) {
+        guard let reason = friendlyError(error) else { return nil }
+        message = reason
+        attempts = (previous?.attempts ?? 0) + 1
+        let http = error as? XRPCError
+        let transient = http.map { (500...599).contains($0.status) || $0.status == 408 ||
+            ($0.status == 429 && $0.retryAfterMs != nil) }
+            ?? (error as? URLError).map(XRPCRetryPolicy.isTransient) ?? false
+        let minimum = http?.retryAfterMs ?? 0
+        if transient, attempts <= 5, minimum != Int.max {
+            retryAt = now + .milliseconds(max(minimum, 2_000 << (attempts - 1)))
+        } else {
+            retryAt = nil
+        }
+    }
 }
 
 /// Shared by Home and Reels. Reposts have distinct row IDs but share a post URI.
@@ -83,9 +104,6 @@ final class FeedStore {
     private static let lowWater = 8
     /// Bound speculative work to the next screen or two of previews.
     private static let mediaPrefetchCount = 10
-    /// Consecutive failures before a source drops out of the mix until the next page. One
-    /// blip shouldn't cost you a feed — and a page later, it gets another go.
-    private static let failureLimit = 2
     /// How many posts behind its share a source may fall before the mix stops letting it slip.
     private static let maxCatchUp: Double = 2
     /// Posts kept in `items` after a pull-to-refresh that merges — scroll position and
@@ -101,10 +119,9 @@ final class FeedStore {
     /// Sources that are genuinely out of posts (no cursor left).
     /// internal: exercised directly by the paging tests.
     var exhausted: Set<String> = []
-    /// Sources parked after repeated failures — unlike `exhausted`, they come back on the
-    /// next page load.
-    var dropped: Set<String> = []
-    private var failures: [String: Int] = [:]
+    @ObservationIgnored private var failures: [String: FeedFailure] = [:]
+    @ObservationIgnored private var recovery: Task<Void, Never>?
+    @ObservationIgnored private var recovering = false
     /// Fetched and filtered, not yet handed out. A source's page almost never lands on an
     /// exact multiple of its share; the remainder belongs to the next page, not the bin.
     var pending: [String: [FeedViewPost]] = [:]
@@ -182,7 +199,12 @@ final class FeedStore {
     /// Which set of feeds this store reads: Home's, or one post at a time's.
     let channel: FeedChannel
 
-    init(session: SessionStore, settings: AppSettings, channel: FeedChannel = .home) {
+    typealias SourceLoader = @MainActor (FeedSource, String?) async throws -> BskyAPI.FeedPage
+    private let sourceLoader: SourceLoader?
+
+    init(session: SessionStore, settings: AppSettings, channel: FeedChannel = .home,
+         sourceLoader: SourceLoader? = nil) {
+        self.sourceLoader = sourceLoader
         self.viewerDid = session.active?.did
         self.session = session
         self.settings = settings
@@ -242,25 +264,33 @@ final class FeedStore {
         isLoading = true
         error = nil
         resetPaging()
+        defer { scheduleRecovery(gen) }
+        let startedEmpty = items.isEmpty
         do {
             let page = try await loadPage(gen)
             guard gen == generation else { return }
-            if !settings.textOnly { prefetchMedia(page) }
             let sameMix = itemsMix == mixSignature
-            if keepingLoaded || pageInterrupted, sameMix, !items.isEmpty {
-                items = mergedItems(page)
+            if startedEmpty && !items.isEmpty {
+                // The first few rows were already displayed while a sibling was slow.
+                appendPage(page)
+            } else if keepingLoaded || pageInterrupted || !failures.isEmpty, sameMix, !items.isEmpty {
+                items = mergedItems(page).filter { settings.shows($0.post) }
             } else {
                 items = page
                 itemsMix = mixSignature
             }
-            if !Notebook.shared.data.boards.isEmpty { Notebook.shared.collect(page.map(\.post), for: viewerDid) }
-            InteractionStore.shared.reconcile(with: page.lazy.map(\.post))
-            TranslationStore.shared.prefetch(page.lazy.map(\.post), allowSensitive: settings.nsfw != .sfw)
+            prepare(page)
         } catch {
             guard gen == generation else { return }
             // resetPaging cleared the deduplication set, but the old page is
             // still visible. A subsequent bottom load can fetch those IDs again.
-            if itemsMix == mixSignature { reserveVisibleHistory() }
+            if itemsMix == mixSignature {
+                items = items.filter { settings.shows($0.post) }
+                reserveVisibleHistory()
+            } else {
+                items = []
+                itemsMix = mixSignature
+            }
             guard isCurrentViewer, let message = friendlyError(error), !Task.isCancelled else {
                 isLoading = false
                 isLoadingMore = false
@@ -274,42 +304,40 @@ final class FeedStore {
         if isCurrentViewer && !Task.isCancelled { updateReadSnapshot() }
         isLoading = false
         isLoadingMore = false
-        // The grid requests more as it approaches the end. Never follow a
-        // failed request with an automatic top-up or retry a service cooldown.
+        // Empty filtered pages and failed sources use independent retry paths.
         if error == nil, !pageInterrupted, !Task.isCancelled, isCurrentViewer, items.isEmpty || (settings.hideSeen && shownItems.isEmpty) {
             scheduleBottomRetry(gen)
         }
     }
 
-    func loadMore(retry: Bool = false) async {
-        guard isCurrentViewer, !Task.isCancelled, error == nil || retry else { return }
+    func retry() async {
+        if failures.isEmpty || loadedMix != mixSignature {
+            await refresh()
+        } else {
+            await retrySources(generation, manual: true)
+        }
+    }
+
+    func loadMore() async {
+        guard isCurrentViewer, !Task.isCancelled, error == nil else { return }
         // The panel's − / + changed the mix under us: start over rather than paginating a
         // mix that no longer exists.
         guard loadedMix == mixSignature else { return await refresh() }
         guard !isLoading, !isLoadingMore, !reachedEnd else { return }
-        // Sources parked after failures get another go on every new page — "dropped" is a
-        // breather, not a sentence.
-        if !dropped.isEmpty {
-            dropped = []
-            failures = failures.mapValues { _ in 0 }
-        }
         let gen = generation
         isLoadingMore = true
-        defer { if gen == generation { isLoadingMore = false } }
+        defer { finishPaging(gen) }
         do {
             let page = try await loadPage(gen)
             guard gen == generation else { return }
-            if !settings.textOnly { prefetchMedia(page) }
             appendPage(page)
-            if !Notebook.shared.data.boards.isEmpty { Notebook.shared.collect(page.map(\.post), for: viewerDid) }
+            prepare(page)
             if page.isEmpty && !pageInterrupted {
                 // Nothing arrived and the feed isn't over: the bottom sentinel won't fire
                 // again by itself, so take another swing at it ourselves.
                 scheduleBottomRetry(gen)
             } else {
                 emptyRetryCount = 0
-                InteractionStore.shared.reconcile(with: page.lazy.map(\.post))
-                TranslationStore.shared.prefetch(page.lazy.map(\.post), allowSensitive: settings.nsfw != .sfw)
             }
             error = nil
         } catch {
@@ -385,7 +413,9 @@ final class FeedStore {
     private func resetPaging() {
         cursors = [:]
         exhausted = []
-        dropped = []
+        recovery?.cancel()
+        recovery = nil
+        recovering = false
         failures = [:]
         pending = [:]
         served = [:]
@@ -409,6 +439,7 @@ final class FeedStore {
 
     private func loadPage(_ gen: Int) async throws -> [FeedViewPost] {
         pageInterrupted = false
+        let initiallyEmpty = items.isEmpty
         var out: [FeedViewPost] = []
         var rounds = 0
         while out.count < Self.displayTarget, rounds < Self.maxRounds, !reachedEnd {
@@ -420,7 +451,8 @@ final class FeedStore {
                 batch = try await nextBatch(gen)
             } catch {
                 // A later source failure must not discard an earlier usable page.
-                guard gen == generation, isCurrentViewer, !Task.isCancelled, !out.isEmpty else { throw error }
+                guard gen == generation, isCurrentViewer, !Task.isCancelled,
+                      !out.isEmpty || (initiallyEmpty && !items.isEmpty) else { throw error }
                 pageInterrupted = true
                 break
             }
@@ -440,7 +472,7 @@ final class FeedStore {
     }
 
     private func nextBatch(_ gen: Int) async throws -> [FeedViewPost] {
-        guard session.isLoggedIn else { return try await guestBatch(gen) }
+        guard session.isLoggedIn || sourceLoader != nil else { return try await guestBatch(gen) }
         return try await mixedBatch(gen, entries: entries)
     }
 
@@ -454,97 +486,178 @@ final class FeedStore {
         }
         let hungry = entries.filter {
             let k = key($0.source)
-            return !exhausted.contains(k) && !dropped.contains(k) && (pending[k]?.count ?? 0) < Self.lowWater
+            return !exhausted.contains(k) && failures[k] == nil && (pending[k]?.count ?? 0) < Self.lowWater
         }
         if !hungry.isEmpty {
-            let fetched = await fetchConcurrently(hungry, generation: gen)
-            try Task.checkCancellation()
-            guard gen == generation else { return [] }
-            guard isCurrentViewer else { throw CancellationError() }
-            var anySuccess = false
-            var lastMessage: String?
-            // Reserve ranked posts before Following deduplicates overlapping slots.
-            let orbit = BuiltinFeeds.trendingPosts.id
-            for result in fetched.sorted(by: { $0.key == orbit && $1.key != orbit }) {
-                if let page = result.page {
-                    anySuccess = true
-                    failures[result.key] = 0
-                    // Filtering on the way *in* means the weights govern posts you can
-                    // actually see: a feed that's mostly text still pulls its share under
-                    // a media-only filter instead of quietly shrinking.
-                    pending[result.key, default: []] += filter(page.feed)
-                    // No cursor, or a page with nothing in it, is the end of that source.
-                    if let cursor = page.cursor, cursor != cursors[result.key], !page.feed.isEmpty || result.key == Self.ideasID {
-                        cursors[result.key] = cursor
-                    } else {
-                        exhausted.insert(result.key)
-                    }
-                } else if let message = result.message {
-                    if result.paused { pageInterrupted = true }
-                    lastMessage = message
-                    failures[result.key, default: 0] += 1
-                    if failures[result.key, default: 0] >= Self.failureLimit { dropped.insert(result.key) }
-                } else {
-                    pageInterrupted = true
-                }
-            }
-            // Everything failed and there's nothing buffered: that's an error, not the end
-            // of the feed. Say so rather than showing an empty "No posts".
-            if !anySuccess || pageInterrupted, let lastMessage, pending.values.allSatisfy(\.isEmpty) {
-                throw FeedLoadError(errorDescription: lastMessage)
-            }
+            try await fetchConcurrently(hungry, generation: gen)
+            guard gen == generation, isCurrentViewer, loadedMix == mixSignature else { throw CancellationError() }
         }
 
         let out = interleave(entries)
-        // Only genuinely exhausted sources make this the end — a source that merely failed
-        // is parked in `dropped` and comes back with the next page.
         if out.isEmpty {
-            if entries.allSatisfy({ exhausted.contains(key($0.source)) }) {
-                reachedEnd = true
-            } else if entries.allSatisfy({ exhausted.contains(key($0.source)) || dropped.contains(key($0.source)) }),
-                      !dropped.isEmpty, pending.values.allSatisfy(\.isEmpty) {
-                // Every source either ran dry or is failing — that second kind deserves a
-                // message the feed can offer a retry for, not silence.
-                throw FeedLoadError(errorDescription: "Some feeds aren't responding — try again in a moment.")
+            reachedEnd = entries.allSatisfy { exhausted.contains($0.source.id) }
+            if !failures.isEmpty, entries.allSatisfy({ exhausted.contains($0.source.id) || failures[$0.source.id] != nil }) {
+                throw FeedLoadError(errorDescription: failureMessage)
             }
         }
         return out
     }
 
-    private func fetchConcurrently(_ entries: [FeedMixEntry], generation gen: Int) async -> [SourceFetch] {
-        await withTaskGroup(of: SourceFetch.self) { group in
-            var out: [SourceFetch] = []
-            for (index, entry) in entries.enumerated() {
-                if index >= Self.maxConcurrentSources, let result = await group.next() {
-                    out.append(result)
-                    if result.paused { break }
+    private var failureMessage: String {
+        if failures.values.contains(where: { $0.retryAt != nil }) {
+            return "Feeds temporarily unavailable. Retrying automatically…"
+        }
+        return failures.values.first?.message ?? "Couldn’t load feeds. Try again."
+    }
+
+    private func prepare(_ page: [FeedViewPost]) {
+        guard !page.isEmpty else { return }
+        if !settings.textOnly { prefetchMedia(page) }
+        if !Notebook.shared.data.boards.isEmpty { Notebook.shared.collect(page.map(\.post), for: viewerDid) }
+        InteractionStore.shared.reconcile(with: page.lazy.map(\.post))
+        TranslationStore.shared.prefetch(page.lazy.map(\.post), allowSensitive: settings.nsfw != .sfw)
+    }
+
+    private func finishPaging(_ gen: Int) {
+        guard gen == generation else { return }
+        isLoadingMore = false
+        scheduleRecovery(gen)
+    }
+
+    /// One wake-up per store. If pagination beats the timer, its completion re-arms it.
+    private func scheduleRecovery(_ gen: Int) {
+        guard gen == generation, isCurrentViewer, loadedMix == mixSignature, !recovering else { return }
+        recovery?.cancel()
+        recovery = nil
+        guard let deadline = failures.values.compactMap(\.retryAt).min() else { return }
+        recovery = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            await self?.retrySources(gen)
+        }
+    }
+
+    private func retrySources(_ gen: Int, manual: Bool = false) async {
+        guard !Task.isCancelled, gen == generation, isCurrentViewer, loadedMix == mixSignature,
+              !isLoading, !isLoadingMore, !recovering else { return }
+        let now = ContinuousClock.now
+        let due = entries.filter { entry in
+            guard let failure = failures[entry.source.id] else { return false }
+            return manual || failure.retryAt.map { $0 <= now } == true
+        }
+        guard !due.isEmpty else { return }
+        // Failed keys stay parked during these reads, so scrolling can
+        // continue paging healthy siblings without requesting a page twice.
+        recovering = true
+        defer {
+            if gen == generation {
+                recovering = false
+                scheduleRecovery(gen)
+            }
+        }
+        do {
+            try await fetchConcurrently(due, generation: gen)
+        } catch { return }
+        guard gen == generation, isCurrentViewer, loadedMix == mixSignature else { return }
+        // Only draw from the recovering sources. Healthy feeds keep both their
+        // cursors and their buffered rows until the next regular page.
+        let rows = interleave(due)
+        if !rows.isEmpty {
+            reachedEnd = false
+            appendPage(rows)
+            prepare(rows)
+            emptyRetryCount = 0
+            error = nil
+        } else if due.contains(where: { failures[$0.source.id] == nil }) {
+            error = nil
+            if shownItems.isEmpty || !due.allSatisfy({ exhausted.contains($0.source.id) }) {
+                scheduleBottomRetry(gen)
+            }
+        } else if error != nil {
+            error = failureMessage
+        }
+    }
+
+    private func accept(_ results: [SourceFetch]) {
+        // Give ranked posts first claim on overlapping Following rows in each batch.
+        let orbit = BuiltinFeeds.trendingPosts.id
+        for result in results.sorted(by: { $0.key == orbit && $1.key != orbit }) {
+            let id = result.key
+            if let page = result.page {
+                failures[id] = nil
+                pending[id, default: []] += filter(page.feed)
+                if let cursor = page.cursor, cursor != cursors[id], !page.feed.isEmpty || id == Self.ideasID {
+                    cursors[id] = cursor
+                } else {
+                    exhausted.insert(id)
                 }
-                guard !Task.isCancelled, gen == generation, isCurrentViewer else {
-                    group.cancelAll()
-                    break
-                }
-                let k = key(entry.source)
-                let source = entry.source
-                let cursor = cursors[k]
+            } else if let error = result.error, let failure = FeedFailure(error: error, previous: failures[id]) {
+                failures[id] = failure
+            } else {
+                failures[id] = nil
+                pageInterrupted = true
+            }
+        }
+    }
+
+    private func fetchConcurrently(_ sources: [FeedMixEntry], generation gen: Int) async throws {
+        try await withThrowingTaskGroup(of: SourceFetch?.self) { group in
+            // Give a fast mix the usual weighted ordering. After a short grace
+            // period, commit a stable prefix without waiting for slow siblings.
+            let preview = isLoading && items.isEmpty && sources.count > 1
+            if preview {
                 group.addTask {
-                    do {
-                        return SourceFetch(key: k, page: try await self.page(source, cursor: cursor))
-                    } catch {
-                        // A cancelled generator must not cancel Following. The parent
-                        // task checks its own cancellation before applying any results.
-                        let status = (error as? XRPCError)?.status
-                        return SourceFetch(key: k, message: friendlyError(error),
-                                           paused: status == 429 || status == 503)
+                    try await Task.sleep(for: .milliseconds(180))
+                    return nil
+                }
+            }
+            var ready: [SourceFetch] = []
+            var graceElapsed = false
+            var started = 0
+            var completed = 0
+            while completed < sources.count {
+                try Task.checkCancellation()
+                guard gen == generation, isCurrentViewer, loadedMix == mixSignature else { throw CancellationError() }
+                while started < sources.count && started - completed < Self.maxConcurrentSources {
+                    let source = sources[started].source
+                    started += 1
+                    let cursor = cursors[source.id]
+                    group.addTask {
+                        do {
+                            return SourceFetch(key: source.id, page: try await self.page(source, cursor: cursor))
+                        } catch {
+                            return SourceFetch(key: source.id, error: error)
+                        }
+                    }
+                }
+                guard let event = try await group.next() else { break }
+                try Task.checkCancellation()
+                guard gen == generation, isCurrentViewer, loadedMix == mixSignature else { throw CancellationError() }
+                if let result = event {
+                    ready.append(result)
+                    completed += 1
+                } else {
+                    graceElapsed = true
+                }
+                if graceElapsed, items.isEmpty, completed < sources.count, !ready.isEmpty {
+                    accept(ready)
+                    ready.removeAll()
+                    let first = interleave(sources, limit: 12)
+                    if !first.isEmpty {
+                        itemsMix = loadedMix
+                        items = first
+                        prepare(first)
                     }
                 }
             }
-            for await result in group { out.append(result) }
-            return out
+            group.cancelAll()
+            accept(ready)
         }
     }
 
     private func page(_ source: FeedSource, cursor: String?) async throws -> BskyAPI.FeedPage {
         guard isCurrentViewer else { throw CancellationError() }
+        if let sourceLoader { return try await sourceLoader(source, cursor) }
         let limit = Self.fetchLimit
         if source.id == Self.ideasID {
             // A higher frequency earns another page of matches, never the same page twice.
@@ -571,6 +684,7 @@ final class FeedStore {
         }
         if session.isLoggedIn {
             return try await session.withAuthRetry { t in
+                let t = t.forFeedPage
                 if source.kind == .timeline {
                     return try await BskyAPI.timeline(t, limit: limit, cursor: cursor)
                 }
@@ -580,7 +694,7 @@ final class FeedStore {
         guard let uri = source.uri else {
             throw FeedLoadError(errorDescription: "Sign in to read this feed")
         }
-        return try await BskyAPI.feed(session.transport, uri: uri, limit: limit, cursor: cursor)
+        return try await BskyAPI.feed(session.transport.forFeedPage, uri: uri, limit: limit, cursor: cursor)
     }
 
     /// Weighted fair queuing over the buffers: the next post comes from whichever ready
@@ -591,7 +705,7 @@ final class FeedStore {
     /// the next fetch). Aborting the whole round when *any* source was empty used to strand
     /// posts in the other buffers and freeze the feed — especially with hide-seen wiping one
     /// feed's fetches while another still had plenty.
-    func interleave(_ entries: [FeedMixEntry]) -> [FeedViewPost] {
+    func interleave(_ entries: [FeedMixEntry], limit: Int = FeedStore.pageTarget) -> [FeedViewPost] {
         struct Queue {
             let key: String
             let weight: Double
@@ -610,7 +724,7 @@ final class FeedStore {
         }
         var out: [FeedViewPost] = []
         out.reserveCapacity(Self.pageTarget)
-        while out.count < Self.pageTarget {
+        while out.count < limit {
             var pick: Int?
             var lowest = Double.infinity
             var ahead = -Double.infinity
@@ -847,7 +961,7 @@ final class FeedStore {
     /// narrowed to those, and the curated artists feed covers everything else.
     private func guestBatch(_ gen: Int) async throws -> [FeedViewPost] {
         let publicFeeds = entries.filter { $0.source.kind == .custom && $0.source.uri != nil }
-        if !checkedCatalog, !publicFeeds.isEmpty, !publicFeeds.allSatisfy({ exhausted.contains(key($0.source)) }) {
+        if publicFeeds.contains(where: { !exhausted.contains($0.source.id) && failures[$0.source.id] == nil }) {
             do {
                 let batch = try await mixedBatch(gen, entries: publicFeeds)
                 guard gen == generation else { return [] }

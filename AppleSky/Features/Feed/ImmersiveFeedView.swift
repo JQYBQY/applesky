@@ -382,7 +382,7 @@ struct ImmersiveFeedPane: View {
                 if store.awaitingFirstPage {
                     ProgressView().accessibilityLabel("Loading Reels").allowsHitTesting(false)
                 } else if let error = store.error {
-                    ErrorRetryView(message: error) { await store.refresh() }
+                    ErrorRetryView(message: error) { await store.retry() }
                 } else {
                     ContentUnavailableView("Nothing to show", systemImage: "rectangle.portrait")
                         .allowsHitTesting(false) // Keep pull-to-refresh available.

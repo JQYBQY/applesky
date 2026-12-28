@@ -505,6 +505,149 @@ struct FeedStoreTests {
     private let feedA = FeedSource(kind: .custom, label: "A", uri: "at://did:plc:a/app.bsky.feed.generator/a")
     private let feedB = FeedSource(kind: .custom, label: "B", uri: "at://did:plc:b/app.bsky.feed.generator/b")
 
+    private func recoveryStore(_ sources: [FeedSource], loader: @escaping FeedStore.SourceLoader) throws -> FeedStore {
+        let suite = "Recovery-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.restoreMix(home: sources.map { FeedMixEntry(source: $0) }, reels: [])
+        settings.mediaMode = .all
+        settings.hideSeen = false
+        return FeedStore(session: SessionStore(), settings: settings, sourceLoader: loader)
+    }
+
+    private func waitForRecovery(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(6)
+        while !condition() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(condition())
+    }
+
+    @Test func aFailedGeneratorDoesNotSkipLaterFeedsOrReplayHealthyReads() async throws {
+        let other = FeedSource(kind: .custom, label: "C", uri: "at://c")
+        var calls: [String: Int] = [:]
+        let store = try recoveryStore([feedA, feedB, other, BuiltinFeeds.following]) { source, _ in
+            calls[source.id, default: 0] += 1
+            if source == feedA && calls[source.id] == 1 {
+                throw XRPCError(status: 503, message: "Upstream service unreachable")
+            }
+            if source == feedB || source == other { try await Task.sleep(for: .milliseconds(40)) }
+            if source == feedA { return .init(feed: [makeItem(feedB.id), makeItem(feedA.id)]) }
+            return .init(feed: [makeItem(source.id)])
+        }
+        await store.refresh()
+        let original = store.items
+        #expect(store.error == nil)
+        #expect(Set(original.map(\.post.uri)) == [feedB.id, other.id, "timeline"])
+        try await waitForRecovery { store.items.count == 4 }
+        #expect(store.items.dropLast() == original[...])
+        #expect(store.items.last?.post.uri == feedA.id)
+        #expect(calls == [feedA.id: 2, feedB.id: 1, other.id: 1, "timeline": 1])
+    }
+
+    @Test func firstUsablePostsAppearBeforeSlowFeedAndStayInPlace() async throws {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let store = try recoveryStore([feedA, feedB]) { source, _ in
+            if source == feedB {
+                for await _ in gate {}
+            }
+            return .init(feed: (0..<20).map { makeItem("\(source.id)/\($0)") })
+        }
+        let task = Task { await store.refresh() }
+        defer { task.cancel() }
+        try await waitForRecovery { !store.items.isEmpty }
+        let first = store.items
+        #expect(store.isLoading)
+        release.finish()
+        await task.value
+        #expect(store.items.starts(with: first))
+        #expect(Set(store.items.map(\.id)).count == 40)
+    }
+
+    @Test func allSourcesRecoverWithoutScrollingAndKeepTheFailedCursor() async throws {
+        var cursors: [String?] = []
+        let store = try recoveryStore([feedA]) { _, cursor in
+            cursors.append(cursor)
+            switch cursors.count {
+            case 1: throw XRPCError(status: 502, message: "Upstream service unreachable")
+            case 2: return .init(cursor: "next", feed: [makeItem("first")])
+            case 3: throw URLError(.timedOut)
+            default: return .init(feed: [makeItem("first"), makeItem("next")])
+            }
+        }
+        await store.refresh()
+        #expect(store.error?.contains("Retrying") == true)
+        try await waitForRecovery { store.items.count == 1 }
+        #expect(store.error == nil)
+        await store.loadMore()
+        #expect(store.items.map(\.post.uri) == ["first"])
+        try await waitForRecovery { store.items.count == 2 }
+        #expect(store.items.map(\.post.uri) == ["first", "next"])
+        #expect(cursors == [nil, nil, "next", "next"])
+        #expect(store.error == nil)
+    }
+
+    @Test func healthyFeedCanPageDuringARecoveryRequest() async throws {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        var attempts = 0
+        let store = try recoveryStore([feedA, feedB]) { source, cursor in
+            if source == feedA {
+                attempts += 1
+                if attempts == 1 { throw XRPCError(status: 502) }
+                for await _ in gate {}
+                return .init(feed: [makeItem("recovered")])
+            }
+            if cursor == nil {
+                return .init(cursor: "b2", feed: (0..<20).map { makeItem("first-\($0)") })
+            }
+            return .init(feed: [makeItem("second")])
+        }
+        await store.refresh()
+        let retry = Task { await store.retry() }
+        defer { retry.cancel() }
+        try await waitForRecovery { attempts == 2 }
+        await store.loadMore()
+        #expect(store.items.last?.post.uri == "second")
+        release.finish()
+        await retry.value
+        #expect(store.items.last?.post.uri == "recovered")
+        #expect(store.items.count == 22)
+        #expect(attempts == 2)
+    }
+
+    @Test func newMixDiscardsScheduledRetries() async throws {
+        var reads = 0
+        let store = try recoveryStore([feedA, feedB]) { source, _ in
+            if source == feedA {
+                reads += 1
+                throw XRPCError(status: 502)
+            }
+            return .init(feed: [makeItem("b")])
+        }
+        await store.refresh()
+        store.settings.soloFeed(feedB)
+        await store.refresh()
+        try await Task.sleep(for: .milliseconds(2200))
+        #expect(reads == 1)
+        #expect(store.items.map(\.post.uri) == ["b"])
+    }
+
+    @Test func retryDelaysRespectServerHintsAndStopForPermanentFailures() throws {
+        let now = ContinuousClock.now
+        let first = try #require(FeedFailure(error: URLError(.timedOut), previous: nil, now: now))
+        #expect(first.retryAt == now + .seconds(2))
+        let second = FeedFailure(error: XRPCError(status: 502), previous: first, now: now)
+        #expect(second?.retryAt == now + .seconds(4))
+        let limited = XRPCError(status: 429, retryAfterMs: 65_000)
+        #expect(FeedFailure(error: limited, previous: nil, now: now)?.retryAt == now + .seconds(65))
+        for status in [400, 401, 403, 404, 429] {
+            #expect(FeedFailure(error: XRPCError(status: status), previous: nil)?.retryAt == nil)
+        }
+        #expect(FeedFailure(error: XRPCError(status: 503, retryAfterMs: Int.max), previous: nil)?.retryAt == nil)
+        #expect(FeedFailure(error: CancellationError(), previous: nil) == nil)
+    }
+
     @Test func gridPopulatesBothColumnsAfterSingleColumnModesAndPagination() {
         let rows = (0..<40).map { makeItem("at://\($0)") }
         let packing = MasonryDistributeCache<FeedViewPost>()

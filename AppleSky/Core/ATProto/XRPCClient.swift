@@ -74,7 +74,7 @@ actor XRPCBackoff {
         let reason = entry.status == 429 ? "Too many requests." : "The service is temporarily unavailable."
         let wait = seconds == 1 ? "1 second" : "\(seconds) seconds"
         throw XRPCError(status: entry.status, code: "ServiceCooldown",
-                        message: "\(reason) Try again in \(wait).")
+                        message: "\(reason) Try again in \(wait).", retryAfterMs: min(Int.max / 1_000, Int(clamping: seconds)) * 1_000)
     }
 
     func record(_ error: XRPCError, for service: URL, now: ContinuousClock.Instant = .now) {
@@ -139,6 +139,15 @@ struct XRPCTransport: Sendable {
         self.init(service: service, auth: accessToken.map { .bearer($0) } ?? .none, headers: headers)
     }
 
+    // FeedStore owns retries so a failing generator never monopolizes a
+    // concurrency slot through successive transport timeouts and backoffs.
+    private var feedPage = false
+    var forFeedPage: Self {
+        var copy = self
+        copy.feedPage = true
+        return copy
+    }
+
     var session: URLSession = XRPCTransport.defaultSession
     private static let defaultSession: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -156,7 +165,9 @@ struct XRPCTransport: Sendable {
         var comps = URLComponents(url: service.appending(path: "/xrpc/\(nsid)"), resolvingAgainstBaseURL: false)!
         let items = params.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }
         if !items.isEmpty { comps.queryItems = items }
-        return try await run(URLRequest(url: comps.url!), idempotent: true)
+        var request = URLRequest(url: comps.url!)
+        if feedPage { request.timeoutInterval = 12 }
+        return try await run(request, idempotent: !feedPage)
     }
 
     func getWithRepeatedParam<Out: Decodable>(_ nsid: String, name: String, values: [String], params: [String: String?] = [:]) async throws -> Out {
@@ -285,7 +296,11 @@ struct XRPCTransport: Sendable {
         let error = XRPCError(status: http?.statusCode ?? 0, code: wire?.error,
                               message: data == nil ? "Download failed" : wire?.message,
                               retryAfterMs: http.flatMap { XRPCBackoff.retryAfterMs(from: $0) })
-        await XRPCBackoff.shared.record(error, for: service)
+        // Generators share a proxy. A bare 503 from one generator doesn't
+        // imply a host-wide outage. Always honor rate limits and Retry-After.
+        if http?.url?.lastPathComponent != "app.bsky.feed.getFeed" || error.status != 503 || error.retryAfterMs != nil {
+            await XRPCBackoff.shared.record(error, for: service)
+        }
         return error
     }
 

@@ -69,7 +69,7 @@ struct FeedScreen: View {
         .overlay(alignment: .bottom) {
             if let error = store.error, !store.shownItems.isEmpty {
                 Button {
-                    Task { await store.loadMore(retry: true) }
+                    Task { await store.retry() }
                 } label: {
                     Label(error, systemImage: "arrow.clockwise")
                         .font(.footnote)
@@ -127,7 +127,7 @@ struct FeedScreen: View {
             ProgressView("Loading feed…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = store.error, items.isEmpty {
-            ErrorRetryView(message: error) { await store.refresh() }
+            ErrorRetryView(message: error) { await store.retry() }
         } else if items.isEmpty && (!store.isLoading || store.refreshingPlaceholder) {
             RefreshablePlaceholder(refresh: { await store.pullToRefresh(visible: [], fromPlaceholder: true) }) {
                 ContentUnavailableView("No posts", systemImage: "photo.on.rectangle.angled",
