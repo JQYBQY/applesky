@@ -986,6 +986,36 @@ struct InteractionStoreTests {
         #expect(store.likeCount(for: card) == 4)
     }
 
+    @Test func initiallyLikedCardLosesOutlineBeforeUnlikeCompletes() async throws {
+        let store = InteractionStore()
+        let card = makePost(uri: "liked", like: "original")
+        let frame = CGRect(x: 194, y: -80, width: 180, height: 370)
+        let outline = try #require(GridLikeOutline(frame: frame, gridLiked: store.likeState(for: card).liked))
+        #expect(outline.visibleFrame(for: card.uri, in: store) == frame)
+        await store.changeReaction(.like, post: card) { current in
+            #expect(current == "original")
+            #expect(outline.visibleFrame(for: card.uri, in: store) == nil)
+            #expect(!store.likeState(for: card).liked)
+            throw URLError(.notConnectedToInternet)
+        }
+        #expect(outline.visibleFrame(for: card.uri, in: store) == frame)
+        #expect(store.likeState(for: card).liked)
+        await store.changeReaction(.like, post: card) { _ in
+            #expect(outline.visibleFrame(for: card.uri, in: store) == nil)
+            return nil
+        }
+        #expect(outline.visibleFrame(for: card.uri, in: store) == nil)
+        store.reconcile(with: [makePost(uri: card.uri)])
+        #expect(outline.visibleFrame(for: card.uri, in: store) == nil)
+        #expect(!store.likeState(for: card).liked)
+        await store.changeReaction(.like, post: card) { current in
+            #expect(current == nil)
+            #expect(outline.visibleFrame(for: card.uri, in: store) == frame)
+            return "new"
+        }
+        #expect(outline.visibleFrame(for: card.uri, in: store) == frame)
+    }
+
     @Test func rejectedLikeDropsBothPreviewAndCardOutline() async throws {
         let store = InteractionStore()
         let card = makePost(uri: "failed")

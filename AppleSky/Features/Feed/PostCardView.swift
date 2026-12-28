@@ -288,14 +288,15 @@ private struct RenderedPostCard: View {
         VStack(spacing: 0) {
             Group {
                 if usesArtLayout {
-                    artRow
+                    artRow.postZoomSource(zoomFrame)
                 } else if usesListLayout {
-                    listRow
+                    listRow.postZoomSource(zoomFrame)
                 } else {
                     // One reaction snapshot for the border and VoiceOver.
                     let state = interactions.likeState(for: post)
                     let thread = self.thread
-                    let label = cardLabel(isLiked: state.liked, thread: thread)
+                    let label = cardLabel(thread: thread)
+                        .postZoomSource(zoomFrame, gridLiked: state.liked)
                     Group {
                         if let cardNamespace {
                             label.matchedTransitionSource(id: zoomFrame.cardID, in: cardNamespace) { source in
@@ -314,7 +315,6 @@ private struct RenderedPostCard: View {
                         .contextMenu { GridPostActions(post: post) }
                 }
             }
-            .postZoomSource(zoomFrame)
             .onAppear { if !profilePreview { interactions.matches.remember(post) } }
             if settings.cardView != .artOnly && item.reason?.isRepost != true {
                 EarlierPostLink(post: post, compact: true)
@@ -360,7 +360,7 @@ private struct RenderedPostCard: View {
     }
 
     /// Masonry card: picture first, rounded chrome, author tucked under the media.
-    private func cardLabel(isLiked: Bool, thread: FeedThreadContext?) -> some View {
+    private func cardLabel(thread: FeedThreadContext?) -> some View {
         let media = self.media
         return VStack(alignment: .leading, spacing: 6) {
             if let media {
@@ -424,15 +424,6 @@ private struct RenderedPostCard: View {
             if settings.cardView != .artOnly { Rectangle().fill(cardFill) }
         }
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        // Liked: a pink outline around the whole card. Double tap to like, as before.
-        .overlay {
-            if isLiked {
-                RoundedRectangle(cornerRadius: GridLikeOutline.radius, style: .continuous)
-                    .strokeBorder(Color.pink, lineWidth: GridLikeOutline.width)
-                    .transition(.identity)
-                    .allowsHitTesting(false)
-            }
-        }
     }
 
     // Art keeps the canvas separate from its controls so swiping an album

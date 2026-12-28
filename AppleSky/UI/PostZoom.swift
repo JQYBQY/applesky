@@ -168,8 +168,16 @@ struct ZoomNavigationStack<Root: View>: View {
 }
 
 extension View {
-    func postZoomSource(_ source: PostZoomFrame) -> some View {
-        background { PostZoomProbe(source: source).frame(maxWidth: .infinity, maxHeight: .infinity) }
+    @ViewBuilder func postZoomSource(_ source: PostZoomFrame, gridLiked: Bool? = nil) -> some View {
+        let probe = PostZoomProbe(source: source, liked: gridLiked == true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+        if gridLiked != nil {
+            // Keep the stroke on the existing probe so it can be excluded from the snapshot.
+            overlay { probe }
+        } else {
+            background { probe }
+        }
     }
 }
 
@@ -191,6 +199,7 @@ final class PostZoomFrame {
 
 private struct PostZoomProbe: UIViewRepresentable {
     let source: PostZoomFrame
+    let liked: Bool
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.isUserInteractionEnabled = false
@@ -199,6 +208,11 @@ private struct PostZoomProbe: UIViewRepresentable {
     }
     func updateUIView(_ view: UIView, context: Context) {
         source.view = view
+        if liked {
+            GridLikeOutline.style(view.layer, traits: view.traitCollection)
+        } else if view.layer.borderWidth != 0 {
+            view.layer.borderWidth = 0
+        }
     }
 }
 

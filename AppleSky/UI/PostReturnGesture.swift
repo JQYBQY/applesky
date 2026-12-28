@@ -50,21 +50,55 @@ struct PostEntrance {
     }
 }
 
-/// The snapshot already contains any outline visible when the card opened.
-/// Only add a newly liked outline, clipped by the viewport rather than
-/// rounding a new corner where the card runs offscreen.
+/// Capture Home without the tapped card's stroke. Both the entrance and each
+/// return drag can then draw the current state over the same clean snapshot.
 struct GridLikeOutline {
     static let radius: CGFloat = 14
     static let width: CGFloat = 2.5
     let frame: CGRect
+    let initiallyLiked: Bool
 
     init?(frame: CGRect, gridLiked: Bool?) {
-        guard gridLiked == false else { return nil }
+        guard let gridLiked else { return nil }
         self.frame = frame
+        initiallyLiked = gridLiked
     }
 
     @MainActor func visibleFrame(for uri: String, in store: InteractionStore) -> CGRect? {
-        store.localLike(for: uri) == true ? frame : nil
+        (store.localLike(for: uri) ?? initiallyLiked) ? frame : nil
+    }
+
+    @MainActor static func style(_ layer: CALayer, traits: UITraitCollection) {
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = radius
+        layer.borderWidth = width
+        layer.borderColor = UIColor.systemPink.resolvedColor(with: traits).cgColor
+    }
+
+    @MainActor static func capture(card: UIView, snapshot: (Bool) -> UIView?) -> UIView? {
+        let stroke = card.layer.borderWidth
+        guard stroke > 0 else { return snapshot(false) }
+        var result: UIView?
+        UIView.performWithoutAnimation {
+            card.layer.borderWidth = 0
+            result = snapshot(true)
+            card.layer.borderWidth = stroke
+        }
+        return result
+    }
+
+    @MainActor static func backdrop(_ snapshot: UIView, likeFrame: CGRect?, traits: UITraitCollection) -> UIView {
+        guard let likeFrame else { return snapshot }
+        let wrapper = UIView(frame: snapshot.bounds)
+        wrapper.isUserInteractionEnabled = false
+        wrapper.clipsToBounds = true
+        snapshot.frame = wrapper.bounds
+        wrapper.addSubview(snapshot)
+        let stroke = CALayer()
+        stroke.frame = likeFrame
+        style(stroke, traits: traits)
+        wrapper.layer.addSublayer(stroke)
+        return wrapper
     }
 }
 
@@ -75,7 +109,7 @@ struct GridLikeOutline {
 final class PostReturnSource {
     weak var previous: UIViewController?
     weak var card: UIView?
-    let background: UIView
+    let snapshot: UIView
     let target: CGRect
     let outline: GridLikeOutline?
     let size: CGSize
@@ -89,6 +123,8 @@ final class PostReturnSource {
         entered = true
         guard let container = page.superview, page !== host, page.isDescendant(of: host),
               let motion = PostEntrance(target: target, viewport: host.bounds) else { return }
+        let background = GridLikeOutline.backdrop(snapshot, likeFrame: outline?.initiallyLiked == true ? outline?.frame : nil,
+                                                  traits: host.traitCollection)
         background.frame = host.convert(host.bounds, to: container)
         container.insertSubview(background, belowSubview: page)
         let scale = CABasicAnimation(keyPath: "transform.scale")
@@ -117,13 +153,13 @@ final class PostReturnSource {
         guard !UIAccessibility.isReduceMotionEnabled, let previous = card.pushedController,
               let nav = previous.navigationController, nav.topViewController === previous,
               let host = nav.viewIfLoaded, host.window != nil,
-              let snapshot = host.snapshotView(afterScreenUpdates: false) else { return nil }
+              let snapshot = GridLikeOutline.capture(card: card, snapshot: host.snapshotView(afterScreenUpdates:)) else { return nil }
         self.previous = previous
         self.card = card
-        background = snapshot
-        background.frame = host.bounds
-        background.isUserInteractionEnabled = false
-        background.accessibilityElementsHidden = true
+        self.snapshot = snapshot
+        snapshot.frame = host.bounds
+        snapshot.isUserInteractionEnabled = false
+        snapshot.accessibilityElementsHidden = true
         size = host.bounds.size
         let frame = card.convert(card.bounds, to: host)
         target = frame.intersection(host.bounds)
@@ -257,8 +293,8 @@ struct PostReturnGesture: UIViewControllerRepresentable {
             // If a snapshot is unavailable, decline before winning the pan.
             guard let post = host.snapshotView(afterScreenUpdates: false) else { return false }
             let outline = source.outline?.visibleFrame(for: uri, in: .shared)
-            preview = PostReturnPreview(background: source.background, post: post, target: source.target,
-                                        likeFrame: outline)
+            let background = GridLikeOutline.backdrop(source.snapshot, likeFrame: outline, traits: host.traitCollection)
+            preview = PostReturnPreview(background: background, post: post, target: source.target)
             return true
         }
 
@@ -330,7 +366,7 @@ final class PostReturnPreview: UIView {
     private let post: UIView
     private let target: CGRect
 
-    init(background: UIView, post: UIView, target: CGRect, likeFrame: CGRect? = nil) {
+    init(background: UIView, post: UIView, target: CGRect) {
         self.post = post
         self.target = target
         super.init(frame: CGRect(origin: .zero, size: background.bounds.size))
@@ -338,17 +374,6 @@ final class PostReturnPreview: UIView {
         backgroundColor = .systemBackground
         background.frame = bounds
         addSubview(background)
-        if let likeFrame {
-            // Keep the snapshot immutable. A cancelled drag may be followed by
-            // an unlike and a second drag using the same captured Home view.
-            let outline = CALayer()
-            outline.frame = likeFrame
-            outline.cornerCurve = .continuous
-            outline.cornerRadius = GridLikeOutline.radius
-            outline.borderWidth = GridLikeOutline.width
-            outline.borderColor = UIColor.systemPink.resolvedColor(with: background.traitCollection).cgColor
-            layer.addSublayer(outline)
-        }
         post.frame = bounds
         post.clipsToBounds = true
         post.layer.cornerCurve = .continuous

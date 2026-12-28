@@ -61,20 +61,46 @@ struct PostReturnTests {
         let card = CGRect(x: 12, y: -90, width: 180, height: 380)
         let target = card.intersection(home.bounds)
         #expect(GridLikeOutline(frame: card, gridLiked: nil) == nil)
-        #expect(GridLikeOutline(frame: card, gridLiked: true) == nil)
-        let preview = PostReturnPreview(background: home, post: post, target: target, likeFrame: card)
-        let layers = try #require(preview.layer.sublayers)
+        let background = GridLikeOutline.backdrop(home, likeFrame: card, traits: home.traitCollection)
+        let preview = PostReturnPreview(background: background, post: post, target: target)
+        let layers = try #require(background.layer.sublayers)
         let index = try #require(layers.firstIndex { $0.borderWidth == GridLikeOutline.width })
         #expect(layers.first === home.layer)
-        #expect(layers.last === post.layer)
+        #expect(preview.subviews.first === background)
+        #expect(preview.subviews.last === post)
         #expect(layers[index].frame == card)
         #expect(layers[index].animationKeys()?.isEmpty != false)
         preview.follow(CGPoint(x: 140, y: 0))
         #expect(layers[index].frame == card)
         preview.settle(commit: false)
-        let next = PostReturnPreview(background: home, post: UIView(), target: target)
+        let clean = GridLikeOutline.backdrop(home, likeFrame: nil, traits: home.traitCollection)
+        #expect(clean === home)
+        let next = PostReturnPreview(background: clean, post: UIView(), target: target)
         #expect(next.layer.sublayers?.contains { $0.borderWidth == GridLikeOutline.width } == false)
         #expect(home.layer.sublayers?.isEmpty != false)
+    }
+
+    @MainActor @Test func likedCardCaptureOmitsOnlyItsStrokeAndRestoresItEvenOnFailure() {
+        let card = UIView()
+        let neighbor = UIView()
+        let home = UIView()
+        GridLikeOutline.style(neighbor.layer, traits: neighbor.traitCollection)
+        let plain = GridLikeOutline.capture(card: card) { afterUpdates in
+            #expect(!afterUpdates)
+            return home
+        }
+        #expect(plain === home)
+        GridLikeOutline.style(card.layer, traits: card.traitCollection)
+        for succeeds in [true, false] {
+            let result = GridLikeOutline.capture(card: card) { afterUpdates in
+                #expect(afterUpdates)
+                #expect(card.layer.borderWidth == 0)
+                #expect(neighbor.layer.borderWidth == GridLikeOutline.width)
+                return succeeds ? home : nil
+            }
+            #expect((result === home) == succeeds)
+            #expect(card.layer.borderWidth == GridLikeOutline.width)
+        }
     }
 
     @MainActor @Test func onlyThePostPreviewMovesUntilRelease() {
