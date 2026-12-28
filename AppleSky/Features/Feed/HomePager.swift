@@ -237,7 +237,7 @@ struct HomePager: View {
     @ViewBuilder
     private var feedPane: some View {
         if let store, store.isCurrentViewer {
-            FeedScreen(store: store, visible: visible, showingFeeds: panelBinding(.home), openPane: { move(to: $0) })
+            FeedScreen(store: store, visible: visible, showingFeeds: panelBinding(.home))
                 .environment(\.feedPlaybackActive, current == .feed && router.tab == .home && router.homePath.isEmpty)
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)

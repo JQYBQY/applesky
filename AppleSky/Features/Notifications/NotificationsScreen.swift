@@ -226,7 +226,9 @@ private struct NotificationList: View {
                     if stream == .all {
                         Picker("Activity", selection: $activityFilter) {
                             ForEach(ActivityFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }.pickerStyle(.menu)
+                        }
+                        .pickerStyle(.menu)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 28, bottom: 6, trailing: 28))
                         if activityFilter == .watched {
                             Button("Open watched discussions") { router.openForum(.watched) }
                         }

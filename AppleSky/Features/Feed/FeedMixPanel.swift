@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Keep precise blend controls one tap away from the feed list.
+/// Home opens directly into the mix controls. Reels starts with its compact feed list.
 struct FeedMixPanel: View {
     let feeds: [FeedSource]
     let onChange: () -> Void
@@ -9,14 +9,13 @@ struct FeedMixPanel: View {
     var onFeedAdded: () -> Void = {}
     /// Opened from Flow: the feeds it switches on are Flow's own, not Home's.
     var onePostMode = false
-    var openPane: ((HomePane) -> Void)? = nil
 
     private var channel: FeedChannel { onePostMode ? .onePost : .home }
 
     @Environment(AppSettings.self) private var settings
     @Environment(SessionStore.self) private var session
     @Environment(Router.self) private var router
-    @State private var editing = false
+    @State private var editingReels = false
     @State private var showingAddFeed = false
 
     private static let rowHeight: CGFloat = 46
@@ -35,7 +34,9 @@ struct FeedMixPanel: View {
             HStack {
                 Text("Your feeds").font(.headline)
                 Spacer()
-                Button(editing ? "Done" : "Edit mix") { editing.toggle() }
+                if onePostMode {
+                    Button(editingReels ? "Done" : "Edit mix") { editingReels.toggle() }
+                }
             }.padding(.horizontal, 8).frame(minHeight: 36)
             ViewThatFits(in: .vertical) {
                 VStack(spacing: 6) {
@@ -68,8 +69,9 @@ struct FeedMixPanel: View {
     private func feedRows(_ shares: FeedShares) -> some View {
         VStack(spacing: Self.rowSpacing) {
             ForEach(feeds) { feed in
-                if editing { row(feed, shares: shares) }
-                else {
+                if !onePostMode || editingReels {
+                    row(feed, shares: shares)
+                } else {
                     Button {
                         settings.toggleFeed(feed, in: channel)
                         onChange()
@@ -105,18 +107,22 @@ struct FeedMixPanel: View {
                 settings.toggleFeed(feed, in: channel)
                 onChange()
             } label: {
-                VStack(spacing: 1) {
-                    Text(feed.label)
-                        .font(.subheadline.weight(on ? .semibold : .regular))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Text(on ? "\(percent)%" : "off")
-                        .font(.caption2)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
+                HStack(spacing: 8) {
+                    FeedBadge(source: feed, size: 22)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(feed.label)
+                            .font(.subheadline.weight(on ? .semibold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Text(on ? "\(percent)%" : "off")
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                    }
                 }
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: Self.rowHeight)
                 .contentShape(Rectangle())
             }
@@ -160,21 +166,9 @@ struct FeedMixPanel: View {
     @ViewBuilder
     private var extras: some View {
         VStack(spacing: 2) {
-            if let openPane {
-                HStack(spacing: 0) {
-                    extraRow("Pins", "rectangle.stack") { close(); openPane(.boards) }
-                    extraRow("Forum", "bubble.left.and.bubble.right") { close(); openPane(.threads) }
-                    extraRow("Reels", "play.rectangle") { close(); openPane(.immersive) }
-                }
+            if onePostMode {
+                extraRow("Feed presets", "slider.horizontal.2.square") { close(); router.push(.library(.presets)) }
             }
-            Divider()
-            if session.isLoggedIn && !onePostMode {
-                extraRow("Catch Up", "clock.badge.checkmark") { close(); router.push(.library(.catchUp)) }
-                extraRow("Follow anything", "sparkles") { close(); router.followIdea() }
-                extraRow("Tune Home", "slider.horizontal.3") { close(); router.push(.library(.interests)) }
-                Divider()
-            }
-            extraRow("Feed presets", "slider.horizontal.2.square") { close(); router.push(.library(.presets)) }
             extraRow("Add a feed", "plus.circle") {
                 showingAddFeed = true
             }

@@ -12,7 +12,6 @@ struct FeedScreen: View {
     let store: FeedStore
     let visible: VisibleCards
     @Binding var showingFeeds: Bool
-    var openPane: ((HomePane) -> Void)? = nil
 
     @Environment(\.messageUnreadCount) private var unreadMessages
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -103,8 +102,7 @@ struct FeedScreen: View {
             FeedMixPanel(feeds: store.allFeeds,
                          onChange: { Task { await store.refresh() } },
                          close: closeFeeds,
-                         onFeedAdded: { Task { await store.loadSavedFeeds() } },
-                         openPane: openPane)
+                         onFeedAdded: { Task { await store.loadSavedFeeds() } })
                 // Clears the header, so the button you opened it with stays visible.
                 .padding(.top, 52)
                 .transition(.scale(scale: 0.94, anchor: .top).combined(with: .opacity))
