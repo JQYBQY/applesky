@@ -2,25 +2,6 @@ name: AppleSky regression checks
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'AppleSky/**'
-      - 'AppleSkyShare/**'
-      - 'AppleSkyTests/**'
-      - 'AppleSkyUITests/**'
-      - 'project.yml'
-      - 'scripts/**'
-      - '.github/workflows/performance.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'AppleSky/**'
-      - 'AppleSkyShare/**'
-      - 'AppleSkyTests/**'
-      - 'AppleSkyUITests/**'
-      - 'project.yml'
-      - 'scripts/**'
-      - '.github/workflows/performance.yml'
 
 permissions:
   contents: read

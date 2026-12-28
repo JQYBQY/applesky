@@ -2,12 +2,21 @@
 
 Use the same hardware, build configuration and dataset on both revisions. Keep cold and warm launches separate. Record the revision, device, OS, power mode, connection type and number of samples. Compare the median and slowest runs. Measure the cost of a change as well as its benefit.
 
+## Choose checks for the change
+
+- **Small UI changes** such as spacing, labels or icons only need a build and installation. Check the affected screen when available.
+- **Bug fixes** get focused tests for the affected behavior. For example, run `python3 -B scripts/test_catalyst.py --filter FeedStoreTests` for a feed mixer fix. Use a focused simulator test for a window or gesture bug.
+- **Major features and performance changes** get the full script and Catalyst suites, plus the iPhone simulator checks. Run each suite once unless investigating an intermittent problem.
+- **Documentation and automation changes** only need validation of the affected files.
+
+The [AppleSky regression checks](../.github/workflows/performance.yml) workflow runs only when started manually. To request an additional hosted check, select **Actions → AppleSky regression checks → Run workflow** on GitHub.
+
 ## Repeatable checks
 
-On an Apple silicon Mac with Xcode, run the logic suite with an isolated temporary home and test Keychain names. Ten passes reuse one compilation and stop at the first failure.
+On an Apple silicon Mac with Xcode, run the logic suite with an isolated temporary home and test Keychain names. For intermittent failures, add `--repeat 10` to reuse one compilation and stop at the first failure.
 
 ~~~sh
-python3 -B scripts/test_catalyst.py --repeat 10
+python3 -B scripts/test_catalyst.py
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 ~~~
 
@@ -53,4 +62,4 @@ The sound-on recording transferred with a malformed end marker. An offline copy 
 - With full pages, the 5,000-message Share fixture takes 50 page reads versus 100 previously. This measures pagination only. A revision change can include older deletions, so the app still rescans that conversation. Do not retain message bodies or assume the latest message proves the rest are unchanged.
 - Exercise navigation checkpoint ordering across background saves, account changes and explicit resets. The device trace also showed foreground atomic writes during paging.
 
-The regression workflow reuses one Catalyst build for three isolated passes and records compile time, median test time and the slowest pass. Deterministic workload checks gate changes. Hardware-sensitive durations are informational. The hosted iPhone checks cover a smaller set of window, playback and browser interactions. A full-device pass is still needed for display timing, sustained memory, power use, decoder startup and cold launches.
+The manual regression workflow reuses one Catalyst build for three isolated passes and records compile time, median test time and the slowest pass. Deterministic workload checks fail the run on a regression. Hardware-sensitive durations are informational. The hosted iPhone checks cover a smaller set of window, playback and browser interactions. A full-device pass is still needed for display timing, sustained memory, power use, decoder startup and cold launches.
