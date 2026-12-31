@@ -440,6 +440,14 @@ struct WatchButton: View {
         } label: {
             Image(systemName: Self.symbol(watched: watched))
                 .font(.system(size: floating ? 20 : 17, weight: .medium))
+                .overlay {
+                    if !watched {
+                        Image(systemName: "plus")
+                            .font(.system(size: floating ? 9 : 8, weight: .bold))
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .foregroundStyle(overMedia ? Color.white : (watched ? Color.accentColor : (floating ? .primary : .secondary)))
                 .frame(width: timeline ? 36 : 44, height: timeline ? 30 : 44)
                 .contentShape(Rectangle())
