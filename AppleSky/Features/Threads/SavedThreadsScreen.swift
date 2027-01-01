@@ -445,10 +445,11 @@ struct WatchButton: View {
         } label: {
             Image(systemName: Self.symbol(watched: watched))
                 .font(.system(size: floating ? 20 : 17, weight: .medium))
-                .overlay {
+                .overlay(alignment: .topTrailing) {
                     if !watched {
                         Image(systemName: "plus")
                             .font(.system(size: floating ? 9 : 8, weight: .bold))
+                            .offset(x: floating ? 6 : 5, y: -2)
                             .accessibilityHidden(true)
                             .allowsHitTesting(false)
                     }
