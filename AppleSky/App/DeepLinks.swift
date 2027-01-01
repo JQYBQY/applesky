@@ -21,6 +21,27 @@ enum BskyLink {
         case needsResolve(actor: String, collection: String, rkey: String)
     }
 
+    /// Search accepts a whole post link, leaving prose and unrelated URLs as queries.
+    /// Route a canonical URL so share parameters never reach search or the browser fallback.
+    static func postURL(in text: String) -> URL? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.contains("/"), !value.contains(where: \.isWhitespace) else { return nil }
+        let actor: String, key: String
+        if let at = ATUri(value), at.uri == value, at.collection == "app.bsky.feed.post" {
+            (actor, key) = (at.did, at.rkey)
+        } else {
+            let raw = value.hasPrefix("bsky.app/") || value.hasPrefix("www.bsky.app/") ? "https://" + value : value
+            guard let url = URL(string: raw), url.user == nil, url.password == nil, url.port == nil,
+                  url.pathComponents.filter({ $0 != "/" }).count == 4,
+                  case .needsResolve(let name, "app.bsky.feed.post", let id) = target(for: url) else { return nil }
+            (actor, key) = (name, id)
+        }
+        guard BskyAPI.validHost(actor) || (try? BskyAPI.documentURL(actor)) != nil,
+              key != ".", key != "..",
+              key.range(of: #"^[a-zA-Z0-9._~:-]{1,512}$"#, options: .regularExpression) != nil else { return nil }
+        return URL(string: "https://bsky.app/profile/\(actor)/post/\(key)")
+    }
+
     static func target(for url: URL) -> Target? {
         switch url.scheme?.lowercased() {
         case "http", "https":

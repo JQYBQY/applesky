@@ -12,6 +12,40 @@ import CoreGraphics
 
 struct BskyLinkTests {
 
+    @Test func pastedPostOpensWithoutKeywordSearch() throws {
+        let web = "https://bsky.app/profile/esa.int/post/3mwqpuuiqsk2c"
+        let pasted = " \n\(web)?ref_src=share#top\n"
+        for sort in PostSearchSort.allCases {
+            let filter = SearchFilter.bluesky(sort)
+            let url = try #require(filter.postLink(for: pasted))
+            #expect(url.absoluteString == web)
+            #expect(BskyLink.target(for: url) == .needsResolve(actor: "esa.int", collection: "app.bsky.feed.post", rkey: "3mwqpuuiqsk2c"))
+            #expect(filter.remoteRequest(for: pasted) == nil)
+        }
+        #expect(SearchFilter.history.postLink(for: pasted) == nil)
+        for scope in CollectionScope.allCases {
+            #expect(SearchFilter.collection(scope).postLink(for: pasted) == nil)
+        }
+    }
+
+    @Test func pastedRecordURIAndBareLink() {
+        let did = "did:plc:yqfmy2p54vqgekrcz5zzykhl"
+        let web = "bsky.app/profile/\(did)/post/3mwqpuuiqsk2c"
+        #expect(BskyLink.postURL(in: web + "/")?.absoluteString == "https://" + web)
+        #expect(BskyLink.postURL(in: "at://\(did)/app.bsky.feed.post/3mwqpuuiqsk2c")?.absoluteString == "https://" + web)
+    }
+
+    @Test func unrelatedURLsAndMixedTextStaySearchable() {
+        let filter = SearchFilter.bluesky(.top)
+        for query in ["https://bsky.app.evil.test/profile/esa.int/post/abc", "https://bsky.app/profile/esa.int",
+                      "https://bsky.app/profile/esa.int/post/", "see https://bsky.app/profile/esa.int/post/abc",
+                      "https://bsky.app/profile/esa.int/post/abc/other", "https://bsky.app/profile/esa.int/post/a%2Fb",
+                      "https://bsky.app/profile/esa.int/feed/abc", "fox sketch"] {
+            #expect(filter.postLink(for: query) == nil)
+            #expect(filter.remoteRequest(for: query)?.query == query)
+        }
+    }
+
     @Test func webProfileURL() {
         #expect(BskyLink.target(for: URL(string: "https://bsky.app/profile/alice.bsky.social")!)
                 == .ready(.profile(actor: "alice.bsky.social")))

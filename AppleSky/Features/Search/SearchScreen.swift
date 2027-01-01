@@ -21,10 +21,16 @@ enum SearchFilter: Hashable {
         let sort: PostSearchSort
     }
 
+    func postLink(for text: String) -> URL? {
+        guard case .bluesky = self else { return nil }
+        return BskyLink.postURL(in: text)
+    }
+
     func remoteRequest(for text: String) -> Request? {
         guard case .bluesky(let sort) = self else { return nil }
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty ? nil : Request(query: query, sort: sort)
+        guard !query.isEmpty, postLink(for: query) == nil else { return nil }
+        return Request(query: query, sort: sort)
     }
 }
 
@@ -64,6 +70,29 @@ struct SearchScreen: View {
                     .id(scope.rawValue + (session.activeDid ?? ""))
             } else if filter == .history {
                 HistoryResults(query: query).id(ReadingLog.shared.owner)
+            } else if let link = filter.postLink(for: query) {
+                Button { openPost(link) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "link").foregroundStyle(.tint)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Open post").font(.headline)
+                            Text(verbatim: link.absoluteString)
+                                .font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer(minLength: 0)
+                        if router.pendingLink == link { ProgressView() }
+                        else { Image(systemName: "chevron.right").foregroundStyle(.secondary) }
+                    }
+                    .padding(14)
+                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(router.pendingLink == link)
+                .accessibilityIdentifier("search-open-post")
+                .padding(.horizontal, 12)
+                Spacer(minLength: 0)
             } else if remoteRequest == nil {
                 discover
             } else {
@@ -102,16 +131,24 @@ struct SearchScreen: View {
         }
     }
 
+    private func openPost(_ link: URL) {
+        focused = false
+        router.open(url: link)
+    }
+
     private var searchField: some View {
-        HStack(spacing: 10) {
+        let link = filter.postLink(for: query)
+        return HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField(filter == .history ? "Search history" : "Search " + (filter.collection?.rawValue ?? "Bluesky"), text: $query)
+            TextField(filter == .history ? "Search history" : "Search " + (filter.collection?.rawValue ?? "Bluesky or paste a post link"), text: $query)
                 .focused($focused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .submitLabel(.search)
-                .onSubmit { focused = false }
+                .submitLabel(link == nil ? .search : .go)
+                .onSubmit {
+                    if let link { openPost(link) } else { focused = false }
+                }
                 .accessibilityIdentifier("search-query")
             if !query.isEmpty {
                 Button { query = ""; focused = true } label: {

@@ -523,7 +523,7 @@ enum BskyAPI {
         return did
     }
 
-    private static func validHost(_ host: String) -> Bool {
+    static func validHost(_ host: String) -> Bool {
         host.utf8.count <= 253 &&
         host.range(of: #"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"#, options: .regularExpression) != nil
     }
