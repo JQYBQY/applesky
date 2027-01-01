@@ -53,7 +53,7 @@ struct ProfileTabGestures: UIViewRepresentable {
 final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate {
     var router: Router
     private var tapCount = 0
-    private var origin: (tab: AppTab, section: NavigationResume.ProfileSection?)?
+    private var origin: (tab: AppTab, section: NavigationResume.ProfileSection?, path: [Destination])?
     var onDoubleTap: () -> Void
     var onLongPress: () -> Void
 
@@ -101,12 +101,13 @@ final class ProfileTabGestureCoordinator: NSObject, UIGestureRecognizerDelegate 
             // saved section. Switch accounts using the original page instead.
             self.origin = nil
             router.tab = origin.tab
+            if origin.tab == .profile { router.profilePath = origin.path }
             router.profileSection = origin.section
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onDoubleTap()
         } else {
-            origin = (router.tab, router.profileSection)
-            router.tab = .profile
+            origin = (router.tab, router.profileSection, router.tab == .profile ? router.profilePath : [])
+            router.selectProfile()
         }
     }
 

@@ -33,6 +33,9 @@ struct SettingsScreen: View {
                 NavigationLink { GestureSettings() } label: {
                     Label("Gestures & playback", systemImage: "hand.tap")
                 }
+                NavigationLink { BlueskyLinkSettings() } label: {
+                    Label("Open Bluesky links", systemImage: "safari")
+                }
             }
             Section("Appearance") {
                 VStack(alignment: .leading, spacing: 8) {

@@ -236,6 +236,16 @@ final class Router {
     var homeRetapSignal = 0
     var homeReturnSignal = 0
 
+    /// Switching tabs resumes its stack. Selecting Profile again returns to the account root.
+    func selectProfile() {
+        guard !showingAccountSwitcher else { return }
+        if tab == .profile {
+            profilePath.removeAll()
+        } else {
+            tab = .profile
+        }
+    }
+
     func selectHome() {
         let atFeed = tab == .home && homePath.isEmpty && homePane == .feed
         tab = .home

@@ -6,6 +6,16 @@ import Testing
 
 @MainActor
 struct ProfileSwipeTests {
+    @Test func profileFollowBackUsesInboundRelationship() {
+        var profile = ProfileViewDetailed(did: "did:plc:other", handle: "artist.test")
+        #expect(ProfileFollowAction(profile.basic) == .follow)
+        profile.viewer = ViewerState(followedBy: "at://did:plc:other/app.bsky.graph.follow/abc")
+        #expect(ProfileFollowAction(profile.basic).rawValue == "Follow back")
+        #expect(ProfileFollowAction.followBack.pillWidth > ProfileFollowAction.follow.pillWidth)
+        profile.viewer = ViewerState(following: "at://did:plc:me/app.bsky.graph.follow/def")
+        #expect(ProfileFollowAction(profile.basic) == .follow)
+    }
+
     @Test func tabHighlightTracksFingerInBothDirections() {
         for count in [5, 6] {
             let slot = 390 / CGFloat(count)

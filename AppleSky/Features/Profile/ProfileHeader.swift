@@ -171,15 +171,26 @@ struct ProfileBarTitle: View {
     }
 }
 
+enum ProfileFollowAction: String {
+    case follow = "Follow"
+    case followBack = "Follow back"
+
+    init(_ profile: ProfileViewBasic) {
+        self = profile.viewer?.followedBy?.isEmpty == false ? .followBack : .follow
+    }
+
+    var pillWidth: CGFloat { self == .followBack ? 112 : 88 }
+}
+
 struct ProfileBarActions<Options: View>: View {
     let motion: ProfileHeaderMotion
-    let canFollow: Bool
+    let action: ProfileFollowAction?
     let follow: () -> Void
     @ViewBuilder let options: () -> Options
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        let show = canFollow && motion.showFollow
+        let show = action != nil && motion.showFollow
         HStack(spacing: 4) {
             ScrollingMenu(content: options) {
                 Image(systemName: "ellipsis")
@@ -191,10 +202,11 @@ struct ProfileBarActions<Options: View>: View {
             }
             .accessibilityLabel("More profile actions")
             .accessibilityIdentifier("profile-toolbar-menu")
-            if show {
+            if show, let action {
                 Button(action: follow) {
-                    Text("Follow").font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
-                        .frame(width: 88, height: 36)
+                    Text(action.rawValue).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                        .padding(.horizontal, 8)
+                        .frame(width: action.pillWidth, height: 36)
                         .background(.black.opacity(0.52), in: Capsule())
                         .overlay(Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 0.75))
                         .frame(height: 44).contentShape(Rectangle())
@@ -205,7 +217,7 @@ struct ProfileBarActions<Options: View>: View {
                     .offset(y: 14).combined(with: .scale(scale: 0.85)).combined(with: .opacity))
             }
         }
-        .frame(width: canFollow ? 136 : 44, alignment: .trailing)
+        .frame(width: action.map { $0.pillWidth + 48 } ?? 44, alignment: .trailing)
         .foregroundStyle(.white)
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .animation(reduced ? nil : .snappy(duration: 0.22), value: show)

@@ -494,7 +494,7 @@ struct ProfileScreen: View {
             if let p = displayedProfile {
                 ToolbarItem(placement: .topBarLeading) {
                     ProfileBarTitle(profile: p, motion: headerMotion,
-                                    width: max(60, min(300, width - (quickFollowTarget == nil ? 160 : 246))))
+                                    width: max(60, min(300, width - (quickFollowTarget.map { 158 + ProfileFollowAction($0).pillWidth } ?? 160))))
                 }
                 .sharedBackgroundVisibility(.hidden)
             }
@@ -502,7 +502,7 @@ struct ProfileScreen: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     let target = quickFollowTarget
                     let viewer = profileViewer
-                    ProfileBarActions(motion: headerMotion, canFollow: target != nil) {
+                    ProfileBarActions(motion: headerMotion, action: target.map(ProfileFollowAction.init)) {
                         guard let target, let viewer else { return }
                         Task { @MainActor in
                             // A stale tap must never toggle an existing follow off.
@@ -985,7 +985,8 @@ struct ProfileScreen: View {
                 }
             }
             ProfileFollowButton(profile: p.basic, unfollow: $unfollow) { following in
-                Text(following ? "Following" : "Follow")
+                Text(following ? "Following" : ProfileFollowAction(p.basic).rawValue)
+                    .lineLimit(1).minimumScaleFactor(0.8)
                     .foregroundStyle(following ? Color.primary : Color.canvas)
                     .frame(maxWidth: .infinity, minHeight: 42)
                     .background(following ? Color.clear : Color.primary, in: Capsule())
@@ -1007,7 +1008,7 @@ struct ProfileScreen: View {
         }
         if session.isLoggedIn && !isMe {
             ProfileFollowButton(profile: p.basic, unfollow: $unfollow) { following in
-                Label(following ? "Unfollow" : "Follow",
+                Label(following ? "Unfollow" : ProfileFollowAction(p.basic).rawValue,
                       systemImage: following ? "person.fill.checkmark" : "person.badge.plus")
             }
             Divider()
@@ -1784,7 +1785,7 @@ struct FollowListScreen: View {
                     .buttonStyle(.plain)
                     if session.isLoggedIn && user.did != session.activeDid {
                         ProfileFollowButton(profile: user, unfollow: $unfollow) { following in
-                            Text(following ? "Following" : "Follow")
+                            Text(following ? "Following" : ProfileFollowAction(user).rawValue)
                         }
                         .buttonStyle(.bordered)
                         .font(.caption)

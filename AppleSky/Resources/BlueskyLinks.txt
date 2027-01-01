@@ -1,0 +1,48 @@
+// ==UserScript==
+// @name         Open in AppleSky
+// @namespace    art.purplesky.applesky
+// @version      1.0
+// @match        https://bsky.app/*
+// @match        https://www.bsky.app/*
+// @run-at       document-end
+// @noframes
+// @grant        none
+// ==/UserScript==
+
+(() => {
+    'use strict';
+    if (window.top !== window || !['https://bsky.app', 'https://www.bsky.app'].includes(location.origin)) return;
+    const path = location.pathname.replace(/\/$/, '');
+    // Only public routes. Leave sign-in, settings and account links in Safari.
+    const profile = /^\/profile\/[a-zA-Z0-9.:-]+(?:\/(?:post|feed|lists)\/[a-zA-Z0-9._~:-]+)?$/;
+    const pack = /^\/(?:start|starter-pack)\/[a-zA-Z0-9.:-]+\/[a-zA-Z0-9._~:-]+$/;
+    if (!profile.test(path) && !pack.test(path) && !/^\/hashtag\/[^/]+$/.test(path)) return;
+    const guest = '__APPLE_SKY_GUEST__';
+    const destination = guest
+        ? 'livecontainer://livecontainer-launch?bundle-name=' + encodeURIComponent(guest) +
+          '&open-url=' + encodeURIComponent(btoa('https://bsky.app' + path))
+        : 'applesky://bsky' + path;
+
+    // Safari can require a real tap to switch apps. Offer one retry without a redirect loop.
+    const fallback = document.createElement('div');
+    fallback.style.cssText = 'position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;align-items:center;background:#006bc7;color:white;border-radius:32px;font:600 16px system-ui;white-space:nowrap;box-shadow:0 3px 16px #0004;z-index:2147483647';
+    const link = document.createElement('a');
+    link.href = destination;
+    link.textContent = 'Open in AppleSky';
+    link.style.cssText = 'color:white;text-decoration:none;padding:14px 6px 14px 20px';
+    const close = document.createElement('button');
+    close.textContent = '×';
+    close.setAttribute('aria-label', 'Stay in Safari');
+    close.style.cssText = 'font-size:22px;background:transparent;color:white;border:0;width:44px;height:44px';
+    close.onclick = () => fallback.remove();
+    fallback.append(link, close);
+    document.body.append(fallback);
+    window.addEventListener('pagehide', () => fallback.remove(), { once: true });
+    link.onclick = () => {
+        if (location.pathname.replace(/\/$/, '') !== path) {
+            fallback.remove();
+            return false;
+        }
+    };
+    if (document.visibilityState === 'visible') location.href = destination;
+})();

@@ -5,10 +5,8 @@ import Foundation
 /// Two limits worth knowing, both external:
 ///
 /// - iOS only lets an app claim domains it can prove it owns, so a `bsky.app` link tapped in
-///   Messages or Safari cannot open AppleSky — that's Bluesky's domain, not ours. What this
-///   does cover is every bsky.app link *inside* the app (post text, profile bios, the in-app
-///   browser, anything pasted in), so links that used to bounce out to Safari now land on the
-///   right native screen.
+///   Messages cannot be claimed directly. Safari can forward public paths through
+///   the optional userscript, and LiveContainer can deliver a web activity.
 /// - `at://` URIs cannot be delivered as URLs at all: a DID's colons are illegal in an
 ///   authority, and `URL(string:)` returns nil for them. Other apps hand us a record through
 ///   `applesky://open?uri=<percent-encoded at-uri>`, which `atTarget` parses from the string.
@@ -57,6 +55,7 @@ enum BskyLink {
             guard let host = url.host() else { return nil }
             let rest = url.pathComponents.filter { $0 != "/" }
             switch host {
+            case "bsky": return webTarget(path: rest)
             case "profile": return rest.first.map { .ready(.profile(actor: $0)) }
             case "tag": return rest.first.map { .ready(.tag($0)) }
             // `applesky://open?uri=<at-uri>` takes any record we know how to show. A bare

@@ -46,6 +46,17 @@ struct BskyLinkTests {
         }
     }
 
+    @Test func safariAndLiveContainerOpenTheSameDestination() throws {
+        for path in ["profile/esa.int/post/3mwqpuuiqsk2c", "profile/esa.int", "profile/esa.int/feed/abc",
+                     "profile/esa.int/lists/abc", "hashtag/pixel%20art", "start/esa.int/abc"] {
+            let web = try #require(BskyLink.target(for: URL(string: "https://bsky.app/\(path)")!))
+            let shortcut = URL(string: "applesky://bsky/\(path)")!
+            #expect(BskyLink.target(for: shortcut) == web)
+        }
+        #expect(!BskyLink.handles(URL(string: "applesky://bsky/settings")!))
+        #expect(!BskyLink.handles(URL(string: "applesky://bsky/https://unrelated.test")!))
+    }
+
     @Test func webProfileURL() {
         #expect(BskyLink.target(for: URL(string: "https://bsky.app/profile/alice.bsky.social")!)
                 == .ready(.profile(actor: "alice.bsky.social")))

@@ -27,6 +27,31 @@ struct NavigationResumeTests {
         }
     }
 
+    @Test func activeProfileTapReturnsHomeAndDoubleTapRestoresNestedPage() {
+        let router = Router()
+        let nested: [Destination] = [.following(actor: "me"), .profile(actor: "artist")]
+        router.profilePath = nested
+        router.searchPath = [.post(uri: "untouched")]
+        router.selectProfile()
+        #expect(router.tab == .profile && router.profilePath == nested)
+        var switchedFrom: [Destination]?
+        let gestures = ProfileTabGestureCoordinator(router: router, onDoubleTap: {
+            switchedFrom = router.profilePath
+        }, onLongPress: {})
+        gestures.selectProfile(tapCount: 1)
+        #expect(router.profilePath.isEmpty && router.tab == .profile)
+        #expect(router.searchPath == [.post(uri: "untouched")])
+        gestures.selectProfile(tapCount: 2)
+        #expect(switchedFrom == nested)
+        router.profilePath = [.following(actor: "me")]
+        router.showingAccountSwitcher = true
+        router.selectProfile()
+        #expect(router.profilePath.count == 1)
+        router.showingAccountSwitcher = false
+        router.selectProfile()
+        #expect(router.profilePath.isEmpty)
+    }
+
     @Test func profileIgnoresTrailingTapWhilePickingAnAccount() {
         let router = Router()
         router.tab = .search

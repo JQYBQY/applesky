@@ -72,9 +72,14 @@ struct AppleSkyApp: App {
                         ActivityAlerts.shared.enteredBackground(session.active?.did)
                     }
                 }
-                // applesky:// and at:// links from other apps, and anything the system
-                // hands us that we know how to show natively.
-                .onOpenURL { router.open(url: $0) }
+                .onOpenURL { url in
+                    if BskyLink.handles(url) { router.open(url: url) }
+                }
+                // LiveContainer delivers shared HTTPS links as browsing activities.
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    guard let url = activity.webpageURL, BskyLink.handles(url) else { return }
+                    router.open(url: url)
+                }
                 .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main)) { _ in
                     NetworkMonitor.shared.refreshPower()
                 }
