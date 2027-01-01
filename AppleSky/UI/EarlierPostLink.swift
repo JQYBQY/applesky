@@ -6,9 +6,17 @@ struct EarlierPostLink: View {
     @Environment(Router.self) private var router
 
     var body: some View {
+        if post.record?.embed?.media != nil {
+            MediaCreditPill(post: post, compact: compact)
+        } else {
+            textMatches
+        }
+    }
+
+    private var textMatches: some View {
         let index = InteractionStore.shared.matches
         let matches = index.earlier(than: post, firstOnly: compact)
-        ForEach(matches, id: \.earlier.uri) { match in
+        return ForEach(matches, id: \.earlier.uri) { match in
             Button {
                 router.open(match.earlier)
             } label: {

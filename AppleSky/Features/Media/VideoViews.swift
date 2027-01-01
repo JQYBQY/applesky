@@ -406,7 +406,9 @@ struct LightboxSelection: Identifiable {
     let media: PostMedia
     var index: Int
 
-    init(_ media: PostMedia, start: Int) {
+    let post: PostView?
+    init(_ media: PostMedia, start: Int, post: PostView? = nil) {
+        self.post = post
         self.media = media
         index = media.items.indices.contains(start) ? start : 0
     }
@@ -431,9 +433,10 @@ struct MediaLightbox: View {
 
     init(_ selection: LightboxSelection, post: PostView? = nil) {
         _selection = State(initialValue: selection)
-        self.post = post
+        self.post = post ?? selection.post
     }
 
+    @Environment(Router.self) private var router
     @State private var savingVideo = false
     @State private var saveError: String?
     /// A zoomed-in image keeps its drags for panning, not for closing.
@@ -540,6 +543,13 @@ struct MediaLightbox: View {
 
             Spacer()
 
+            if let post, !media.isVideo {
+                MediaCreditPill(post: post, slot: selection.index, overMedia: true) { source in
+                    motion.close()
+                    router.open(source)
+                }
+                .padding(.horizontal, 16)
+            }
             Button {
                 guard let item = selection.current else { return }
                 saveError = nil

@@ -93,7 +93,7 @@ private struct ForumReader: View {
                                         ForumMessage(post: post, root: root, topic: topic,
                                                      parent: visible(topic.quotedParent(of: post)), rail: rail,
                                                      jump: { proxy.scrollTo($0, anchor: .top) },
-                                                     show: { media, index in lightbox = LightboxSelection(media, start: index) })
+                                                     show: { media, index in lightbox = LightboxSelection(media, start: index, post: post) })
                                             .id(post.uri)
                                     }
                                 }
@@ -507,6 +507,7 @@ private struct ForumMessage: View {
                 .accessibilityIdentifier("forum-quote")
             }
             PostContents(post: post, inForum: true, jump: videoJump, openLightbox: show)
+            MediaCreditPill(post: post, compact: post.uri != root.uri)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

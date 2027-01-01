@@ -333,7 +333,7 @@ struct ImmersiveFeedPane: View {
                                       flowAutoscroll: settings.flowAutoscroll,
                                       openLightbox: { media, index in
                                           session.viewedSubscription(item.post.uri)
-                                          lightbox = LightboxSelection(media, start: index)
+                                          lightbox = LightboxSelection(media, start: index, post: item.post)
                                       },
                                       openComments: { post in
                                           sheetPosition.top = nil
@@ -683,6 +683,12 @@ private struct ImmersivePostPage: View {
                                     .shadow(color: .black, radius: 2)
                             }
                             .buttonStyle(.plain)
+                        }
+                        if isActive && !blurred && media != nil {
+                            MediaCreditPill(post: post, slot: OnePostImages.shared.position(for: post.uri), overMedia: true) { source in
+                                PostSeed.shared.store(source, warmMedia: false)
+                                leave(.post(uri: source.uri))
+                            }
                         }
                         authorRow
                         caption(hasMedia: media != nil, video: hasVideoControls)

@@ -235,6 +235,7 @@ final class InteractionStore {
         activeAccount = did
         edits = PostLookup()
         pendingEdits.removeAll()
+        MediaOriginLookup.shared.clear()
         matches = PostMatchIndex()
         if let did, let stored = Self.read(did: did) {
             posts = stored.posts
@@ -252,6 +253,7 @@ final class InteractionStore {
         activeAccount = nil
         edits = PostLookup()
         pendingEdits.removeAll()
+        MediaOriginLookup.shared.clear()
         matches = PostMatchIndex()
         posts = [:]
         follows = [:]

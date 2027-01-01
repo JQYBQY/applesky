@@ -56,7 +56,9 @@ struct RelatedPostsScreen: View {
                     }
                 }
                 Section {
-                    if index.earlier(than: source).isEmpty {
+                    if source.record?.embed?.media != nil {
+                        MediaCreditPill(post: source, slot: selected, explains: true)
+                    } else if index.earlier(than: source).isEmpty {
                         Text("No earlier exact match found yet.").foregroundStyle(.secondary)
                     } else {
                         EarlierPostLink(post: source)
@@ -64,7 +66,11 @@ struct RelatedPostsScreen: View {
                 } header: {
                     Text("Earlier posts")
                 } footer: {
-                    Text("Checks recent posts and search results for the same file or matching text. Indexing time can’t establish authorship or permission.")
+                    if source.record?.embed?.media != nil {
+                        Text("From means this post links to an earlier post with the same file. Earlier upload means the files match. Similar previews are only clues. None of these establishes who created the work.")
+                    } else {
+                        Text("Checks for matching text in recent posts and search results.")
+                    }
                 }
                 Section {
                     HStack {
@@ -76,7 +82,7 @@ struct RelatedPostsScreen: View {
                     }
                     if let searchNote { Text(searchNote).font(.footnote).foregroundStyle(.secondary) }
                     if search != nil {
-                        Button("Back to recent posts") { search = nil }
+                        Button("Back to suggested posts") { search = nil }
                     }
                 } footer: {
                     Text("Search sends only your query to Bluesky. Visual comparisons run on this device.")
@@ -162,14 +168,15 @@ struct RelatedPostsScreen: View {
                 let phrase = PostImagePolicy.text(post.text).split(whereSeparator: \.isWhitespace).prefix(7).joined(separator: " ")
                 query = tag.map { "#" + $0 } ?? (phrase.isEmpty ? (video ? "#animation" : "#art") : "\"\(phrase)\"")
             }
-            var pool = index.recent
-            if let search {
+            var pool: [PostView] = []
+            let automatic = PostMedia.source(post.embed) == nil ? nil : MediaOrigin.query(post.text)
+            if let search = search ?? automatic {
                 if let lastSearch, lastSearch.query == search {
                     pool = lastSearch.posts
                 } else {
-                    pool = try await session.withAuthRetry { t in
-                        try await BskyAPI.searchPosts(t, q: search, limit: 50).posts
-                    }
+                    let hits = try await BskyAPI.searchPosts(MediaOrigin.search, q: search, limit: 40).posts
+                    let ids = hits.map(\.uri)
+                    pool = try await session.withAuthRetry { t in try await BskyAPI.posts(t, uris: ids) }
                     try Task.checkCancellation()
                     guard session.activeDid == account else { return }
                     lastSearch = (search, pool)
@@ -211,7 +218,7 @@ struct RelatedPostsScreen: View {
                     searchNote = "Included recent posts by @\(post.author.handle)."
                 } catch {
                     if Task.isCancelled || sample.isEmpty { throw error }
-                    searchNote = friendlyError(error).map { "Using recent posts only. " + $0 }
+                    searchNote = friendlyError(error).map { "Using search results only. " + $0 }
                 }
             }
             guard !sample.isEmpty else {
@@ -244,9 +251,7 @@ struct MatchExamples: View {
     @State private var loading = true
 
     private static let examples = [
-        "at://did:plc:yqfmy2p54vqgekrcz5zzykhl/app.bsky.feed.post/3mzxtp77hyc2g",
         "at://did:plc:xzdv4n22xzfdpeppb22cqfqa/app.bsky.feed.post/3mzxtpumsnk2e",
-        "at://did:plc:p5h5ai6lj6bc53b7mmvy3rf2/app.bsky.feed.post/3mwprkl6hwc2x",
         "at://did:plc:yqfmy2p54vqgekrcz5zzykhl/app.bsky.feed.post/3mwqpuuiqsk2c"
     ]
 
@@ -267,7 +272,7 @@ struct MatchExamples: View {
                             Text(PostImagePolicy.text(post.text)).font(.subheadline).lineLimit(3)
                         }
                     }.buttonStyle(.plain)
-                    EarlierPostLink(post: post)
+                    MediaCreditPill(post: post, explains: true)
                 } header: {
                     Text(PostMedia.source(post.embed)?.isVideo == true ? "Video · Northern lights" : "Image · El Niño")
                 }
@@ -285,12 +290,8 @@ struct MatchExamples: View {
                 let batch = try await session.withAuthRetry { t in try await BskyAPI.posts(t, uris: ids) }
                 try Task.checkCancellation()
                 guard session.activeDid == account else { return }
-                let index = InteractionStore.shared.matches
-                for p in batch { index.remember(p) }
-                posts = [1, 3].compactMap { i in
-                    batch.first { p in
-                        p.uri == ids[i] && index.earlier(than: p).contains { $0.earlier.uri == ids[i - 1] }
-                    }
+                posts = ids.compactMap { id in
+                    batch.first { $0.uri == id && InteractionStore.shared.matches.eligible($0) }
                 }
                 if posts.count < 2 { error = "Some examples are unavailable." }
             } catch {

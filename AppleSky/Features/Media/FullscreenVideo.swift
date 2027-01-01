@@ -9,6 +9,7 @@ struct FullscreenVideo: View {
     let motion: MediaDismissal
     var original: VideoPlayback? = nil
     var context: VideoContext = .fullscreen
+    @Environment(Router.self) private var router
     @Environment(AppSettings.self) private var settings
     @Environment(\.scenePhase) private var scenePhase
     @State private var resumeAfterBackground = false
@@ -35,6 +36,16 @@ struct FullscreenVideo: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Exit full screen")
                 .padding(16)
+                .opacity(motion.controlsOpacity)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let post, (original ?? owned)?.zoomed != true {
+                MediaCreditPill(post: post, slot: 0, overMedia: true) { source in
+                    motion.close()
+                    router.open(source)
+                }
+                .padding(.horizontal, 72).padding(.top, 23)
                 .opacity(motion.controlsOpacity)
             }
         }

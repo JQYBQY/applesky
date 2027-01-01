@@ -103,13 +103,18 @@ private struct ResolvedProfilePostRow: View {
                 }
                 if let media {
                     mediaGrid(media)
+                        .overlay(alignment: .bottomLeading) {
+                            if !blurred {
+                                MediaCreditPill(post: post, compact: true, overMedia: true).padding(6)
+                            }
+                        }
                 }
                 if let quoted = post.embed?.quotedRecord {
                     QuotedPostCard(record: quoted, showFullText: true)
                 } else if let external = post.embed?.external, media == nil, !PostMedia.isGifExternal(external.uri) {
                     ExternalLinkCard(external: external, sourcePost: post)
                 }
-                if item.reason?.isRepost != true { EarlierPostLink(post: post, compact: true) }
+                if post.record?.embed?.media == nil && item.reason?.isRepost != true { EarlierPostLink(post: post, compact: true) }
             }
         }
     }

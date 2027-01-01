@@ -316,7 +316,7 @@ private struct RenderedPostCard: View {
                 }
             }
             .onAppear { if !profilePreview { interactions.matches.remember(post) } }
-            if settings.cardView != .artOnly && item.reason?.isRepost != true {
+            if post.record?.embed?.media == nil && settings.cardView != .artOnly && item.reason?.isRepost != true {
                 EarlierPostLink(post: post, compact: true)
             }
         }
@@ -359,12 +359,20 @@ private struct RenderedPostCard: View {
         commentsFor = post
     }
 
+    @ViewBuilder private func mediaCredit(slot: Int? = nil) -> some View {
+        if !profilePreview && !blurred {
+            MediaCreditPill(post: post, slot: slot, compact: true, overMedia: true)
+                .padding(6)
+        }
+    }
+
     /// Masonry card: picture first, rounded chrome, author tucked under the media.
     private func cardLabel(thread: FeedThreadContext?) -> some View {
         let media = self.media
         return VStack(alignment: .leading, spacing: 6) {
             if let media {
                 mediaView(media)
+                    .overlay(alignment: .bottomLeading) { mediaCredit() }
             }
 
             if settings.cardView != .artOnly {
@@ -504,6 +512,7 @@ private struct RenderedPostCard: View {
         .clipped()
         .allowsHitTesting(!blurred)
         .accessibilityHidden(blurred)
+        .overlay(alignment: .bottomLeading) { mediaCredit(slot: index) }
         .overlay(alignment: .topTrailing) {
             if count > 1 && !blurred {
                 Text("\(index + 1)/\(count)")
@@ -647,6 +656,7 @@ private struct RenderedPostCard: View {
                 let media = self.media
                 if let media {
                     listMedia(media)
+                        .overlay(alignment: .bottomLeading) { mediaCredit() }
                 }
                 if let quoted {
                     QuotedPostCard(record: quoted, showFullText: true)

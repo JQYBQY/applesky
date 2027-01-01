@@ -5,6 +5,7 @@ struct SettingsScreen: View {
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
 
+    @AppStorage("showMediaCredits") private var showMediaCredits = true
     @State private var diskBytes = 0
     @State private var preferenceBytes: Int?
     @State private var choosingAccent = false
@@ -141,6 +142,18 @@ struct SettingsScreen: View {
             }
 
             Section {
+                Toggle("Show media credits", isOn: $showMediaCredits)
+                    .onChange(of: showMediaCredits) {
+                        if !showMediaCredits {
+                            MediaOriginLookup.shared.clear()
+                            Task { await MediaOriginCache.shared.clear() }
+                        }
+                    }
+            } footer: {
+                Text("Looks for earlier uploads using public post links, mentions and words from captions or image descriptions on Bluesky. Preview comparisons stay on this device. An earlier post doesn’t prove authorship.")
+            }
+
+            Section {
                 LabeledContent("Image cache", value: formatBytes(diskBytes))
                 LabeledContent("Preferences", value: preferenceBytes.map(formatBytes) ?? "…")
                 Button(clearing ? "Clearing…" : "Clear image cache") {
@@ -209,6 +222,8 @@ struct SettingsScreen: View {
     }
 
     private func clearAll() async {
+        MediaOriginLookup.shared.clear()
+        await MediaOriginCache.shared.clear()
         await ImageLoader.shared.clearDisk()
         NavigationResume.clear()
         if let bundle = Bundle.main.bundleIdentifier {

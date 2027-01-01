@@ -56,7 +56,17 @@ GETs allow two additional transient attempts. Numeric and HTTP-date Retry-After 
 
 The review follows the [AT Protocol DID specification](https://atproto.com/specs/did), [OAuth specification](https://atproto.com/specs/oauth), [Bluesky API hosts](https://github.com/bluesky-social/bsky-docs/blob/main/docs/advanced-guides/api-directory.mdx) and [service rate limits](https://github.com/bluesky-social/bsky-docs/blob/main/docs/advanced-guides/rate-limits.md). Limits vary by provider. Batched record writes still count toward individual operation budgets.
 
-## Earlier posts and visual inspiration (0.8.17)
+## Media credits (0.8.42)
+
+AppleSky looks for earlier public uploads without needing a server of its own or a populated browsing history. To try it with a cold cache, open **Post info → Try matching posts from ESA**. Only the two later posts are supplied. AppleSky must discover the earlier photo through the shared article URL and the earlier video through the account mention and caption. The optional live check in [MediaOriginTests](../AppleSkyTests/MediaOriginTests.swift) exercises these lookups when APPLESKY_LIVE_ORIGINS=1.
+
+**From** links to an explicitly referenced earlier post with identical media. **Earlier upload** means the same file was indexed earlier under another account. Each opens that post. Neither establishes who made the work. **Similar image** and **Similar video preview** are visual clues from on-device comparison. A similar video poster does not establish that the clips match.
+
+Cards wait for a short pause before looking up references or making one public search. Open posts and active Reels can check more clues and compare up to eight previews. Queries to api.bsky.app can include a published URL, account, hashtag, or words from captions and alt text. Candidate posts are fetched again with the current viewer’s moderation context. AppleSky never sends image data or visual fingerprints for this lookup. **Settings → Show media credits** disables automatic attribution and clears saved results.
+
+The lookup caches successful record IDs by account, post version and gallery position for up to one day. It checks file IDs again before showing a disk result. In-memory results expire after three minutes. The app does not query a full reverse index of every AT Protocol blob. Unlinked, captionless, edited, or unindexed uploads can be missed. The local index remains available for matching text, draft discussions and private camera-roll searches.
+
+## Earlier posts and visual inspiration (0.8.17, historical)
 
 AppleSky compares the author's [blob references](https://atproto.com/guides/images-and-video) across accounts. An identical raw CID indicates the same uploaded bytes. The image and video keys are distinct. Quotes, previews and native reposts do not supply independent uploads. The text check requires 32 letters outside links, handles and hashtags, then compares the entire text after collapsing whitespace. The app orders matches by AppView indexing time. It can miss re-encoded, cropped, rewritten, unavailable and older unobserved posts. It cannot establish authorship, permission or the first publication on the internet.
 

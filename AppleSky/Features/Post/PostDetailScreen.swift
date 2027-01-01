@@ -532,7 +532,7 @@ struct PostDetailScreen: View {
                                         MainPostView(post: post, inBrowser: browserScroll != nil,
                                                      replyControls: isStandalone && isMyThread ? { showingGate = true } : nil,
                                                      focusReply: drawerMoving ? nil : { replyFocused = true }) { media, index in
-                                            lightboxMedia = LightboxSelection(media, start: index)
+                                            lightboxMedia = LightboxSelection(media, start: index, post: post)
                                         }
                                     }
                                 }
@@ -1196,6 +1196,7 @@ struct CompactPostRow: View {
                         .contentShape(Rectangle())
                         .onTapGesture(perform: openPost)
                         .doubleTapToLike(post, heartSize: 44)
+                    MediaCreditPill(post: post, slot: 0, compact: true)
                     // These links have their own destinations. Keep them outside the
                     // tap target that opens the enclosing reply, even for empty replies.
                     if let quoted = post.embed?.quotedRecord {

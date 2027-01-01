@@ -14,19 +14,19 @@ enum MatchKey: Hashable {
     }
 
     static func mediaKeys(_ post: PostView) -> [Self] {
-        var keys: [Self] = []
-        if let media = post.record?.embed?.media {
-            // SHA-256 raw blob CIDs. Don't let legacy placeholders match each other.
-            func valid(_ cid: String) -> Bool {
-                cid.hasPrefix("bafkrei") && cid.utf8.count == 59 &&
-                cid.utf8.allSatisfy { (97...122).contains($0) || (50...55).contains($0) }
-            }
-            for image in media.images ?? media.items ?? [] {
-                if let cid = image.image?.ref?.link, valid(cid) { keys.append(.image(cid)) }
-            }
-            if let cid = media.video?.ref?.link, valid(cid) { keys.append(.video(cid)) }
+        mediaSlots(post).compactMap { $0 }
+    }
+
+    /// Keep gallery positions stable even when a record contains a malformed blob.
+    static func mediaSlots(_ post: PostView) -> [Self?] {
+        guard let media = post.record?.embed?.media else { return [] }
+        func valid(_ blob: RawEmbed.Blob?) -> String? {
+            guard let cid = blob?.ref?.link, cid.hasPrefix("bafkrei"), cid.utf8.count == 59,
+                  cid.utf8.allSatisfy({ (97...122).contains($0) || (50...55).contains($0) }) else { return nil }
+            return cid
         }
-        return keys
+        if let video = media.video { return [valid(video).map(Self.video)] }
+        return (media.images ?? media.items ?? []).map { valid($0.image).map(Self.image) }
     }
 
     /// Count prose in ASCII captions without splitting every line into words.

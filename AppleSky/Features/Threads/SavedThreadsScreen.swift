@@ -137,6 +137,7 @@ struct SavedThreadRow<Options: View>: View {
     @Environment(SessionStore.self) private var session
     @Environment(AppSettings.self) private var settings
     @Environment(\.colorScheme) private var scheme
+    @State private var albumPage: Int?
     private var post: PostView { thread.root }
     private var interactions: InteractionStore { .shared }
     private var liked: Bool { interactions.likeUri(for: post) != nil }
@@ -190,7 +191,7 @@ struct SavedThreadRow<Options: View>: View {
                         .padding(.horizontal, 16)
                 }
                 if !preview.items.isEmpty {
-                    ForumMedia(items: preview.items, blurred: blurred)
+                    ForumMedia(items: preview.items, blurred: blurred, page: $albumPage)
                         .id(post.cid)
                 } else if !settings.textOnly {
                     linkPreview
@@ -207,6 +208,10 @@ struct SavedThreadRow<Options: View>: View {
                 if blurred { revealedCID = post.cid } else { openTopic() }
             }, upvote: upvote)
             .accessibilityIdentifier("forum-thread")
+            if !blurred && !preview.items.isEmpty {
+                MediaCreditPill(post: post, slot: albumPage ?? 0, compact: true)
+                    .padding(.horizontal, 16)
+            }
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
                 if discover {
@@ -321,7 +326,7 @@ private struct ForumMedia: View {
     let items: [PostMedia.Item]
     let blurred: Bool
 
-    @State private var page: Int?
+    @Binding var page: Int?
 
     var body: some View {
         Group {
