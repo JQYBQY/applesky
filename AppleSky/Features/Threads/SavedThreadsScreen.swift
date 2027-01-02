@@ -444,16 +444,18 @@ struct WatchButton: View {
                              baseline: ForumActivity(reply: root, at: Date()))
         } label: {
             Image(systemName: Self.symbol(watched: watched))
-                .font(.system(size: floating ? 20 : 17, weight: .medium))
+                .font(.system(size: 17, weight: .medium))
                 .overlay(alignment: .topTrailing) {
                     if !watched {
                         Image(systemName: "plus")
-                            .font(.system(size: floating ? 9 : 8, weight: .bold))
-                            .offset(x: floating ? 6 : 5, y: -2)
+                            .font(.system(size: 8, weight: .bold))
+                            .offset(x: 5, y: -2)
                             .accessibilityHidden(true)
                             .allowsHitTesting(false)
                     }
                 }
+                // Center the combined bell and plus within the glass circle.
+                .offset(x: floating && !watched ? -2.5 : 0, y: floating && !watched ? 1 : 0)
                 .foregroundStyle(overMedia ? Color.white : (watched ? Color.accentColor : (floating ? .primary : .secondary)))
                 .frame(width: timeline ? 36 : 44, height: timeline ? 30 : 44)
                 .contentShape(Rectangle())
